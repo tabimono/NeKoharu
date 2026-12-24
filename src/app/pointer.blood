@@ -170,7 +170,7 @@ fn State.finish(mut s: State) needs { native.C } fails { scene.Error } {
     let id = typing.layer
     if typing.finished() is .Some(text) {
         s.open[0].session.set_rich_text("set_text", id, text)?
-        if s.open[0].page is .Some(on) && s.open[0].thumbs.get_cloned(on) is .Some(t) { let _ = s.open[0].thumbs.replace(on, Thumb { stale: true, ..t }) }
+        if s.open[0].page is .Some(on) { s.stale(on) }
     }
 }
 

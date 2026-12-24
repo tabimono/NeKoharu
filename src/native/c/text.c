@@ -13,8 +13,12 @@
 #include <unicode/ubidi.h>
 #include <unicode/ubrk.h>
 #include <unicode/uchar.h>
+#include <unicode/ucol.h>
 #include <unicode/uldnames.h>
+#include <unicode/ulistformatter.h>
 #include <unicode/uloc.h>
+#include <unicode/unumberformatter.h>
+#include <unicode/upluralrules.h>
 #include <unicode/uregex.h>
 #include <unicode/unorm2.h>
 #include <unicode/uscript.h>
@@ -585,5 +589,105 @@ int64_t kh_text_named(const uint8_t *s, size_t n) {
   int32_t bytes = 0;
   if (U_SUCCESS(e)) u_strToUTF8(text, sizeof text, &bytes, name, len, &e);
   kh_put_text(r, text, U_SUCCESS(e) ? (size_t)bytes : 0);
+  return kh_done(r);
+}
+
+static void put_wide(kh_result *r, const UChar *s, int32_t len, UErrorCode e) {
+  char text[512];
+  int32_t bytes = 0;
+  if (U_SUCCESS(e)) u_strToUTF8(text, sizeof text, &bytes, s, len, &e);
+  kh_put_text(r, text, U_SUCCESS(e) ? (size_t)bytes : 0);
+}
+static void locale_of(const uint8_t *s, size_t n, char id[64]) {
+  UErrorCode e = U_ZERO_ERROR;
+  char *tag = terminated(s, n);
+  uloc_forLanguageTag(tag, id, 64, NULL, &e);
+  free(tag);
+  if (U_FAILURE(e)) strcpy(id, "en");
+}
+/* The names of the languages `tags` holds, a space between two, as `Intl.DisplayNames` gives them in the language of `s`. */
+int64_t kh_text_languages(const uint8_t *s, size_t n, const uint8_t *tags, size_t tags_n) {
+  kh_result *r = kh_result_new();
+  UErrorCode e = U_ZERO_ERROR;
+  char id[64];
+  locale_of(s, n, id);
+  ULocaleDisplayNames *names = uldn_open(id, ULDN_DIALECT_NAMES, &e);
+  char *all = terminated(tags, tags_n);
+  for (char *tag = all, *next; *tag; tag = next) {
+    size_t len_tag = strcspn(tag, " ");
+    next = tag + len_tag + (tag[len_tag] == ' ');
+    tag[len_tag] = 0;
+    UErrorCode own = e;
+    char other[64];
+    UChar name[128];
+    uloc_forLanguageTag(tag, other, sizeof other, NULL, &own);
+    int32_t len = uldn_localeDisplayName(names, other, name, 128, &own);
+    put_wide(r, name, len, own);
+  }
+  uldn_close(names);
+  free(all);
+  return kh_done(r);
+}
+/* How two texts are ordered in the language of `s`, without regard to case or marks, and numbers by value: -1, 0 or 1. */
+int32_t kh_text_order(const uint8_t *s, size_t n, const uint8_t *a, size_t a_n, const uint8_t *b, size_t b_n) {
+  static thread_local UCollator *order;
+  static thread_local char held[64];
+  UErrorCode e = U_ZERO_ERROR;
+  char id[64];
+  locale_of(s, n, id);
+  if (!order || strcmp(held, id)) {
+    ucol_close(order);
+    order = ucol_open(id, &e);
+    ucol_setStrength(order, UCOL_PRIMARY);
+    ucol_setAttribute(order, UCOL_NUMERIC_COLLATION, UCOL_ON, &e);
+    strcpy(held, id);
+  }
+  return order ? ucol_strcollUTF8(order, (const char *)a, (int32_t)a_n, (const char *)b, (int32_t)b_n, &e) : 0;
+}
+/* `value` as the language of `s` writes it by an ICU number skeleton. */
+int64_t kh_text_number(const uint8_t *s, size_t n, const uint8_t *skeleton, size_t skeleton_n, double value) {
+  kh_result *r = kh_result_new();
+  UErrorCode e = U_ZERO_ERROR;
+  char id[64];
+  UChar how[128], out[128];
+  int32_t how_n = 0;
+  locale_of(s, n, id);
+  u_strFromUTF8(how, 128, &how_n, (const char *)skeleton, (int32_t)skeleton_n, &e);
+  UNumberFormatter *f = unumf_openForSkeletonAndLocale(how, how_n, id, &e);
+  UFormattedNumber *made = unumf_openResult(&e);
+  unumf_formatDouble(f, value, made, &e);
+  int32_t len = unumf_resultToString(made, out, 128, &e);
+  put_wide(r, out, len, e);
+  unumf_closeResult(made);
+  unumf_close(f);
+  return kh_done(r);
+}
+/* Two measures side by side, as hours and minutes are. */
+int64_t kh_text_measures(const uint8_t *s, size_t n, const uint8_t *a, size_t a_n, const uint8_t *b, size_t b_n) {
+  kh_result *r = kh_result_new();
+  UErrorCode e = U_ZERO_ERROR;
+  char id[64];
+  UChar first[128], second[128], out[256];
+  int32_t lengths[2] = {0};
+  locale_of(s, n, id);
+  u_strFromUTF8(first, 128, &lengths[0], (const char *)a, (int32_t)a_n, &e);
+  u_strFromUTF8(second, 128, &lengths[1], (const char *)b, (int32_t)b_n, &e);
+  UListFormatter *f = ulistfmt_openForType(id, ULISTFMT_TYPE_UNITS, ULISTFMT_WIDTH_SHORT, &e);
+  int32_t len = ulistfmt_format(f, (const UChar *const[]){first, second}, lengths, 2, out, 256, &e);
+  put_wide(r, out, len, e);
+  ulistfmt_close(f);
+  return kh_done(r);
+}
+/* The plural `count` takes in the language of `s`: zero, one, two, few, many or other. */
+int64_t kh_text_plural(const uint8_t *s, size_t n, double count) {
+  kh_result *r = kh_result_new();
+  UErrorCode e = U_ZERO_ERROR;
+  char id[64];
+  UChar out[32];
+  locale_of(s, n, id);
+  UPluralRules *rules = uplrules_open(id, &e);
+  int32_t len = uplrules_select(rules, count, out, 32, &e);
+  put_wide(r, out, len, e);
+  uplrules_close(rules);
   return kh_done(r);
 }

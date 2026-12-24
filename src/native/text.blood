@@ -260,3 +260,28 @@ pub fn trimmed_start(text: str) -> str needs { C } {
     for c in all { if !c.is_white() { return text[c.at..text.len()].clone() } }
     ""
 }
+
+/// The languages of `tags` by the names CLDR gives them in `locale`, in its alphabetical order; a tag it doesn't name keeps
+/// itself for a name.
+pub fn languages(locale: str, tags: Vec<str>) -> Vec<(str, str)> needs { C } {
+    let named: Vec<(str, str)> = []
+    let r = (try taken(C.text_languages(locale, std.text.join(tags, " ")))).ok() ?? return [(t.clone(), t.clone()) for t in tags]
+    for t in tags {
+        let name = r.text()
+        named.push((t.clone(), if name == "" { t.clone() } else { name }))
+    }
+    let out: Vec<(str, str)> = []
+    for own in named {
+        let at = out.len()
+        while at > 0 && C.text_order(locale, out[at - 1].1, own.1) > 0 { at -= 1 }
+        let _ = try out.insert(at, own.clone())
+    }
+    out
+}
+priv fn said(res: i64) -> str needs { C } { if move (try taken(res)).ok() is .Some(r) { r.text() } else { "" } }
+/// A number as `locale` writes it, by one of ICU's number skeletons.
+pub fn number(locale: str, skeleton: str, value: f64) -> str needs { C } { said(C.text_number(locale, skeleton, value)) }
+/// Two measures side by side, as hours and minutes are.
+pub fn measures(locale: str, a: str, b: str) -> str needs { C } { said(C.text_measures(locale, a, b)) }
+/// The plural a count takes in `locale`: `one`, `few`, `other` and so on.
+pub fn plural(locale: str, count: u64) -> str needs { C } { said(C.text_plural(locale, count.to_f64())) }

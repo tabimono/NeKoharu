@@ -1,0 +1,167 @@
+/// The card over the canvas that says what the lanes do: the downloads, the run, and what failed.
+namespace app
+
+/// How long the amount done and the time left each stay before the other takes its place.
+priv const TURN: u64 = 6_000_000_000
+/// The bytes from which a download says how fast it goes: a model reaches them, and a font, done in a moment, doesn't.
+priv const MEASURED: u64 = 32_000_000
+
+/// The words of the card's rows, which take numbers written as the language writes them, so they're made where the state is.
+@derive(Default) struct Activity {
+    /// The downloads under way, as one row, and the line under its bar: on the left how much is done or how long is left, and
+    /// on the right how fast it goes.
+    download: str = ""
+    left: str = ""
+    right: str = ""
+    done: f32 = 0.0
+    percent: str = ""
+    /// The run's stage, its page, and how far it is.
+    stage: str = ""
+    page: str = ""
+    ran: f32 = 0.0
+    ran_percent: str = ""
+    /// What failed: why, where, and what dismisses it.
+    failures: Vec<(str, str, Failure)> = []
+}
+@derive(Copy, Eq) enum Failure { Download(u64), Run(u64) }
+
+/// Bytes in the largest decimal unit they fill.
+priv fn bytes(locale: str, count: f64, per: str) -> str needs { native.C } {
+    let (unit, scale, digits): (str, f64, str) = if count >= 1e9 { ("gigabyte", 1e9, ".0") } else if count >= 1e6 { ("megabyte", 1e6, ".0") } else { ("kilobyte", 1e3, "precision-integer") }
+    native.number(locale, "unit/$unit$per unit-width-short $digits", count / scale)
+}
+priv fn whole(locale: str, unit: str, n: f64) -> str needs { native.C } { native.number(locale, "unit/$unit unit-width-short precision-integer", n) }
+/// Hours and minutes, minutes, or under a minute and a half seconds.
+priv fn lasting(locale: str, seconds: f64) -> str needs { native.C } {
+    let minutes = (seconds / 60.0).round()
+    if minutes >= 60.0 {
+        let hours = (minutes / 60.0).floor()
+        let rest = minutes - hours * 60.0
+        if rest == 0.0 { whole(locale, "hour", hours) } else { native.measures(locale, whole(locale, "hour", hours), whole(locale, "minute", rest)) }
+    } else if seconds >= 90.0 { whole(locale, "minute", minutes) } else { whole(locale, "second", seconds.round().max(1.0)) }
+}
+
+/// The numbers of pages, as a row names them.
+priv fn State.named(s: State, pages: Vec<scene.Id>) -> str {
+    if s.open.len() == 0 { return "" }
+    let all: Vec<str> = []
+    for id in pages { if (try s.open[0].session.project.order.index_of(id)) is .Ok(i) { all.push(s.words.with("navigator.pageNumber", "number", "${i + 1}")) } }
+    std.text.join(all, ", ")
+}
+
+fn State.told(mut s: State) needs { native.C, std.sys.Clock } {
+    s.stage_count = s.words.counted("inference.stageCount", s.stages.len())
+    s.chosen_count = if s.open.len() > 0 { s.words.counted("inference.selectedCount", s.open[0].chosen.len()) } else { "" }
+    let a = Activity {}
+    let locale = s.words.locale.clone()
+    let (n, done, total, known): (u64, u64, u64, bool) = (0, 0, 0, true)
+    for d in s.downloads {
+        if d.state is .Failed(why) { a.failures.push((if why == "" { s.words.t("activity.downloadFailed") } else { why.clone() }, "", .Download(d.id))) }
+        if d.state != .Running { continue }
+        n += 1
+        done += d.completed
+        total += d.total
+        known = known && d.total > 0
+        a.download = if d.name == "" { s.words.t("activity.modelDownload") } else { d.name.clone() }
+    }
+    if n > 1 { a.download = s.words.counted("activity.downloadingFiles", n) }
+    if n > 0 && known {
+        a.done = (done.to_f64() / total.to_f64()).min(1.0).to_f32()
+        a.percent = native.number(locale, "percent scale/100 precision-integer", a.done.to_f64())
+    }
+    if n > 0 && std.num.max(done, total) >= MEASURED && s.rate.len() > 0 {
+        let now = std.sys.Clock.now()
+        let speed = s.rate[0].speed
+        if now - s.rate[0].arrived >= STALLED { a.right = s.words.t("activity.waitingForConnection") } else {
+            let turn = (now - s.rate[0].start) / TURN % 2
+            if speed > 0.0 { a.right = bytes(locale, speed, "-per-second") }
+            let own = bytes(locale, done.to_f64(), "")
+            a.left = if known && total > done && speed > 0.0 && turn == 1 { s.words.with("activity.timeLeft", "time", lasting(locale, (total - done).to_f64() / speed)) } else if known { s.words.with("activity.downloaded", "completed", own).replace("{{total}}", bytes(locale, total.to_f64(), "")) } else { own }
+        }
+    }
+    for run in s.runs.all {
+        if run.standing is .Running && a.stage == "" {
+            a.stage = s.words.t(if run.stage is .Some(stage) { "phase.${stage.name()}" } else { "activity.processing" })
+            a.page = s.named(if run.page is .Some(id) { [id] } else { [] })
+            a.ran = run.completed.to_f32() / run.total.to_f32().max(1.0)
+            a.ran_percent = native.number(locale, "percent scale/100 precision-integer", a.ran.to_f64())
+        }
+        if run.standing is .Failed { a.failures.push((if run.error == "" { s.words.t("activity.processingFailed") } else { run.error.clone() }, s.named(run.failed), .Run(run.id))) }
+    }
+    s.activity = move a
+}
+
+fn State.activity_card(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let a: view Activity = s.activity
+    let busy = a.download != "" || a.stage != ""
+    if !busy && a.failures.len() == 0 { return }
+    v.col("activity", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { left: 12.0, right: 12.0, top: 12.0, bottom: 8.0 }, style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
+        let style = v.style(ui.Style { bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 16.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.15, clip_children: true })
+        v.col("card", ui.Box { w: if s.folded { .Hug } else { .Fixed { pt: 288.0 } }, style }) { mut v =>
+            v.row("title", ui.Box { w: if s.folded { .Hug } else { .Fill }, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                v.on_click(.Fold)
+                v.text("name", s.words.t("activity.title").upper(), ink(mut v, t.fg, semibold(10.0)))
+                if s.folded && busy { v.rect("busy", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(t.primary), radius: 3.0 }) }) }
+                if s.folded && a.failures.len() > 0 { icon(mut v, "failed", .CircleAlert, 12.0, t.danger) }
+                if !s.folded { v.spacer("gap", .Fill, .Fixed { pt: 1.0 }) }
+                icon(mut v, "fold", if s.folded { .ChevronUp } else { .ChevronDown }, 12.0, t.muted)
+            }
+            if s.folded { return }
+            if a.download != "" {
+                rule(mut v, t, "above-download", false)
+                s.going(mut v, "download", a.download, "", a.percent, a.done, (a.left.clone(), a.right.clone()), false)
+            }
+            for (why, where, what) in a.failures { s.failed(mut v, why, where, what) }
+            if a.stage != "" {
+                rule(mut v, t, "above-run", false)
+                s.going(mut v, "run", a.stage, a.page, a.ran_percent, a.ran, ("", ""), true)
+            }
+        }
+    }
+}
+
+/// Work under way: its name and how far it is, over its bar.
+priv fn State.going(s: State, mut v: ui.View<Msg>, key: str, label: str, detail: str, percent: str, done: f32, foot: (str, str), stops: bool) {
+    let t = s.theme
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        v.col("mark", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
+            if stops { v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(t.primary), radius: 3.0 }) }) } else { icon(mut v, "icon", .Download, 14.0, t.primary) }
+        }
+        v.col("about", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                v.text_box("label", label, .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.fg, medium(11.0)))
+                v.text("percent", percent, ink(mut v, t.fg, font(10.0)))
+            }
+            if detail != "" { v.text_box("detail", detail, .Fill, .Fixed { pt: 13.0 }, ink(mut v, t.muted, font(10.0))) }
+            // The card's width without its padding, the mark, and the button.
+            let width: f32 = 288.0 - 2.0 - 24.0 - 26.0 - 34.0
+            v.stack("bar", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.well), radius: 2.0 }) }) { mut v =>
+                v.rect("done", ui.Box { w: .Fixed { pt: (width * done).max(4.0) }, h: .Fill, style: v.style(ui.Style { bg: .Some(t.primary), radius: 2.0 }) })
+            }
+            if foot.0 != "" || foot.1 != "" {
+                v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.text_box("left", foot.0, .Fill, .Fixed { pt: 13.0 }, ink(mut v, t.muted, font(10.0)))
+                    v.text("right", foot.1, ink(mut v, t.muted, font(10.0)))
+                }
+            }
+        }
+        if stops { icon_button(mut v, t, "stop", .Square, s.words.t("activity.stop"), 24.0, false, t.fg, .Stop) } else { v.spacer("none", .Fixed { pt: 24.0 }, .Fixed { pt: 1.0 }) }
+    }
+}
+
+priv fn State.failed(s: State, mut v: ui.View<Msg>, why: str, where: str, what: Failure) {
+    let t = s.theme
+    let key = match what { .Download(id) => "download-$id", .Run(id) => "run-$id" }
+    rule(mut v, t, "above-$key", false)
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        icon(mut v, "icon", .CircleAlert, 14.0, t.danger)
+        v.col("about", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text_box("why", why, .Fill, .Hug, ink(mut v, t.danger, font(11.0)))
+            if where != "" { v.text_box("where", where, .Fill, .Fixed { pt: 13.0 }, ink(mut v, t.muted, font(10.0))) }
+        }
+        let style = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), border_w: 1.0, border: .Some(t.input), hover_bg: .Some(t.hover()) })
+        pressable(mut v, "copy", s.words.t(if s.copying == why { "common.copied" } else { "common.copy" }), .Hug, 24.0, style, ink(mut v, t.fg, font(10.0)), .Copy(why.clone()))
+        icon_button(mut v, t, "dismiss", .X, s.words.t("activity.dismiss"), 24.0, false, t.muted, .Dismiss(what))
+    }
+}

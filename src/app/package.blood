@@ -2,14 +2,19 @@
 Package {
     name: "app"
     entry: "app.main"
-    caps: [.Fs, .Clock, .Random, .Env, .Process, .Stdio]
+    caps: [.Fs, .Clock, .Random, .Env, .Process, .Scheduler, .Stdio]
     deps: [
         Dep { name: "canvas", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "config", caps: [.Fs] },
         Dep { name: "geom" },
+        Dep { name: "llm", allow_ffi: true, caps: [.Fs] },
         Dep { name: "native", allow_ffi: true },
         Dep { name: "page", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "pipeline", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "runtime", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env] },
         Dep { name: "scene", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "ui", allow_ffi: true },
         Dep { name: "ui.tokens" },
+        Dep { name: "work", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env] },
     ]
 }

@@ -15,6 +15,8 @@ namespace runtime
 }
 @derive(Eq, Show) pub enum State { Running, Finished, Failed(str) }
 
+/// Why a transfer failed that its user stopped.
+pub const STOPPED: str = "stopped"
 /// The user agent every transfer sends.
 priv const AGENT: str = "koharu/0.128.0"
 priv const RANGE: u64 = 67108864
@@ -97,7 +99,7 @@ priv fn transfer(net: native.Net, mut parts: Vec<Part>, url: str, path: str, mut
         t.completed = done + on
         if std.sys.Clock.now() >= told + TELLING {
             told = std.sys.Clock.now()
-            if !tell(t) { fail native.Failed { code: 1, message: "stopped" } }
+            if !tell(t) { fail native.Failed { code: 1, message: STOPPED } }
         }
     }
 }

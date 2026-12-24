@@ -1,7 +1,17 @@
 /// The interface's words in one of its languages, English where that lacks one.
 namespace app
 
-struct Words { own: Map<str, str> = Map.new(), english: Map<str, str> = Map.new() }
+struct Words {
+    own: Map<str, str> = Map.new()
+    english: Map<str, str> = Map.new()
+    /// The language CLDR writes names and numbers in: Wu has none there.
+    locale: str
+    /// The languages a translation can be in, by tag, named and sorted in this one.
+    targets: Vec<(str, str)> = []
+}
+
+/// With a region or a script only where the variant is a real one.
+const TARGETS: str = "ar be bg bn bo cs de en es fa fil fr gu he hi hu id it ja kk km ko mn mr ms my nl pl pt pt-BR ru ta te th tr ug uk ur vi yue zh-Hans zh-Hant"
 
 const TAGS: [str; 13] = ["ar", "en-US", "es-ES", "fr-FR", "ja-JP", "ko-KR", "pt-BR", "ru-RU", "tr-TR", "vi", "wuu", "zh-CN", "zh-TW"]
 
@@ -18,7 +28,10 @@ fn nearest(locale: str) -> str {
     "en-US"
 }
 
-fn Words.load(tag: str) -> Words needs { native.C } { Words { own: table(tag), english: if tag == "en-US" { Map.new() } else { table("en-US") } } }
+fn Words.load(tag: str) -> Words needs { native.C } {
+    let locale = match tag { "wuu" => "zh", "zh-TW" => "zh-Hant", _ => tag.clone() }
+    Words { own: table(tag), english: if tag == "en-US" { Map.new() } else { table("en-US") }, targets: native.languages(locale, TARGETS.split(" ")), locale }
+}
 
 priv fn table(tag: str) -> Map<str, str> needs { native.C } {
     let out: Map<str, str> = Map.new()
@@ -38,3 +51,14 @@ priv fn flat(path: str, v: std.json.Value, mut out: Map<str, str>) {
 fn Words.t(w: Words, key: str) -> str { w.own.get_cloned(key) ?? w.english.get_cloned(key) ?? key.clone() }
 /// The word with `value` in place of its `{{name}}`.
 fn Words.with(w: Words, key: str, name: str, value: str) -> str { w.t(key).replace("{{${name}}}", value) }
+/// The word for `count` of something, in the plural that takes.
+fn Words.counted(w: Words, key: str, count: u64) -> str needs { native.C } {
+    let own = "${key}_${native.plural(w.locale, count)}"
+    let word = if w.own.get_cloned(own) is .Some(_) { own } else if w.own.get_cloned(key) is .Some(_) { key.clone() } else { "${key}_${if count == 1 { "one" } else { "other" }}" }
+    w.with(word, "count", "$count")
+}
+/// A target language's name.
+fn Words.target(w: Words, tag: str) -> str {
+    for (own, name) in w.targets { if own == tag { return name.clone() } }
+    tag.clone()
+}

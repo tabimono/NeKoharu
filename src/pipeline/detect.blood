@@ -8,6 +8,11 @@ pub fn Detector.name(d: Detector) -> str { match d { .KoharuLayoutHighres => "Ko
 
 /// Each lettering class's lowest confidence a detection keeps, from 0 to 1, or the model's own.
 @derive(Eq, Default, std.Json) pub struct LetteringThresholds { pub text: Option<f32> = .None, pub onomatopoeia: Option<f32> = .None }
+/// Whether each is a confidence.
+pub fn LetteringThresholds.fit(t: LetteringThresholds) -> bool {
+    for x in [t.text ?? 0.0, t.onomatopoeia ?? 0.0] { if !(x >= 0.0 && x <= 1.0) { return false } }
+    true
+}
 
 @derive(Eq, Default, std.Json)
 pub struct DetectorConfig {

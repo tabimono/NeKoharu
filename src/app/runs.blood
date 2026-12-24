@@ -1,0 +1,151 @@
+/// The pipeline in the window: what the lanes are given, and what's made of what they tell.
+namespace app
+
+/// How often the lanes are heard while they work.
+const HEARD: std.time.Duration = std.time.millis(50)
+/// How long no bytes arrive before a download waits for the connection.
+const STALLED: u64 = 3_000_000_000
+
+/// How fast the downloads go, read each second.
+struct Rate {
+    start: u64
+    received: u64 = 0
+    /// When bytes last arrived.
+    arrived: u64
+    /// The last three seconds' readings, which the speed is averaged over.
+    samples: Vec<(u64, u64)>
+    /// In bytes a second, kept while nothing arrives.
+    speed: f64 = 0.0
+}
+fn Rate.at(now: u64) -> Rate { Rate { start: now, arrived: now, samples: [(now, 0u64)] } }
+priv fn Rate.read(mut r: Rate, now: u64) {
+    if now < r.samples[r.samples.len() - 1].0 + 1_000_000_000 { return }
+    if r.samples.len() > 3 { r.samples.drop_front(1) }
+    r.samples.push((now, r.received))
+    let (at, had) = r.samples[0]
+    let speed = (r.received - had).to_f64() * 1e9 / (now - at).to_f64()
+    if speed > 0.0 { r.speed = speed }
+}
+
+/// Runs `stages` on `target` of the open project.
+fn State.start(mut s: State, lanes: work.Lanes, target: work.Target, stages: Vec<pipeline.Stage>) needs { native.C } fails { scene.Error } {
+    s.finish()?
+    if s.open.len() == 0 { return }
+    try { let _ = s.runs.start(s.open[0].session.project, target, stages, s.pipeline)? } catch { work.Refused { message } => s.fail(message) }
+    s.feed(lanes)
+}
+
+/// Ends every run. What's done stays.
+fn State.stop(mut s: State, lanes: work.Lanes) {
+    s.runs.stop()
+    lanes.stop(s.runs.last)
+}
+
+/// Gives each idle lane its next job.
+priv fn State.feed(mut s: State, lanes: work.Lanes) needs { native.C } {
+    if s.open.len() == 0 { return }
+    for lane in s.idle.clone() {
+        if s.runs.next(lane) is .Some(job) {
+            s.idle.retain { l => l != lane }
+            lanes.order(lane, .Do { job, project: s.open[0].session.snapshot() })
+        }
+    }
+}
+
+/// Whether a lane works, so it has to be heard.
+priv fn State.busies(s: State) -> bool { s.idle.len() < 2 || s.fetching || s.runs.current() is .Some(_) }
+
+/// Hears the lanes again in a while, if they work and that isn't waited for yet.
+fn State.listen(mut s: State, mut c: ui.Cmds<Msg>) {
+    if s.listening || !s.busies() { return }
+    s.listening = true
+    c.after(HEARD, .Hear)
+}
+
+fn State.hear(mut s: State, lanes: work.Lanes, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    s.listening = false
+    for news in move lanes.heard() {
+        match move news {
+            .Started(job) => s.runs.started(job)
+            .Made { job, seen, ops } => s.made(lanes, job, seen, move ops, mut c)
+            .Ended { job, reason, alone } => {
+                s.runs.ended(job, reason, alone)
+                s.idle.push(job.lane())
+            }
+            .Moved(t) => s.moved(t)
+            .Fonts { missing, .. } => {
+                s.fetching = false
+                if s.renderer.len() > 0 { for file in missing { s.renderer[0].library.forgo(file) } }
+                s.reset(mut c)
+            }
+        }
+    }
+    if s.rate.len() > 0 { s.rate[0].read(std.sys.Clock.now()) }
+    s.feed(lanes)
+}
+
+/// Writes what a job made, unless its run is gone, or its page changed since the lane read it.
+priv fn State.made(mut s: State, lanes: work.Lanes, job: work.Job, seen: scene.Page, move ops: Vec<scene.Op>, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } {
+    if s.open.len() == 0 || !s.runs.running(job.run) { return lanes.answer(job.lane(), .Kept) }
+    let same = s.open[0].session.project.page(job.page) is .Some(own) && own == seen
+    if !same { return lanes.answer(job.lane(), .Again(s.open[0].session.snapshot())) }
+    try { let _ = s.open[0].session.edit(job.stage.name(), move ops)? } catch { e => s.fail("$e") }
+    lanes.answer(job.lane(), .Kept)
+    // A text typed into may be gone, with nothing left to keep what was typed.
+    if s.open[0].typing.len() > 0 {
+        let id = s.open[0].typing[0].layer
+        if s.open[0].session.project.page_of(id) is .None { s.open[0].typing.clear() }
+    }
+    s.stale(job.page)
+    s.touched(mut c)
+}
+
+/// The rail's picture of `id` is drawn again.
+fn State.stale(mut s: State, id: scene.Id) { if s.open[0].thumbs.get_cloned(id) is .Some(t) { let _ = s.open[0].thumbs.replace(id, Thumb { stale: true, ..t }) } }
+
+priv fn State.moved(mut s: State, t: runtime.Transfer) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let at: Option<u64> = .None
+    for i in 0..s.downloads.len() { if s.downloads[i].id == t.id { at = .Some(i) } }
+    let had: u64 = if at is .Some(i) { s.downloads[i].completed } else { 0 }
+    if s.rate.len() == 0 { s.rate = [Rate.at(now)] }
+    // A file that starts over is at fewer bytes than before, which isn't an arrival.
+    if t.completed > had {
+        s.rate[0].received += t.completed - had
+        s.rate[0].arrived = now
+    }
+    let gone = t.state == .Finished || t.state == .Failed(runtime.STOPPED)
+    if gone { s.downloads.retain { d => d.id != t.id } } else if at is .Some(i) { s.downloads[i] = t.clone() } else { s.downloads.push(t.clone()) }
+    let running = false
+    for d in s.downloads { running = running || d.state == .Running }
+    if !running { s.rate.clear() }
+}
+
+/// Takes in the bundled fonts texts asked for that are here, and has the others fetched. The page is built after each, as
+/// what asked for the catalog asks for its face next.
+fn State.gather(mut s: State, lanes: work.Lanes, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Fs } fails { native.Failed } {
+    if s.renderer.len() == 0 { return }
+    let folder = runtime.Store.at(s.store, 0).folder(runtime.Repository { id: page.FONTS_REPOSITORY, commit: page.FONTS_REVISION, dataset: true })
+    while s.renderer[0].library.wanted.len() > 0 && s.renderer[0].library.gather(folder)? {
+        s.reset(mut c)
+        s.build()
+    }
+    if s.fetching || s.renderer[0].library.wanted.len() == 0 { return }
+    s.fetching = true
+    lanes.order(.Files, .Fonts([file.clone() for (file, _) in s.renderer[0].library.wanted]))
+}
+/// Every page is drawn again, its texts set in the fonts that are here now.
+priv fn State.reset(mut s: State, mut c: ui.Cmds<Msg>) {
+    if s.open.len() == 0 { return }
+    s.open[0].frame.clear()
+    s.open[0].drawn = .None
+    for id in s.open[0].session.project.order.clone() { s.stale(id) }
+    c.after(std.time.millis(60), .Thumb)
+}
+
+/// Changes the pipeline's settings, in the file too, and unloads the models they no longer use.
+fn State.set(mut s: State, lanes: work.Lanes, move next: pipeline.PipelineConfig) needs { std.sys.Fs } {
+    if s.settings.len() > 0 { try { s.settings[0].update("pipeline", pipeline.PipelineConfig {}, s.pipeline, next)? } catch { config.Bad { message } => return s.fail(message) } }
+    s.pipeline = move next
+    for lane in [work.Lane.Networks, work.Lane.Words] { lanes.order(lane, .Settle(.Some(s.pipeline.clone()))) }
+}

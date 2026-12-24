@@ -1,0 +1,199 @@
+/// The bar above the canvas: what a run works on, and the button that starts or stops it.
+namespace app
+
+/// What the run's menu shows.
+@derive(Copy, Eq) enum Choice { Root, Model, Scope, Stages, Output }
+
+/// The provider of the models that run here.
+const KOHARU: str = "koharu"
+priv const MENU_WIDTH: f32 = 256.0
+/// The most a picker's list shows at once.
+priv const LIST: f32 = 288.0
+
+/// A model's name, or its reference when Koharu has none such.
+fn model_name(reference: str) -> str {
+    for e in llm.models() { if reference == "$KOHARU/${e.id}" { return e.name.clone() } }
+    reference.clone()
+}
+
+fn State.running(s: State) -> bool { s.runs.current() is .Some(_) }
+
+priv fn State.run_label(s: State) -> str { s.words.t(if s.running() { "inference.stop" } else { "inference.run" }) }
+/// The widths of the button that opens the menu and of the one that runs.
+priv fn State.widths(s: State, mut v: ui.View<Msg>) -> (f32, f32) {
+    let name = v.measure_text(model_name(s.pipeline.translator.model), font(10.0)).ceil() + 1.0
+    let run = v.measure_text(s.run_label(), medium(11.0)).ceil() + 1.0
+    ((name + 52.0).min(208.0), run + 38.0)
+}
+
+fn State.command_bar(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let running = s.running()
+    let (wide, run) = s.widths(mut v)
+    v.stack("command", ui.Box { w: .Fill, h: .Fixed { pt: s.room.bar }, style: v.style(ui.Style { bg: .Some(t.title) }) }) { mut v =>
+        v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, gap: 4.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            let on = s.choice is .Some(_)
+            v.row("selector", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(if on { t.primary.with_alpha(0.1) } else { t.fg.with_alpha(0.05) }), hover_bg: .Some(t.primary.with_alpha(0.1)) }) }) { mut v =>
+                v.on_click(.Choose(if on { .None } else { .Some(.Root) }))
+                v.describe(0, s.words.t("inference.selector"))
+                icon(mut v, "icon", if running { .Sparkles } else { .Bot }, 12.0, t.primary)
+                v.text_box("model", model_name(s.pipeline.translator.model), .Fill, .Fixed { pt: 13.0 }, ink(mut v, if running || on { t.fg } else { t.muted }, font(10.0)))
+                icon(mut v, "more", .ChevronDown, 12.0, t.muted)
+            }
+            let ready = running || s.open[0].page is .Some(_) && (s.whole || s.open[0].chosen.len() > 0)
+            let fill = if running { t.primary } else { t.primary.with_alpha(0.8) }
+            v.row("run", ui.Box { w: .Fixed { pt: run }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(fill), hover_bg: .Some(if ready { t.primary.with_alpha(0.9) } else { fill }), opacity: if ready { 1.0 } else { 0.5 } }) }) { mut v =>
+                if ready { v.on_click(if running { .Stop } else { .Run }) }
+                v.describe(0, s.words.t(if running { "inference.stopProcessing" } else { "inference.runProcessing" }))
+                icon(mut v, "icon", if running { .Square } else { .Play }, 12.0, t.on_primary)
+                v.text("label", s.run_label(), ink(mut v, t.on_primary, medium(11.0)))
+            }
+        }
+        v.col("line", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => rule(mut v, t, "rule", false) }
+    }
+}
+
+/// The run's menu, open under its button.
+fn State.choices(s: State, mut v: ui.View<Msg>, choice: Choice) {
+    let t = s.theme
+    let (wide, run) = s.widths(mut v)
+    let left = v.vp().w - s.room.side - 10.0 - run - 4.0 - wide
+    v.stack("choices", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Choose(.None))
+        v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Choose(.None))
+        v.decorative()
+        v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top: s.room.top + 38.0 } }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: MENU_WIDTH }, gap: 2.0, style: floating(mut v, t, 4.0) }) { mut v =>
+                match choice {
+                    .Root => s.choice_root(mut v)
+                    .Model => s.choice_model(mut v)
+                    .Scope => s.choice_scope(mut v)
+                    .Stages => {
+                        s.back_to(mut v, "inference.pipelineStages")
+                        for stage in pipeline.STAGES { s.option(mut v, s.words.t("phase.${stage.name()}"), s.words.t("phaseDescription.${stage.name()}"), s.stages.contains(stage), true, .Stage(stage)) }
+                    }
+                    .Output => s.choice_output(mut v)
+                }
+            }
+        }
+    }
+}
+
+/// How a menu or a card floats over what's under it.
+fn floating(mut v: ui.View<Msg>, t: Theme, pad: f32) -> ui.StyleId {
+    v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 8.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets.all(pad) })
+}
+
+priv fn State.choice_root(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let stages = if s.stages.len() == 1 { s.words.t("phase.${s.stages[0].name()}") } else { s.stage_count.clone() }
+    let rows: Vec<(str, str, Choice)> = [
+        ("inference.model", model_name(s.pipeline.translator.model), .Model)
+        ("inference.scope", s.words.t(if s.whole { "inference.scopeShort.project" } else { "inference.scopeShort.selected-pages" }), .Scope)
+        ("inference.stages", stages, .Stages)
+        ("inference.output", s.words.target(s.pipeline.translator.target), .Output)
+    ]
+    for (key, value, to) in rows {
+        v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.primary.with_alpha(0.1)) }) }) { mut v =>
+            v.on_click(.Choose(.Some(to)))
+            v.text("label", s.words.t(key), ink(mut v, t.fg, font(11.0)))
+            v.row("held", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => v.text_box("value", value, .Hug, .Fixed { pt: 14.0 }, ink(mut v, t.muted, font(11.0))) }
+            icon(mut v, "more", .ChevronRight, 14.0, t.muted)
+        }
+    }
+}
+
+/// A menu's heading, which goes back to the first.
+priv fn State.back_to(s: State, mut v: ui.View<Msg>, title: str) {
+    let t = s.theme
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 4.0 }) { mut v =>
+        icon_button(mut v, t, "back", .ChevronLeft, s.words.t("common.back"), 24.0, false, t.muted, .Choose(.Some(.Root)))
+        v.text_box("title", s.words.t(title), .Fill, .Fixed { pt: 14.0 }, ink(mut v, t.fg, medium(11.0)))
+    }
+    rule(mut v, t, "line", false)
+}
+
+priv fn State.option(s: State, mut v: ui.View<Msg>, label: str, detail: str, picked: bool, enabled: bool, move msg: Msg) {
+    let t = s.theme
+    v.row(label, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 5.0), style: v.style(ui.Style { radius: 8.0, hover_bg: if enabled { .Some(t.primary.with_alpha(0.1)) } else { .None }, opacity: if enabled { 1.0 } else { 0.5 } }) }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        v.col("about", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.text_box("label", label, .Fill, .Hug, ink(mut v, t.fg, font(11.0)))
+            v.text_box("detail", detail, .Fill, .Hug, ink(mut v, t.muted, font(9.0)))
+        }
+        if picked { icon(mut v, "picked", .Check, 14.0, t.primary) }
+    }
+}
+
+priv fn State.choice_scope(s: State, mut v: ui.View<Msg>) {
+    s.back_to(mut v, "inference.scope")
+    let some = s.open[0].chosen.len() > 0
+    s.option(mut v, s.words.t("inference.selectedPages"), if some { s.chosen_count.clone() } else { s.words.t("inference.selectPagesFirst") }, !s.whole, some, .Scope(false))
+    s.option(mut v, s.words.t("inference.entireProject"), s.words.t("inference.entireProjectDescription"), s.whole, true, .Scope(true))
+}
+
+/// A picker's search line.
+priv fn State.search(s: State, mut v: ui.View<Msg>, label: str) {
+    let t = s.theme
+    v.row("search", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0, pad: ui.Insets { left: 8.0, right: 2.0 }, style: v.style(ui.Style { bg: .Some(t.well), radius: 6.0 }) }) { mut v =>
+        icon(mut v, "icon", .Search, 12.0, t.muted)
+        let field = v.style(ui.Style { bg: .Some(t.well), hover_bg: .Some(t.well), color: .Some(t.fg), caret_ink: .Some(t.fg), font: font(11.0) })
+        v.field("query", s.words.t(label), s.query, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: field }) { move text => .Query(text) }
+        if s.query != "" { icon_button(mut v, t, "clear", .X, s.words.t("common.clearSearch"), 24.0, false, t.muted, .Query("")) }
+    }
+    rule(mut v, t, "under", false)
+}
+/// The search line, which takes the keys when its picker opens.
+fn query_id() -> ui.Id { ui.key("root").child("choices").child("place").child("card").child("search").child("query") }
+
+/// A picker's list: each a message to send, its label, and whether it's the one in use; one without a message is a heading.
+priv fn State.list(s: State, mut v: ui.View<Msg>, none: str, rows: Vec<(Option<Msg>, str, bool)>) {
+    let t = s.theme
+    if rows.len() == 0 {
+        v.col("none", ui.Box { w: .Fill, pad: ui.Insets.xy(10.0, 20.0) }) { mut v => v.text_box("why", s.words.t(none), .Fill, .Hug, ink(mut v, t.muted, font(11.0))) }
+        return
+    }
+    let high: f32 = 4.0
+    for (msg, _, _) in rows { high += if msg is .Some(_) { 28.0 } else { 24.0 } }
+    v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: high.min(LIST) }, pad: ui.Insets.xy(0.0, 2.0) }) { mut v =>
+        for i in 0..rows.len() {
+            let (msg, label, picked) = rows[i].clone()
+            let head = msg is .None
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: if head { 24.0 } else { 28.0 } }, align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0, right: 8.0, top: if head { 6.0 } else { 0.0 } }, style: v.style(ui.Style { radius: 6.0, hover_bg: if head { .None } else { .Some(t.primary.with_alpha(0.1)) } }) }) { mut v =>
+                if msg is .Some(m) && !s.running() { v.on_click(m) }
+                v.text_box("label", label, .Fill, .Fixed { pt: 15.0 }, ink(mut v, if head { t.muted } else { t.fg }, font(if head { 10.0 } else { 11.0 })))
+                if picked { icon(mut v, "picked", .Check, 14.0, t.primary) }
+            }
+        }
+    }
+}
+
+priv fn State.choice_model(s: State, mut v: ui.View<Msg>) {
+    s.back_to(mut v, "modelPicker.title")
+    s.search(mut v, "modelPicker.search")
+    let needle = s.query.trim().lower()
+    let own = s.pipeline.translator.model.clone()
+    let rows: Vec<(Option<Msg>, str, bool)> = []
+    // A model the settings hold that Koharu doesn't have stays picked.
+    if model_name(own) == own && own.lower().contains(needle) {
+        rows.push((.None, piece(own.split("/"), 0), false))
+        rows.push((.Some(.Model(own.clone())), own.clone(), true))
+    }
+    let headed = false
+    for e in llm.models() {
+        let reference = "$KOHARU/${e.id}"
+        if e.kind is .Reading || !(e.name.lower().contains(needle) || reference.contains(needle)) { continue }
+        if !headed { rows.push((.None, "Koharu", false)) }
+        headed = true
+        rows.push((.Some(.Model(reference.clone())), e.name.clone(), reference == own))
+    }
+    s.list(mut v, "modelPicker.noResults", rows)
+}
+
+priv fn State.choice_output(s: State, mut v: ui.View<Msg>) {
+    s.back_to(mut v, "outputPicker.title")
+    s.search(mut v, "outputPicker.search")
+    let needle = s.query.trim().lower()
+    s.list(mut v, "outputPicker.noResults", [(Option<Msg>.Some(.Output(tag.clone())), name.clone(), tag == s.pipeline.translator.target) for (tag, name) in s.words.targets if name.lower().contains(needle)])
+}
