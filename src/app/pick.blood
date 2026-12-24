@@ -2,18 +2,18 @@
 namespace app
 
 /// What's picked in a list opened from a setting.
-@derive(Copy, Eq) enum Pick { Language, Around, Detector, Recognizer, Inpainter, Translator, Reasoning, Target }
+@derive(Copy, Eq) enum Pick { Language, Around, Detector, Recognizer, Inpainter, Translator, Reasoning, Target, Script, Font(scene.Kernel), Weight(scene.Kernel) }
 
 /// A list open over the setting it's of, whose place in the window it keeps.
 @derive(Copy) struct Picking { what: Pick, at: ui.Rect }
 
 /// A row of a list: the message it sends, or none for a heading, its label, and whether it's the one in use, and how
 /// high its label is.
-struct Row { msg: Option<Msg> = .None, label: str, picked: bool = false, tall: f32 = 15.0 }
+struct Row { msg: Option<Msg> = .None, label: str, mark: str = "", picked: bool = false, tall: f32 = 15.0 }
 fn Row.height(r: Row) -> f32 { if r.msg is .Some(_) { (r.tall + 6.0).max(28.0) } else { 24.0 } }
 
 /// The most a picker's list shows at once.
-priv const LIST: f32 = 288.0
+const LIST: f32 = 288.0
 /// What a list of rows has above and below them.
 priv const EDGE: f32 = 2.0
 
@@ -71,7 +71,7 @@ priv fn State.languages(s: State) -> Vec<Row> {
 }
 
 /// The rows of a setting's list.
-priv fn State.rows_of(s: State, what: Pick) -> Vec<Row> {
+priv fn State.rows_of(s: State, what: Pick) -> Vec<Row> needs { native.C } {
     let p = s.pipeline.clone()
     match what {
         .Language => [Row { msg: .Some(.Language(tag.clone())), label: name.clone(), picked: tag == s.words.tag } for (tag, name) in s.words.names]
@@ -86,15 +86,18 @@ priv fn State.rows_of(s: State, what: Pick) -> Vec<Row> {
             [Row { msg: .Some(.Pipeline(pipeline.PipelineConfig { translator: pipeline.TranslatorConfig { reasoning: r, ..p.translator.clone() }, ..p.clone() })), label: s.words.t(reasoning_key(r)), picked: r == p.translator.reasoning } for r in all]
         }
         .Target => s.languages()
+        .Script => s.scripts()
+        .Weight(kernel) => s.weights_of(kernel)
+        .Font(_) => []
     }
 }
 
 /// The rows of the list that's open.
-priv fn State.open_rows(s: State) -> Vec<Row> {
+priv fn State.open_rows(s: State) -> Vec<Row> needs { native.C } {
     if s.picking is .Some(p) { return s.rows_of(p.what) }
     match s.choice { .Some(.Model) => s.models(), .Some(.Output) => s.languages(), _ => [] }
 }
-priv fn State.searches(s: State) -> bool { if s.picking is .Some(p) { p.what is .Translator } else { true } }
+priv fn State.searches(s: State) -> bool { if s.picking is .Some(p) { p.what is .Translator || p.what is .Font(_) } else { true } }
 
 /// Where a setting's list opens: its picked row over the setting's own box, as far as the window has room, and what's
 /// scrolled past above.
@@ -115,7 +118,8 @@ priv fn placed(rows: Vec<Row>, at: ui.Rect, vp: ui.Size) -> (f32, f32, f32) {
 fn list_id(searches: bool) -> ui.Id { ui.key("root").child("choices").child("place").child("card").child(if searches { "list" } else { "options" }) }
 
 /// The list that opened shows its picked row, which the keys go on from.
-fn State.opened(mut s: State, mut c: ui.Cmds<Msg>) {
+fn State.opened(mut s: State, mut c: ui.Cmds<Msg>) needs { native.C } {
+    if s.picking is .Some(Picking { what: .Font(kernel), .. }) { return s.opened_fonts(kernel, mut c) }
     let rows = s.open_rows()
     s.lit = .None
     let top = EDGE
@@ -131,7 +135,8 @@ fn State.opened(mut s: State, mut c: ui.Cmds<Msg>) {
 }
 
 /// The row at `i` is the one Enter picks.
-fn State.light(mut s: State, i: u64) {
+fn State.light(mut s: State, i: u64) needs { native.C } {
+    if s.picking is .Some(Picking { what: .Font(_), .. }) { return s.light_font(i) }
     let rows = s.open_rows()
     if i >= rows.len() { return }
     s.lit = .Some(i)
@@ -170,6 +175,7 @@ priv fn State.list(s: State, mut v: ui.View<Msg>, key: str, none: str, rows: Vec
             let bg: Option<ui.Color> = if s.lit == .Some(i) { .Some(t.accent) } else { .None }
             v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: r.height() }, align: .Center, gap: 6.0, pad: ui.Insets { left: 8.0, right: if r.picked { 8.0 } else { 28.0 }, top: if head { 6.0 } else { 0.0 } }, style: v.style(ui.Style { radius: 6.0, bg, hover_bg: if head { .None } else { .Some(t.accent) } }) }) { mut v =>
                 if r.msg is .Some(m) { v.on_click(m.clone()) }
+                if r.mark != "" { s.sample(mut v, r.mark) }
                 v.text_box("label", r.label, .Fill, .Fixed { pt: r.tall }, ink(mut v, if head { t.muted } else if s.lit == .Some(i) { t.on_accent } else { t.fg }, font(if head { 10.0 } else { 11.0 })))
                 if r.picked { icon(mut v, "picked", .Check, 14.0, t.primary) }
             }
@@ -178,22 +184,23 @@ priv fn State.list(s: State, mut v: ui.View<Msg>, key: str, none: str, rows: Vec
 }
 /// The model picker, and the one of languages, in the menu or list that shows it.
 fn State.pick_model(s: State, mut v: ui.View<Msg>) {
-    s.search(mut v, "modelPicker.search")
+    s.search(mut v, "modelPicker.search", false)
     s.list(mut v, "list", "modelPicker.noResults", s.models(), LIST)
 }
 fn State.pick_language(s: State, mut v: ui.View<Msg>) {
-    s.search(mut v, "outputPicker.search")
+    s.search(mut v, "outputPicker.search", false)
     s.list(mut v, "list", "outputPicker.noResults", s.languages(), LIST)
 }
 
-/// A picker's search line.
-priv fn State.search(s: State, mut v: ui.View<Msg>, label: str) {
+/// A picker's search line, with the font list's star, which lists only the favorites.
+fn State.search(s: State, mut v: ui.View<Msg>, label: str, starred: bool) {
     let t = s.theme
     v.row("search", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0, pad: ui.Insets { left: 8.0, right: 2.0 }, style: v.style(ui.Style { bg: .Some(t.well), radius: 6.0 }) }) { mut v =>
         icon(mut v, "icon", .Search, 12.0, t.muted)
         let field = v.style(ui.Style { bg: .Some(t.well), hover_bg: .Some(t.well), color: .Some(t.fg), caret_ink: .Some(t.fg), font: font(11.0) })
         v.field("query", s.words.t(label), s.query, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: field }) { move text => .Query(text) }
         if s.query != "" { icon_button(mut v, t, "clear", .X, s.words.t("common.clearSearch"), 24.0, false, t.muted, .Query("")) }
+        if starred { s.star(mut v, "favorites", 14.0, 24.0, s.words.t("fontPicker.favoritesOnly"), s.chosen.only_favorites, .OnlyFavorites) }
     }
     rule(mut v, t, "under", false)
 }
@@ -201,7 +208,7 @@ priv fn State.search(s: State, mut v: ui.View<Msg>, label: str) {
 fn query_id() -> ui.Id { ui.key("root").child("choices").child("place").child("card").child("search").child("query") }
 
 /// The list open over a setting.
-fn State.picker(s: State, mut v: ui.View<Msg>, p: Picking) {
+fn State.picker(s: State, mut v: ui.View<Msg>, p: Picking) needs { native.C } {
     let t = s.theme
     v.stack("choices", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Drop(.None))
@@ -210,11 +217,12 @@ fn State.picker(s: State, mut v: ui.View<Msg>, p: Picking) {
         v.decorative()
         let rows = s.rows_of(p.what)
         let below = p.at.y + p.at.h + 4.0
-        let tall = LIST + 44.0
-        let top = if p.what is .Translator { if below + tall > v.vp().h && p.at.y - 4.0 - tall > 0.0 { p.at.y - 4.0 - tall } else { below } } else { placed(rows, p.at, v.vp()).0 - 5.0 }
+        let fonts = p.what is .Font(_)
+        let tall = if fonts { FONTS_TALL } else { LIST + 44.0 }
+        let top = if s.searches() { if below + tall > v.vp().h && p.at.y - 4.0 - tall > 0.0 { p.at.y - 4.0 - tall } else { below } } else { placed(rows, p.at, v.vp()).0 - 5.0 }
         v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: p.at.x, top } }) { mut v =>
-            v.col("card", ui.Box { w: .Fixed { pt: p.at.w }, gap: 2.0, style: floating(mut v, t, 4.0) }) { mut v =>
-                if p.what is .Translator { s.pick_model(mut v) } else { s.list(mut v, "options", "", rows, placed(rows, p.at, v.vp()).1) }
+            v.col("card", ui.Box { w: .Fixed { pt: p.at.w.max(176.0) }, gap: 2.0, style: floating(mut v, t, 4.0) }) { mut v =>
+                if p.what is .Font(kernel) { s.pick_font(mut v, kernel) } else if p.what is .Translator { s.pick_model(mut v) } else { s.list(mut v, "options", "", rows, placed(rows, p.at, v.vp()).1) }
             }
         }
     }

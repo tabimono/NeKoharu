@@ -1,0 +1,108 @@
+/// The font list: every family installed or bundled, and what each looks like.
+namespace page
+
+/// A family as the font list shows it, installed or bundled.
+@derive(Eq) pub struct FontFamily { pub name: str, pub faces: Vec<FontFace> }
+/// One of a family's faces, by the weight and slant a text asks for; `weights` are a variable face's.
+@derive(Eq) pub struct FontFace { pub name: str, pub weight: u16, pub weights: Option<(u16, u16)>, pub italic: bool }
+
+/// Every family installed or bundled, by name, upright faces first and then by weight. An installed family and a bundled one
+/// of the same name are one, and so are an installed face and a bundled one of the same PostScript name.
+pub fn Library.list(mut lib: Library) -> Vec<FontFamily> needs { native.C } fails { native.Failed } {
+    let all: Vec<FontFamily> = []
+    let places: Map<str, u64> = Map.new()
+    for id in 0..lib.families.len() {
+        if !lib.families[id].installed { continue }
+        lib.load(id)?
+        let name = lib.families[id].name.clone()
+        let faces: Vec<FontFace> = []
+        if lib.families[id].members is .Some(members) {
+            for m in members {
+                let weights: Option<(u16, u16)> = .None
+                for axis in m.face.axes { if axis.tag == native.Tag.of("wght") { weights = .Some((axis.min.round().to_u16(), axis.max.round().to_u16())) } }
+                faces.push(FontFace { name: if m.face.name == "" { name.clone() } else { m.face.name.clone() }, weight: m.weight.round().to_u16(), weights, italic: !(m.slant is .Upright) })
+            }
+        }
+        if faces.len() == 0 { continue }
+        let _ = places.replace(normal(name), all.len())
+        all.push(FontFamily { name, faces })
+    }
+    let .Some(catalog) = lib.catalog else { return all }
+    for key in catalog.keys() {
+        let .Some(b) = catalog.get_view(key) else { continue }
+        let at = places.get_cloned(key) ?? {
+            all.push(FontFamily { name: b.name.clone(), faces: [] })
+            all.len() - 1
+        }
+        for f in b.faces {
+            let known = false
+            for own in all[at].faces { known = known || normal(own.name) == normal(f.name) }
+            let weights: Option<(u16, u16)> = if f.weights is .Some((low, high)) { .Some((low.to_u16(), high.to_u16())) } else { .None }
+            if !known { all[at].faces.push(FontFace { name: f.name.clone(), weight: f.weight.to_u16(), weights, italic: f.style != "normal" }) }
+        }
+    }
+    for i in 0..all.len() {
+        all[i].faces.sort_by { a, b =>
+            if a.italic != b.italic { if b.italic { .Less } else { .Greater } } else if a.weight != b.weight { std.Ord.cmp(a.weight, b.weight) } else { std.Ord.cmp(a.name, b.name) }
+        }
+    }
+    all
+}
+
+/// The dataset's picture of a bundled family's name set in it, as WebP; none of an installed one.
+pub fn Library.picture(lib: Library, family: str) -> Option<str> {
+    let catalog: view Map<str, Bundled> = if lib.catalog is .Some(own) { own } else { return .None }
+    let own = catalog.get_view(normal(family))?
+    .Some(own.nearest(400.0, false).preview)
+}
+
+/// That picture `height` pixels high, by how much each pixel is covered.
+pub fn pictured(webp: Vec<u8>, height: u64) -> Option<pix.Grid<u8>> {
+    let own: Option<image.Image> = try image.decode(webp, image.Caps {})
+    let p = own?
+    let (w, h) = (p.w.to_u64(), p.h.to_u64())
+    let cover: Vec<u8> = [p.pixels[i * 4 + 3] for i in 0..w * h]
+    let width = std.num.max(w * height / h, 1)
+    .Some(pix.Grid { w: width, h: height, data: pix.resized_bytes(cover, 1, w, h, width, height, .Bilinear) })
+}
+
+/// `family`'s name set in it, `height` pixels high, a byte of coverage each; one that can't draw its name sets it in Arial.
+pub fn Library.preview(mut lib: Library, family: str, height: u64) -> Option<pix.Grid<u8>> needs { native.C } fails { native.Failed } {
+    let own = lib.name_in(family, family)?
+    let drawn: Option<Layout> = if own is .Some(t) && lib.renders(t, family)? { .Some(t) } else { lib.name_in(family, "Arial")? }
+    let t = drawn?
+    let k = height.to_f64() / t.frame.height().max(1.0)
+    let width = (t.frame.width() * k).ceil().max(1.0).to_u64()
+    let (w, cover): (Winding, Vec<u8>) = (Winding.new(width, height), Vec.filled(width * height, 0))
+    for run in t.runs {
+        let font = lib.fonts[run.font].raw
+        let em = (run.size / font.units).to_f64()
+        for g in run.glyphs {
+            let at = geom.Affine.scale(k, k).after(geom.Affine.translate(g.x.to_f64() - t.frame.x0, g.y.to_f64() - t.frame.y0)).after(turn(lib, run)).after(geom.Affine.scale(em, 0.0 - em))
+            w.fill(font.outline(g.id)?.map(at).flatten(0.1), 0.0, 0.0)
+        }
+    }
+    w.take(false, mut cover)
+    .Some(pix.Grid { w: width, h: height, data: cover })
+}
+priv fn Library.name_in(mut lib: Library, name: str, family: str) -> Option<Layout> needs { native.C } fails { native.Failed } {
+    let text = scene.Text { content: scene.RichText.plain(name), style: scene.TextStyle { chars: scene.CharStyle { family: .Some(family.clone()), size: .Some(24.0) } } }
+    layout(mut lib, scene.Meta {}, text)?
+}
+/// Whether the family itself drew `t`, its name: it isn't a symbol font, and each character that shows has an outline.
+priv fn Library.renders(lib: Library, t: Layout, family: str) -> bool needs { native.C } fails { native.Failed } {
+    if t.uncovered.len() > 0 { return false }
+    for run in t.runs { if normal(lib.fonts[run.font].family) != normal(family) { return false } }
+    let shows = false
+    for c in native.chars(family) {
+        if !c.is_visible() { continue }
+        shows = true
+        for run in t.runs {
+            let font = lib.fonts[run.font].raw
+            let glyph = font.glyph(c.code)
+            // A symbol font answers for a letter with what its private place holds.
+            if glyph != 0 && (c.code < 0x100 && font.glyph(0xf000 + c.code) == glyph || font.outline(glyph)?.els.len() == 0) { return false }
+        }
+    }
+    shows
+}

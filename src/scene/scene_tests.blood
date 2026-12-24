@@ -91,6 +91,11 @@ test "an edit makes what its ops say as one step, or nothing" {
             Op.SetText { layer: "$$b", text: "new" },
         ])?
         assert made.len() == 4 && s.undo_label() == .Some("Detect")
+        // A project's styles are held as they're written, whatever a patch leaves out, and only for kernels there are.
+        let _ = s.edit("styles", [Op.UpdateMeta { patch: std.json.decode<std.json.Value>("{\"styles\":{\"mincho\":{\"Latn\":{\"weight\":700},\"Cyrl\":{}},\"antique\":{}}}")? }])?
+        assert std.json.encode(s.project.meta) == "{\"styles\":{\"antique\":{},\"mincho\":{\"Cyrl\":{\"family\":null,\"weight\":null,\"italic\":null},\"Latn\":{\"family\":null,\"weight\":700,\"italic\":null}}}}"
+        assert (try s.edit("styles", [Op.UpdateMeta { patch: std.json.decode<std.json.Value>("{\"styles\":{\"none\":{}}}")? }])) is .Err(_)
+        let _ = s.undo()?
         let (on, id) = (made[0].id, made[1].id)
         let .Some(now) = s.project.page(on) else { fail Error.NotFound("page") }
         let blocks = now.blocks()

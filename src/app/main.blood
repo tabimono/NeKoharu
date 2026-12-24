@@ -1,7 +1,7 @@
 /// Koharu: `koharu [PROJECT.khr]`.
 namespace app
 
-priv fn draw(s: State, mut v: ui.View<Msg>) {
+priv fn draw(s: State, mut v: ui.View<Msg>) needs { native.C } {
     let t = s.theme
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.canvas) }) }) { mut v =>
         if s.settings_at is .Some(tab) {
@@ -11,6 +11,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             }
             if s.menu is .Some(menu) { s.dropped(mut v, menu) }
             if s.picking is .Some(p) { s.picker(mut v, p) }
+            if s.restoring { s.ask(mut v, s.words.t("settings.typesetting.restoreTitle"), s.words.t("settings.typesetting.restoreDescription"), s.words.t("settings.typesetting.restore"), .Restore(false), .Restored) }
         } else if s.open.len() > 0 { editor(s, mut v) } else { start(s, mut v) }
         if s.doomed is .Some(name) { s.ask(mut v, s.words.t("start.deleteTitle"), s.words.with("start.deleteDescription", "name", name), s.words.t("start.deleteAction"), .Doom(.None), .Delete) }
         if s.failure != "" {
@@ -48,6 +49,8 @@ priv fn run(mut state: State, lanes: work.Lanes, move first: Option<Msg>) -> u8 
     if !sh.is_open() { return 2 }
     defer sh.close()
     let w = ui.Scene.new<Msg>(1440.0, 900.0)
+    state.await_of(lanes, .Hardware, 1)
+    w.send(.Hear)
     if move first is .Some(msg) { w.send(move msg) }
     let (driver, turn) = ui.engine.RunDriver.begin(mut sh, mut w, 16)
     loop {
@@ -60,6 +63,9 @@ priv fn run(mut state: State, lanes: work.Lanes, move first: Option<Msg>) -> u8 
                 }
                 state.bring(sh, lanes, mut w)
                 state.size = w.draft.vp()
+                state.fonts_top = w.scroll_of(list_id(true))
+                if state.wish(lanes) && !state.listening { w.send(.Hear) }
+                state.point_gpu(mut w)
                 state.lay_areas(sh.host_handle())
                 state.lay_names(sh.host_text())
                 paint(mut state, mut sh, w.draft.vp())
@@ -90,10 +96,11 @@ priv fn run(mut state: State, lanes: work.Lanes, move first: Option<Msg>) -> u8 
 priv fn State.rest(mut s: State, lanes: work.Lanes) needs { native.Sd, std.sys.Clock, std.sys.Process } {
     lanes.close()
     let from = std.sys.Clock.now()
-    while s.idle.len() < 2 || s.fetching || s.bringing.len() > 0 || s.asking > 0 {
+    while s.idle.len() < 2 || s.fetching || s.bringing.len() > 0 || s.asking > 0 || s.awaited > 0 {
         for news in lanes.heard() {
             if news is .Ended { job, .. } { s.idle.push(job.lane()) }
             if news is .Fonts { .. } { s.fetching = false }
+            if news is .Families(_) || news is .Preview { .. } || news is .Hardware(_) { s.awaited -= 1 }
             if news is .Found { .. } { s.bringing.clear() }
             if news is .Providers { .. } || news is .Models(_) || news is .Settled { .. } { s.asking -= 1 }
         }
@@ -122,6 +129,8 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Proces
                 state.saved = state.pipeline.clone()
                 state.servers = file.section<Map<str, accounts.Endpoint>>(accounts.SECTION, Map.new()) { _ => true }
                 state.served = state.servers.clone()
+                state.styles = file.section<page.RendererConfig>(page.RENDERER, page.RendererConfig {}) { _ => true }
+                state.styled = state.styles.clone()
                 state.settings.push(move file)
             }
             .Err(config.Bad { message }) => state.fail(message)

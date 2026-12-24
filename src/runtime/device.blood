@@ -11,6 +11,8 @@ priv const LLAMA: Release = Release { repository: "koharu-rs/llama", package: "l
 priv const DIFFUSION: Release = Release { repository: "koharu-rs/diffusion", package: "diffusion", tag: "master-1278-f5917dd.1" }
 /// The GPU by its ggml name.
 pub const GPU: str = "Vulkan0"
+/// The code of the failure of there being none.
+pub const NO_GPU: i32 = 2
 
 /// Loads libtorch for the life of the process, downloading it first.
 pub fn Store.torch(mut s: Store, tell: Transfer -> bool) needs { native.Torch, native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
@@ -31,7 +33,7 @@ pub fn Store.llama(mut s: Store, tell: Transfer -> bool) -> Device needs { nativ
         if d.name == GPU { return Device { index, name: d.name.clone(), description: d.description.clone(), free: d.free.to_u64(), total: d.total.to_u64() } }
         index += 1
     }
-    fail native.Failed { code: 1, message: "GPU is not available" }
+    fail native.Failed { code: NO_GPU, message: "GPU is not available" }
 }
 
 /// Loads stable-diffusion.cpp for the life of the process, downloading it first.

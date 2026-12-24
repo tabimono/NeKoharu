@@ -41,3 +41,26 @@ test "a map's keys come and go in the file" {
         assert !f.text.contains("low")
     }
 }
+
+@derive(Eq, Show, std.Json) priv struct Styled { faces: Map<str, Inner> = faces() }
+priv fn faces() -> Map<str, Inner> {
+    let out: Map<str, Inner> = Map.new()
+    for k in ["a", "b"] { let _ = out.replace(k.clone(), Inner { low: .Some(1.0) }) }
+    out
+}
+
+test "a map with defaults of its own goes in whole, and leaves the file once it's back to them" {
+    provide { std.sys.MemFs } {
+        let f = File.open("/s")?
+        let one = Styled {}
+        let _ = one.faces.replace("b", Inner { high: .Some(2.0) })
+        f.update("part", Styled {}, Styled {}, one)?
+        assert File.open("/s")?.section("part", Styled {}, { _ => true }) == one
+        let two = one.clone()
+        let _ = two.faces.remove("a")
+        f.update("part", Styled {}, one, two)?
+        assert File.open("/s")?.section("part", Styled {}, { _ => true }) == two
+        f.update("part", Styled {}, two, Styled {})?
+        assert !f.text.contains("low") && File.open("/s")?.section("part", Styled {}, { _ => true }) == Styled {}
+    }
+}

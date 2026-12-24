@@ -16,6 +16,9 @@ fn Around.name(a: Around) -> str { match a { .Default => "default", .Black => "b
     language: Option<str> = .None
     around: Around = .Default
     whole: bool = true
+    /// The font families starred, by the name they're matched by, and whether the font list shows only them.
+    favorites: Vec<str> = []
+    only_favorites: bool = false
     stages: Vec<pipeline.Stage> = [.Detect, .Recognize, .Inpaint, .Translate]
 }
 

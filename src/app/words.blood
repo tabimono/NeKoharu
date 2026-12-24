@@ -72,6 +72,8 @@ fn Words.counted(w: Words, key: str, count: u64) -> str needs { native.C } {
     let word = if w.own.get_cloned(own) is .Some(_) { own } else if w.own.get_cloned(key) is .Some(_) { key.clone() } else { "${key}_${if count == 1 { "one" } else { "other" }}" }
     w.with(word, "count", "$count")
 }
+/// A script's name, Han's two as their languages' are.
+fn Words.script(w: Words, code: str) -> str needs { native.C } { if code == "Hans" || code == "Hant" { native.languages(w.locale, ["zh-$code"])[0].1.clone() } else { native.script_name(w.locale, code) } }
 /// A target language's name.
 fn Words.target(w: Words, tag: str) -> str {
     for (own, name) in w.targets { if own == tag { return name.clone() } }

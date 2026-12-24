@@ -16,7 +16,7 @@ priv fn tool_key(mut v: ui.View<Msg>, letter: u32, tool: Tool) {
     }
 }
 
-fn editor(s: State, mut v: ui.View<Msg>) {
+fn editor(s: State, mut v: ui.View<Msg>) needs { native.C } {
     let t = s.theme
     let o: view Project = s.open[0]
     let ctrl = ui.Mods { cmd: true }
@@ -50,6 +50,7 @@ fn editor(s: State, mut v: ui.View<Msg>) {
     }
     if s.menu is .Some(menu) { s.dropped(mut v, menu) }
     if s.choice is .Some(choice) { s.choices(mut v, choice) }
+    if s.gpu_card { s.gpu_about(mut v) }
     if s.importing_at is .Some((x, y)) { s.import_menu(mut v, x, y) }
     if s.actions is .Some((x, y, pages)) { s.page_menu(mut v, x, y, pages) }
     if s.doomed_pages.len() > 0 {
@@ -95,7 +96,7 @@ fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
     }
     let (back, on) = (o.session.undo_label() is .Some(_), o.session.redo_label() is .Some(_))
     let entries: Vec<(str, str, Act, bool)> = match menu {
-        .File | .Import => [("menu.closeProject", "", .CloseProject, true)]
+        .File | .Import => [("menu.useDefaultStyles", "", .UseStyles, true), ("menu.saveDefaultStyles", "", .SaveStyles, true), ("menu.closeProject", "", .CloseProject, true)]
         .Edit => [("menu.undo", "Ctrl+Z", .Undo, back), ("menu.redo", "Ctrl+Shift+Z", .Redo, on), ("menu.paste", "Ctrl+V", .Paste, !s.importing()), ("menu.selectAllLayers", "Ctrl+A", .SelectAll, true)]
         .View => [("menu.zoomIn", "Ctrl++", .ZoomIn, true), ("menu.zoomOut", "Ctrl+-", .ZoomOut, true), ("menu.fit", "Ctrl+0", .Fit, true), ("menu.actualSize", "Ctrl+1", .ActualSize, true)]
     }
@@ -116,19 +117,20 @@ fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
                     }
                 }
                 for (key, keys, act, can) in entries {
-                    let enabled = can && (s.settings_at is .None || act is .CloseProject)
+                    if act is .UseStyles || act is .CloseProject { v.col("above-$key", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => rule(mut v, t, "rule", false) } }
+                    let enabled = can && (s.settings_at is .None || act is .CloseProject || act is .UseStyles || act is .SaveStyles)
                     v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: if enabled { .Some(t.hover()) } else { .None }, opacity: if enabled { 1.0 } else { 0.45 } }) }) { mut v =>
                         if enabled { v.on_click(.Act(act)) }
                         v.text_box("name", s.words.t(key), .Fill, .Hug, ink(mut v, t.fg, font(12.0)))
                         v.text("keys", keys, ink(mut v, t.muted, font(10.0)))
                     }
+                }
                 if menu == .File || menu == .Import {
                     v.col("between", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => rule(mut v, t, "rule", false) }
                     v.row("settings", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
                         v.on_click(.Settings(.Some(.Appearance)))
                         v.text("name", s.words.t("menu.settings"), ink(mut v, t.fg, font(12.0)))
                     }
-                }
                 }
             }
         }
@@ -168,6 +170,7 @@ priv fn State.rail(s: State, mut v: ui.View<Msg>) {
             }
             v.row("foot", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets { left: 6.0, right: 6.0, top: 2.0, bottom: 6.0 } }) { mut v =>
                 icon_button(mut v, t, "settings", .Settings, s.words.t("menu.settings"), 24.0, false, t.muted, .Settings(.Some(.Appearance)))
+                s.gpu_button(mut v)
             }
         }
         rule(mut v, t, "rule", true)

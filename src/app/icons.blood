@@ -1,10 +1,15 @@
 /// Lucide's icons (ISC licence), as SVG path data on a 24×24 grid.
 namespace app
 
-@derive(Copy, Eq) enum Icon { Folder, FolderPlus, Plus, Trash2, MousePointer2, Type, Hand, Eye, EyeOff, Lock, Image, Shapes, PanelsTopLeft, MessageCircle, ScanText, Brush, SquareDashed, X, Bot, Sparkles, Play, Square, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Check, Settings, Search, Download, CircleAlert, FilePlus2, FolderOpen, MoreHorizontal, ArrowLeft, Palette, Pencil, Cpu, Sun, Moon, Monitor, KeyRound, Eraser }
+@derive(Copy, Eq) enum Icon { Folder, FolderPlus, Plus, Trash2, MousePointer2, Type, Hand, Eye, EyeOff, Lock, Image, Shapes, PanelsTopLeft, MessageCircle, ScanText, Brush, SquareDashed, X, Bot, Sparkles, Play, Square, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Check, Settings, Search, Download, CircleAlert, FilePlus2, FolderOpen, MoreHorizontal, ArrowLeft, Palette, Pencil, Cpu, Sun, Moon, Monitor, KeyRound, Eraser, Gpu, Star, Italic, TriangleAlert, LoaderCircle }
 
-priv fn Icon.path(i: Icon) -> str {
+fn Icon.path(i: Icon) -> str {
     match i {
+        .Gpu => "M2 17h18a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H2 M2 21V3 M7 17v3a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1v-3 M14 11a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M6 11a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"
+        .Star => "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.12 2.12 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.12 2.12 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.12 2.12 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.12 2.12 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.12 2.12 0 0 0 1.597-1.16z"
+        .Italic => "M19 4L10 4 M14 20L5 20 M15 4L9 20"
+        .TriangleAlert => "m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3 M12 9v4 M12 17h.01"
+        .LoaderCircle => "M21 12a9 9 0 1 1-6.219-8.56"
         .KeyRound => "M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z M16.5 7.5h.01"
         .Eraser => "M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21 M5.082 11.09l8.828 8.828"
         .Folder => "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"
@@ -51,7 +56,7 @@ priv fn Icon.path(i: Icon) -> str {
     }
 }
 
-priv fn grid(p: geom.Point, k: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(p.x.to_f32() * k, p.y.to_f32() * k) }
+fn grid(p: geom.Point, k: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(p.x.to_f32() * k, p.y.to_f32() * k) }
 
 /// `i` drawn `size` points wide in `ink`.
 fn icon(mut v: ui.View<Msg>, key: str, i: Icon, size: f32, ink: ui.Color) {

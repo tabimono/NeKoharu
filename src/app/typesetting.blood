@@ -1,0 +1,329 @@
+/// The settings of the styles new projects start with, and the list a font is picked from.
+namespace app
+
+/// What a kernel's style sets in the script shown.
+@derive(Eq) enum Styled { Family(Option<str>), Weight(Option<u16>), Italic(bool) }
+
+/// A font family in the list, with the names it's searched by, its own first, as they're matched.
+struct Listed { name: str, keys: Vec<str>, weights: Vec<u16> }
+/// A family's name set in it, by how much each pixel is covered, and on the GPU in the ink of a dark window or a light one.
+struct Looks { cover: Option<pix.Grid<u8>> = .None, image: ui.ImageId = ui.ImageId.none(), dark: bool = false }
+
+/// The scripts of the target languages, Latin first, each once, with a letter or two its menu shows before its name, as Font
+/// Book's languages.
+priv const SCRIPTS: [(str, str); 17] = [
+    ("Latn", "Aa"), ("Arab", "ع"), ("Cyrl", "Бб"), ("Beng", "অ"), ("Tibt", "ཀ"), ("Gujr", "અ"), ("Hebr", "א"), ("Deva", "अ"), ("Jpan", "あ"), ("Khmr", "ក")
+    ("Kore", "가"), ("Mymr", "က"), ("Taml", "அ"), ("Telu", "అ"), ("Thai", "ก"), ("Hant", "漢"), ("Hans", "汉")
+];
+/// The groups of several kernels, each by its first.
+priv const GROUPS: [scene.Kernel; 3] = [scene.Kernel.Mincho, scene.Kernel.Brush, scene.Kernel.Design]
+
+/// A family's row in the list, its name's height there, and the list's height.
+priv const FONT_ROW: f32 = 38.0
+priv const FONT_LOOK: f32 = 18.0
+priv const FONT_LIST: f32 = 248.0
+/// The font list with all that's above it.
+const FONTS_TALL: f32 = 352.0
+
+/// A family's or a face's name as they're matched and searched: in any form, spacing and case.
+priv fn State.matched(_s: State, name: str) -> str needs { native.C } {
+    let words = [w.clone() for w in native.compatible(name).split(" ") if w != ""]
+    std.text.join(words, " ").lower()
+}
+
+/// Takes in the families the lane listed.
+fn State.listed(mut s: State, move all: Vec<page.FontFamily>) needs { native.C } {
+    let named: Vec<(str, Listed)> = []
+    for f in all {
+        let keys: Vec<str> = [s.matched(f.name)]
+        for face in f.faces { keys.push(s.matched(face.name)) }
+        named.push((f.name.clone(), Listed { name: f.name.clone(), keys, weights: usable(f.faces) }))
+    }
+    s.fonts = [own.clone() for (_, own) in native.alphabetical(s.words.locale, move named)]
+}
+/// The weights of a family's faces, and bold, which the renderer fakes for a family without it.
+priv fn usable(faces: Vec<page.FontFace>) -> Vec<u16> {
+    let out: Vec<u16> = [f.weight for f in faces]
+    if faces.len() == 0 { out.push(400) }
+    let heaviest: u16 = 0
+    for f in faces {
+        heaviest = std.num.max(heaviest, if f.weights is .Some((_, most)) { most } else { f.weight })
+        if f.weights is .Some((least, most)) {
+            out.push(least)
+            out.push(most)
+            for i in 1..10 { if (i * 100).to_u16() >= least && (i * 100).to_u16() <= most { out.push((i * 100).to_u16()) } }
+        }
+    }
+    if heaviest < 600 { out.push(700) }
+    ordered(out)
+}
+priv fn ordered(all: Vec<u16>) -> Vec<u16> {
+    let out: Vec<u16> = []
+    let sorted = all.clone()
+    sorted.sort()
+    for w in sorted { if !out.contains(w) { out.push(w) } }
+    out
+}
+/// The family's place in the list.
+priv fn State.font_at(s: State, name: str) -> Option<u64> needs { native.C } {
+    let key = s.matched(name)
+    for i in 0..s.fonts.len() { if s.fonts[i].keys[0] == key { return .Some(i) } }
+    .None
+}
+
+/// What `kernel`'s style sets in the script shown.
+priv fn State.face(s: State, kernel: scene.Kernel) -> scene.Face {
+    let cells = s.styles.styles.lookup(kernel.name()) ?? return scene.Face {}
+    cells.lookup(s.script) ?? scene.Face {}
+}
+/// Sets one value of it; a style that sets nothing goes.
+fn State.restyle(mut s: State, kernel: scene.Kernel, move set: Styled) {
+    let face = s.face(kernel)
+    match move set {
+        .Family(family) => face.family = family
+        .Weight(weight) => face.weight = weight
+        .Italic(on) => face.italic = if on { .Some(true) } else { .None }
+    }
+    let cells = s.styles.styles.lookup(kernel.name()) ?? Map.new()
+    if face == (scene.Face {}) { let _ = cells.remove(s.script) } else { let _ = cells.replace(s.script.clone(), face) }
+    let _ = s.styles.styles.replace(kernel.name(), cells)
+}
+
+/// The scripts, for their menu.
+fn State.scripts(s: State) -> Vec<Row> needs { native.C } { [Row { msg: .Some(.Script(code.clone())), label: s.words.script(code), mark: mark.clone(), picked: code == s.script } for (code, mark) in SCRIPTS] }
+/// The weights `kernel`'s font has, as the type bar lists them, and its own besides.
+fn State.weights_of(s: State, kernel: scene.Kernel) -> Vec<Row> needs { native.C } {
+    let own = s.face(kernel)
+    let rows: Vec<Row> = []
+    if kernel != .Antique { rows.push(Row { msg: .Some(.Style { kernel, set: .Weight(.None) }), label: s.words.t("styles.defaultWeight"), picked: own.weight is .None }) }
+    let weights = if s.font_at(own.family ?? s.face(.Antique).family ?? "") is .Some(i) { s.fonts[i].weights.clone() } else { usable([]) }
+    if own.weight is .Some(w) { weights.push(w) }
+    for w in ordered(weights) { rows.push(Row { msg: .Some(.Style { kernel, set: .Weight(.Some(w)) }), label: "$w", picked: own.weight == .Some(w) || own.weight is .None && kernel == .Antique && w == 400 }) }
+    rows
+}
+
+/// A script's letters, before its name.
+fn State.sample(s: State, mut v: ui.View<Msg>, mark: str) {
+    let t = s.theme
+    v.row("mark", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 4.0, bg: .Some(t.thin(t.primary, 0.1)) }) }) { mut v => v.text("letters", mark, ink(mut v, t.primary, medium(11.0))) }
+    v.decorative()
+}
+/// A star that's filled while it's `on`.
+fn State.star(s: State, mut v: ui.View<Msg>, key: str, size: f32, box: f32, label: str, on: bool, move msg: Msg) {
+    let t = s.theme
+    v.row(key, ui.Box { w: .Fixed { pt: box }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if on { ui.CHECKED } else { 0 }, label)
+        v.stack("star", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size } }) { mut v =>
+            if on {
+                v.canvas_static("fill", ui.Size { w: size, h: size }) { mut c =>
+                    let k = size / 24.0
+                    for line in ((try geom.Path.from_svg(Icon.Star.path())).ok() ?? geom.Path {}).flatten(0.2) {
+                        let middle = ui.canvas.Pt.new(12.0 * k, 12.0 * k)
+                        for i in 0..line.len() { c.tri_solid(middle, grid(line[i], k), grid(line[(i + 1) % line.len()], k), t.primary, 0) }
+                    }
+                }
+                v.decorative()
+            }
+            icon(mut v, "line", .Star, size, if on { t.primary } else { t.muted })
+        }
+    }
+}
+
+/// The styles, a script at a time.
+fn State.typesetting(s: State, mut v: ui.View<Msg>) needs { native.C } {
+    let t = s.theme
+    s.section(mut v, "settings.typesetting.styles", "settings.typesetting.stylesDescription") { mut v =>
+        // The script, as Firefox's Fonts for, and a way back to Koharu's own styles, as a browser's Reset settings.
+        v.row("script", ui.Box { w: .Fill, h: .Fixed { pt: 60.0 }, align: .Center, gap: 12.0 }) { mut v =>
+            v.text("name", s.words.t("settings.typesetting.script"), ink(mut v, t.fg, medium(12.0)))
+            v.col("box", ui.Box { w: .Fixed { pt: 192.0 }, h: .Hug }) { mut v =>
+                s.opener(mut v, .Script, s.words.t("settings.typesetting.script"), false) { mut v =>
+                    for (code, mark) in SCRIPTS { if code == s.script { s.sample(mut v, mark) } }
+                    v.text_box("value", s.words.script(s.script), .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.fg, font(12.0)))
+                }
+            }
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            pressable(mut v, "restore", s.words.t("settings.typesetting.restore"), .Hug, 28.0, v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.hover()), pad: ui.Insets.xy(10.0, 0.0) }), ink(mut v, t.muted, medium(12.8)), .Restore(true))
+        }
+        for kernel in scene.KERNELS { if kernel.group() == kernel && kernel != .Mincho && kernel != .Brush && kernel != .Design { s.style_row(mut v, kernel, true) } }
+        for group in GROUPS {
+            rule(mut v, t, "above-${group.name()}", false)
+            v.row("group-${group.name()}", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 16.0, bottom: 4.0 } }) { mut v => v.text("name", s.words.t("styles.groups.${group.name()}").upper(), ink(mut v, t.muted, medium(10.0))) }
+            for kernel in scene.KERNELS { if kernel.group() == group { s.style_row(mut v, kernel, kernel != group) } }
+        }
+    }
+    if s.unlisted { v.text_box("failed", s.words.t("settings.typesetting.loadError"), .Fill, .Hug, ink(mut v, t.danger, font(10.0))) }
+}
+
+/// A kernel's name, its font, its weight and whether it's italic.
+priv fn State.style_row(s: State, mut v: ui.View<Msg>, kernel: scene.Kernel, ruled: bool) needs { native.C } {
+    let t = s.theme
+    let own = s.face(kernel)
+    let name = s.words.t("styles.kernels.${kernel.name()}")
+    let base = kernel == .Antique
+    if ruled { rule(mut v, t, "above-row-${kernel.name()}", false) }
+    v.row("row-${kernel.name()}", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, align: .Center, gap: 12.0, style: v.style(ui.Style { opacity: if s.listing { 0.6 } else { 1.0 } }) }) { mut v =>
+        v.text_box("name", name, .Fixed { pt: 144.0 }, .Fixed { pt: 15.0 }, ink(mut v, t.fg, font(12.0)))
+        let wide = widths(v.vp()).0 - 42.0 - 144.0 - 112.0 - 32.0 - 36.0
+        v.col("font", ui.Box { w: .Fixed { pt: wide }, h: .Hug }) { mut v =>
+            s.opener(mut v, .Font(kernel), s.words.with("styles.font", "name", name), true) { mut v =>
+                if own.family is .Some(family) { s.font_look(mut v, family, 14.0, wide - 40.0) } else {
+                    v.text_box("value", if base { s.words.t("fontPicker.choose") } else { s.fallback() }, .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.muted, font(12.0)))
+                }
+            }
+        }
+        v.col("weight", ui.Box { w: .Fixed { pt: 112.0 }, h: .Hug }) { mut v =>
+            s.opener(mut v, .Weight(kernel), s.words.with("styles.weight", "name", name), true) { mut v =>
+                let plain = own.weight is .None && !base
+                v.text_box("value", if plain { s.words.t("styles.defaultWeight") } else { "${own.weight ?? 400}" }, .Fill, .Fixed { pt: 15.0 }, ink(mut v, if plain { t.muted } else { t.fg }, font(12.0)))
+            }
+        }
+        let on = own.italic == .Some(true)
+        v.row("italic", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 8.0, hover_bg: if s.listing { .None } else { .Some(t.hover()) } }) }) { mut v =>
+            if !s.listing { v.on_click(.Style { kernel, set: .Italic(!on) }) }
+            v.describe(if on { ui.CHECKED } else { 0 }, s.words.with("styles.italic", "name", name))
+            icon(mut v, "icon", .Italic, 16.0, if on { t.primary } else { t.muted })
+        }
+    }
+}
+/// What a style without a font takes.
+priv fn State.fallback(s: State) -> str { s.words.with("styles.default", "name", s.face(.Antique).family ?? "—") }
+
+/// A family's name set in it, `high` points high at most and `wide` wide, or as text until that's here.
+priv fn State.font_look(s: State, mut v: ui.View<Msg>, family: str, high: f32, wide: f32) {
+    if s.looks.get_view(family) is .Some(look) && !look.image.is_none() && look.cover is .Some(cover) {
+        let k = (high / cover.h.to_f32()).min(wide / cover.w.to_f32())
+        v.row("look", ui.Box { w: .Fill, h: .Fixed { pt: high }, align: .Center }) { mut v => v.image("picture", ui.Size { w: cover.w.to_f32() * k, h: cover.h.to_f32() * k }, look.image) }
+        v.describe(0, family)
+        return
+    }
+    v.text_box("value", family, .Fill, .Fixed { pt: 15.0 }, ink(mut v, s.theme.fg, font(12.0)))
+}
+
+/// The places of the families that match what's searched for, of the favorites alone when only they show.
+priv fn State.found_fonts(s: State) -> Vec<u64> needs { native.C } {
+    let needle = s.matched(s.query)
+    let out: Vec<u64> = []
+    for i in 0..s.fonts.len() {
+        let f: view Listed = s.fonts[i]
+        if s.chosen.only_favorites && !s.chosen.favorites.contains(f.keys[0]) { continue }
+        for key in f.keys {
+            if key.contains(needle) {
+                out.push(i)
+                break
+            }
+        }
+    }
+    out
+}
+
+/// The list that opened shows the family in use, in its middle.
+fn State.opened_fonts(mut s: State, kernel: scene.Kernel, mut c: ui.Cmds<Msg>) needs { native.C } {
+    s.lit = .None
+    c.focus(query_id())
+    let .Some(own) = s.font_at(s.face(kernel).family ?? "") else { return s.reveals.push(Reveal { id: list_id(true), top: 0.0, bottom: FONT_LIST, room: FONT_LIST }) }
+    let all = s.found_fonts()
+    for i in 0..all.len() {
+        if all[i] == own {
+            s.lit = .Some(i)
+            let top = i.to_f32() * FONT_ROW - 2.0 * FONT_ROW
+            s.reveals.push(Reveal { id: list_id(true), top, bottom: top + FONT_LIST, room: FONT_LIST })
+        }
+    }
+}
+fn State.light_font(mut s: State, i: u64) {
+    s.lit = .Some(i)
+    s.reveals.push(Reveal { id: list_id(true), top: i.to_f32() * FONT_ROW, bottom: (i + 1).to_f32() * FONT_ROW, room: FONT_LIST })
+}
+
+/// The rows in view, and some either way.
+priv fn State.near(s: State, count: u64) -> (u64, u64) {
+    let first = ((s.fonts_top / FONT_ROW).floor() - 6.0).max(0.0).to_u64()
+    (std.num.min(first, count), std.num.min(first + 20, count))
+}
+
+/// The font picker: what a style without a font takes, and the families, each in its own face behind its favorite star.
+fn State.pick_font(s: State, mut v: ui.View<Msg>, kernel: scene.Kernel) needs { native.C } {
+    let t = s.theme
+    let own = s.face(kernel).family
+    s.search(mut v, "fontPicker.search", true)
+    if kernel != .Antique {
+        let on = own is .None
+        v.row("fallback", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: if on { .Some(t.accent) } else { .None }, hover_bg: .Some(if on { t.accent } else { t.hover() }) }) }) { mut v =>
+            v.on_click(.Style { kernel, set: .Family(.None) })
+            v.text_box("label", s.fallback(), .Fill, .Fixed { pt: 14.0 }, ink(mut v, if on { t.on_accent } else { t.fg }, font(11.0)))
+        }
+        rule(mut v, t, "under-fallback", false)
+    }
+    let all = s.found_fonts()
+    let last = all.len().to_i64() - 1
+    if last < 0 {
+        let none = if s.chosen.only_favorites && s.chosen.favorites.len() == 0 { "fontPicker.noFavorites" } else { "fontPicker.noResults" }
+        return v.col("none", ui.Box { w: .Fill, pad: ui.Insets.xy(10.0, 16.0) }) { mut v => v.text_box("why", s.words.t(none), .Fill, .Hug, ink(mut v, t.muted, font(11.0))) }
+    }
+    let at: i64 = if s.lit is .Some(i) { i.to_i64() } else { -1 }
+    v.key(.Down, ui.Mods {}, .Light(if at >= last { 0 } else { (at + 1).to_u64() }))
+    v.key(.Up, ui.Mods {}, .Light(if at <= 0 { last.to_u64() } else { (at - 1).to_u64() }))
+    if at >= 0 && at <= last { v.key(.Enter, ui.Mods {}, .Style { kernel, set: .Family(.Some(s.fonts[all[at.to_u64()]].name.clone())) }) }
+    v.row("count", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text("text", s.words.counted("fontPicker.fontCount", all.len()), ink(mut v, t.muted, font(9.0))) }
+    rule(mut v, t, "under-count", false)
+    let key = if own is .Some(family) { s.matched(family) } else { "" }
+    let (first, end) = s.near(all.len())
+    v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: FONT_LIST.min(all.len().to_f32() * FONT_ROW) } }) { mut v =>
+        v.spacer("above", .Fill, .Fixed { pt: first.to_f32() * FONT_ROW })
+        for i in first..end {
+            let f: view Listed = s.fonts[all[i]]
+            let (on, lit, favorite) = (f.keys[0] == key, s.lit == .Some(i), s.chosen.favorites.contains(f.keys[0]))
+            let over = v.hover_within(v.scope_id().child(f.name))
+            v.row(f.name, ui.Box { w: .Fill, h: .Fixed { pt: FONT_ROW }, align: .Center, gap: 4.0, pad: ui.Insets { left: 4.0, right: 22.0 }, style: v.style(ui.Style { bg: if on || lit { .Some(t.accent) } else { .None }, hover_bg: .Some(if on || lit { t.accent } else { t.hover() }) }) }) { mut v =>
+                v.on_click(.Style { kernel, set: .Family(.Some(f.name.clone())) })
+                v.describe(if on { ui.CHECKED } else { 0 }, f.name)
+                if favorite || over || lit { s.star(mut v, "favorite", 12.0, 14.0, s.words.with(if favorite { "fontPicker.removeFavorite" } else { "fontPicker.addFavorite" }, "name", f.name), favorite, .Favorite(f.keys[0].clone())) } else { v.spacer("favorite", .Fixed { pt: 14.0 }, .Fixed { pt: 1.0 }) }
+                v.col("family", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    s.font_look(mut v, f.name, FONT_LOOK, v.vp().w)
+                    v.text_box("name", f.name, .Fill, .Fixed { pt: 10.0 }, ink(mut v, if on { t.on_accent } else { t.muted }, font(8.0)))
+                }
+            }
+        }
+        v.spacer("below", .Fill, .Fixed { pt: (all.len() - end).to_f32() * FONT_ROW })
+    }
+}
+
+/// Asks for the looks of the families shown that aren't here yet, and says whether any was.
+fn State.wish(mut s: State, lanes: work.Lanes) -> bool needs { native.C } {
+    if !(s.settings_at is .Some(.Typesetting)) || s.fonts.len() == 0 || s.room.scale == 0.0 { return false }
+    let names: Vec<str> = []
+    if s.picking is .Some(Picking { what: .Font(_), .. }) {
+        let all = s.found_fonts()
+        let (first, end) = s.near(all.len())
+        for i in first..end { names.push(s.fonts[all[i]].name.clone()) }
+    } else { for kernel in scene.KERNELS { if s.face(kernel).family is .Some(family) && s.font_at(family) is .Some(_) { names.push(family.clone()) } } }
+    let families: Vec<str> = []
+    for name in names {
+        if s.looks.contains(name) { continue }
+        let _ = s.looks.replace(name.clone(), Looks {})
+        families.push(name.clone())
+    }
+    let count = families.len()
+    if count > 0 { s.await_of(lanes, .Previews { families, height: (FONT_LOOK.to_f64() * s.room.scale).round().to_u64() }, count) }
+    count > 0
+}
+
+/// Puts the looks that came, or all of them once the window's colours turned, on the GPU.
+fn State.paint_fonts(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
+    let names = std.mem.replace(mut s.fresh, [])
+    for name in s.looks.keys() { if s.looks.get_view(name) is .Some(look) && !look.image.is_none() && look.dark != s.theme.dark { names.push(name.clone()) } }
+    for name in names {
+        let .Some(look) = s.looks.lookup(name) else { continue }
+        let .Some(cover) = look.cover else { continue }
+        let level: u8 = if s.theme.dark { 255 } else { 0 }
+        let pixels: Vec<u8> = Vec.with_capacity(cover.data.len() * 4)
+        for a in cover.data {
+            for _ in 0..3 { pixels.push(level) }
+            pixels.push(a)
+        }
+        let image = sh.replace_image(look.image, pixels, cover.w, cover.h)
+        let _ = s.looks.replace(name.clone(), Looks { image, dark: s.theme.dark, ..look })
+    }
+}

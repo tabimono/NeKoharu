@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include "result.h"
 #include <dlfcn.h>
+#include <pthread.h>
 #include <llama/gguf.h>
 #include <llama/llama.h>
 #include <llama/mtmd-helper.h>
@@ -83,9 +84,7 @@ static int64_t failed(const char *what) {
 }
 
 /* The libraries, already found on disk; loaded once for the life of the process. */
-int64_t kh_llama_open(const char *llama, const char *common, const char *mtmd) {
-  static bool opened;
-  if (opened) return 0;
+static int64_t load_libraries(const char *llama, const char *common, const char *mtmd) {
   void *library;
 #define FIND(f) if (!(at.f = (__typeof__(at.f))dlsym(library, #f))) return kh_fail(kh_result_new(), 1, "llama.cpp has no " #f);
   if (!(library = dlopen(llama, RTLD_NOW | RTLD_LOCAL))) return kh_fail(kh_result_new(), 1, dlerror());
@@ -97,8 +96,17 @@ int64_t kh_llama_open(const char *llama, const char *common, const char *mtmd) {
   at.llama_log_set(log_line, NULL);
   at.mtmd_helper_log_set(log_line, NULL);
   at.llama_backend_init();
-  opened = true;
   return 0;
+}
+/* Once for the process, whichever threads ask. */
+int64_t kh_llama_open(const char *llama, const char *common, const char *mtmd) {
+  static pthread_mutex_t opening = PTHREAD_MUTEX_INITIALIZER;
+  static bool opened;
+  int64_t failed = 0;
+  pthread_mutex_lock(&opening);
+  if (!opened) opened = !(failed = load_libraries(llama, common, mtmd));
+  pthread_mutex_unlock(&opening);
+  return failed;
 }
 /* Each device ggml has: its backend, name, description, type, and free and total memory. */
 int64_t kh_llama_devices(void) {

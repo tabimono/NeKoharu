@@ -85,6 +85,12 @@ pub enum Kernel {
     Decorative
 }
 
+/// The kernels in the order they're declared, which a reading's probabilities and a project's styles follow.
+pub const KERNELS: [Kernel; 19] = [
+    .Antique, .Mincho, .Fangsong, .Kaisho, .Textbook, .Gothic, .Rounded, .Handwriting, .Brush, .Gyosho, .Gyokai, .Sosho
+    .Reisho, .Tensho, .Kointai, .Weibei, .Design, .Pop, .Decorative
+];
+pub fn Kernel.name(k: Kernel) -> str { std.json.decode<str>(std.json.encode(k)) ?? "" }
 /// The kernel that names its group.
 pub fn Kernel.group(k: Kernel) -> Kernel {
     match k {

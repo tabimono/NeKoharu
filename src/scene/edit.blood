@@ -386,7 +386,8 @@ priv fn run_op(s: Session, mut d: Draft, move op: Op) needs { native.C, std.sys.
         .AddFile { bytes } => { let _ = write_blob(s.db, bytes.view_of())? }
         .UpdateMeta { patch } => {
             let text = patched(value_of(std.json.encode(d.meta)), patch).encode()
-            d.meta = try { std.json.decode<Meta>(text)? } catch { bad => fail d.wrong(bad.format()) }
+            let meta = try { std.json.decode<Meta>(text)? } catch { bad => fail d.wrong(bad.format()) }
+            d.meta = Meta.of(meta.faces() ?? fail d.wrong("the styles aren't what they should be"))
         }
     }
 }

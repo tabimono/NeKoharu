@@ -1,5 +1,5 @@
 /// The threads the models work on. libtorch's networks run on one, llama.cpp's models on another beside it, a third
-/// fetches fonts for the window, one reads page files, and two ask the providers what they have and sign in to them, so none
+/// fetches fonts for the window and starts the GPU, one reads page files, and two ask the providers what they have and sign in to them, so none
 /// of them waits for the others. A lane reads its page from a snapshot and
 /// makes the ops of what it found against that; if the page changed meanwhile, the window sends the project as it is now, and
 /// the ops are made again, so an edit made while a model works is never written over.
@@ -15,6 +15,12 @@ pub enum Order {
     Do { job: Job, project: scene.Session }
     /// Files of the font catalog a text asked for.
     Fonts(Vec<str>)
+    /// Every font family, installed or bundled.
+    Families
+    /// What these families look like, so many pixels high.
+    Previews { families: Vec<str>, height: u64 }
+    /// The GPU the models run on, started if it isn't, with its memory now.
+    Hardware
     /// Unloads the models these settings don't use; every model without them.
     Settle(Option<pipeline.PipelineConfig>)
     /// The pages of files, or of a folder, that the user picks in the desktop's dialog.
@@ -47,6 +53,11 @@ pub enum News {
     Moved(runtime.Transfer)
     /// The font files asked for are in the store, but these, which couldn't be.
     Fonts { folder: str, missing: Vec<str> }
+    /// Every font family, or why they can't be told.
+    Families(Result<Vec<page.FontFamily>, native.Failed>)
+    /// A family's name set in it, by how much each pixel is covered; none of one that can't be had.
+    Preview { family: str, picture: Option<pix.Grid<u8>> }
+    Hardware(Hardware)
     /// The pages read, or why they can't be; none and no reason when the user picked nothing.
     Found { pages: Vec<imports.Found>, reason: str }
     /// Each provider, and whether it's connected, or why that can't be told.
@@ -57,6 +68,8 @@ pub enum News {
     /// The key, sign-in or sign-out asked for is through, or why it isn't, and whether it was the sign-in `Asked` is about.
     Settled { waited: bool, reason: str }
 }
+/// The GPU the models run on, by its driver's name for it, or that it couldn't be started on, or that there's none.
+@derive(Eq) pub enum Hardware { Missing, Running { name: str, free: u64, total: u64 }, Failed(str) }
 /// A provider's model, as the user picks it.
 @derive(Eq) pub struct Offered { pub vendor: str, pub reference: str, pub name: str }
 
@@ -149,6 +162,7 @@ fn Lanes.hand(l: Lanes, lane: Lane, job: Job, mut s: scene.Session, make: scene.
 pub fn Lanes.run(l: Lanes, lane: Lane) needs { native.Torch, native.Sd, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
     let store = runtime.Store.at(l.store, match lane { .Networks => 1_000_000, .Words => 2_000_000, .Files => 3_000_000, .Pages => 4_000_000, _ => 5_000_000 })
     let (networks, words) = (Networks {}, Words {})
+    let fonts: Vec<page.Library> = []
     loop {
         match move (l.way(lane).orders.recv() ?? break) {
             .Do { job, project } => {
@@ -159,13 +173,35 @@ pub fn Lanes.run(l: Lanes, lane: Lane) needs { native.Torch, native.Sd, native.L
             }
             .Fonts(files) => {
                 let missing = files.clone()
-                let r = runtime.Repository { id: page.FONTS_REPOSITORY, commit: page.FONTS_REVISION, dataset: true }
+                let r = catalog()
                 for file in files {
                     let got: Option<str> = try store.files(r, [file.clone()], { t => l.moved(t, 0) })
                     if got is .Some(_) { missing.retain { m => m != file } }
                 }
                 l.tell(.Fonts { folder: store.folder(r), missing })
             }
+            .Families => l.tell(.Families(try l.families(mut store, mut fonts)))
+            .Previews { families, height } => {
+                // A bundled family has a picture of its own to fetch, several at a time.
+                let files: Vec<(str, str)> = []
+                if fonts.len() > 0 { for family in families { if fonts[0].picture(family) is .Some(file) { files.push((family.clone(), file)) } } }
+                scope {
+                    let a = fork { l.pictures(files, 0, height) }
+                    let b = fork { l.pictures(files, 1, height) }
+                    let c = fork { l.pictures(files, 2, height) }
+                    let d = fork { l.pictures(files, 3, height) }
+                    let _ = std.tasks.Task.join(move a)
+                    let _ = std.tasks.Task.join(move b)
+                    let _ = std.tasks.Task.join(move c)
+                    let _ = std.tasks.Task.join(move d)
+                }
+                for family in families {
+                    if [true for (own, _) in files if own == family].len() > 0 { continue }
+                    let picture: Option<Option<pix.Grid<u8>>> = if l.open() && fonts.len() > 0 { try fonts[0].preview(family, height) } else { .None }
+                    l.tell(.Preview { family: family.clone(), picture: picture ?? .None })
+                }
+            }
+            .Hardware => l.tell(.Hardware(l.started(mut store)))
             .Settle(config) => {
                 networks.settle(config)
                 words.settle(config)
@@ -193,6 +229,41 @@ pub fn Lanes.run(l: Lanes, lane: Lane) needs { native.Torch, native.Sd, native.L
     }
     networks.settle(.None)
     words.close()
+}
+/// The font catalog's repository.
+priv fn catalog() -> runtime.Repository { runtime.Repository { id: page.FONTS_REPOSITORY, commit: page.FONTS_REVISION, dataset: true } }
+priv fn Lanes.families(l: Lanes, mut store: runtime.Store, mut fonts: Vec<page.Library>) -> Vec<page.FontFamily> needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed } {
+    try {
+        let folder = store.files(catalog(), [page.INDEX], { t => l.moved(t, 0) })?
+        if fonts.len() == 0 { fonts.push(page.Library.open()?) }
+        fonts[0].learn(folder)?
+        fonts[0].list()?
+    } catch {
+        std.sys.IoError { kind, .. } => fail native.Failed { code: 1, message: "$kind" }
+        native.Failed { code, message } => fail native.Failed { code, message: message.clone() }
+    }
+}
+priv fn Lanes.fetched(l: Lanes, mut store: runtime.Store, file: str) -> Vec<u8> needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
+    std.sys.Fs.read("${store.files(catalog(), [file.clone()], { t => l.moved(t, 0) })?}/$file")?
+}
+/// Every fourth of the bundled families' pictures from `from`, each fetched first if it isn't in the store.
+priv fn Lanes.pictures(l: Lanes, files: Vec<(str, str)>, from: u64, height: u64) needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let store = runtime.Store.at(l.store, 6_000_000 + from * 1_000_000)
+    for i in 0..files.len() {
+        if i % 4 != from { continue }
+        let (family, file) = files[i].clone()
+        let bytes: Option<Vec<u8>> = if l.open() { try l.fetched(mut store, file) } else { .None }
+        l.tell(.Preview { family, picture: if bytes is .Some(own) { page.pictured(own, height) } else { .None } })
+    }
+}
+priv fn Lanes.started(l: Lanes, mut store: runtime.Store) -> Hardware needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    try {
+        let d = store.llama({ t => l.moved(t, 0) })?
+        .Running { name: d.description.clone(), free: d.free, total: d.total }
+    } catch {
+        native.Failed { code, message } => if code == runtime.NO_GPU { .Missing } else { .Failed(message.clone()) }
+        std.sys.IoError { kind, .. } => .Failed("$kind")
+    }
 }
 priv fn letters(word: str) -> Vec<str> { [word[i..i + 1].clone() for i in 0..word.len()] }
 priv fn Lanes.read(l: Lanes, paths: Vec<str>) needs { native.C, std.sys.Fs } {

@@ -50,6 +50,7 @@ fn paint(mut s: State, mut sh: ui.Window, size: ui.Size) needs { ui.WindowHost, 
     s.title = title
     if s.dressed != s.theme.dark { let _ = sh.set_theme(if s.theme.dark { .Dark } else { .Light }) }
     s.dressed = s.theme.dark
+    s.paint_fonts(mut sh)
     if s.settings_at is .Some(_) { return s.paint_settings(mut sh) }
     if s.open.len() == 0 || s.renderer.len() == 0 || s.room.width == 0 { return }
     if s.pasting && s.open[0].typing.len() > 0 && sh.clipboard_read() is .Some(text) {

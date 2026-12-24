@@ -1,11 +1,11 @@
 /// The settings, in the editor's place while they're open.
 namespace app
 
-@derive(Copy, Eq) enum Tab { Appearance, Canvas, Pipeline, Providers }
+@derive(Copy, Eq) enum Tab { Appearance, Canvas, Hardware, Pipeline, Providers, Typesetting }
 /// A setting that's a number.
 @derive(Copy, Eq) enum Number { Dilation, Text, Onomatopoeia, Window }
 
-priv const TABS: [(Tab, str, Icon); 4] = [(Tab.Appearance, "appearance", Icon.Palette), (Tab.Canvas, "canvas", Icon.Pencil), (Tab.Pipeline, "pipeline", Icon.Cpu), (Tab.Providers, "providers", Icon.KeyRound)]
+priv const TABS: [(Tab, str, Icon); 6] = [(Tab.Appearance, "appearance", Icon.Palette), (Tab.Canvas, "canvas", Icon.Pencil), (Tab.Hardware, "hardware", Icon.Gpu), (Tab.Pipeline, "pipeline", Icon.Cpu), (Tab.Providers, "providers", Icon.KeyRound), (Tab.Typesetting, "typesetting", Icon.Type)]
 priv const NAV: f32 = 256.0
 /// How long the settings wait for the next change before they're written.
 priv const SETTLE: std.time.Duration = std.time.millis(260)
@@ -34,6 +34,12 @@ fn State.on_settings(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.C
             if tab is .None { s.store(lanes) }
             if s.settings_at is .None && tab is .Some(_) { s.relist(lanes) }
             if tab is .Some(.Providers) { s.request(lanes, .Providers, .Providers) }
+            if tab is .Some(.Hardware) { s.await_of(lanes, .Hardware, 1) }
+            if tab is .Some(.Typesetting) && s.fonts.len() == 0 && !s.listing {
+                s.listing = true
+                s.unlisted = false
+                s.await_of(lanes, .Families, 1)
+            }
             s.areas = if tab is .None { [] } else { [Area { place: .Prompt, text: s.pipeline.inpainter.prompt.clone() }, Area { place: .Instructions, text: s.pipeline.translator.instructions.clone() }] }
             s.settings_at = tab
             if tab is .None && s.open.len() > 0 { c.focus(canvas_id()) }
@@ -83,6 +89,27 @@ fn State.on_settings(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.C
         }
         .Keep(edits) => if edits == s.edits { s.store(lanes) }
         .Area { place, e } => s.in_area(place, e, mut c)?
+        .Script(script) => {
+            s.picking = .None
+            s.script = script
+        }
+        .Style { kernel, set } => {
+            s.picking = .None
+            s.restyle(kernel, move set)
+            s.edited(mut c)
+        }
+        .Restore(asks) => s.restoring = asks
+        .Restored => {
+            s.restoring = false
+            s.styles = page.RendererConfig {}
+            s.edited(mut c)
+        }
+        .Favorite(name) => if s.chosen.favorites.contains(name) { s.chosen.favorites.retain { f => f != name } } else { s.chosen.favorites.push(name) }
+        .OnlyFavorites => {
+            s.chosen.only_favorites = !s.chosen.only_favorites
+            s.lit = .None
+            s.reveals.push(Reveal { id: list_id(true), top: 0.0, bottom: LIST, room: 0.0 })
+        }
         _ => ()
     }
 }
@@ -114,7 +141,7 @@ priv fn State.written(s: State, n: Number) -> str {
     if value is .Some(x) { "$x".replace(".0", if x == x.round() { "" } else { ".0" }).replace(".", s.words.point) } else { "" }
 }
 
-fn State.settings_page(s: State, mut v: ui.View<Msg>, tab: Tab) {
+fn State.settings_page(s: State, mut v: ui.View<Msg>, tab: Tab) needs { native.C } {
     let t = s.theme
     v.row("settings", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.title) }) }) { mut v =>
         v.col("nav", ui.Box { w: .Fixed { pt: NAV }, h: .Fill, pad: ui.Insets.xy(12.0, 16.0) }) { mut v =>
@@ -140,7 +167,8 @@ fn State.settings_page(s: State, mut v: ui.View<Msg>, tab: Tab) {
         v.col("main", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.canvas), radii: .Some(ui.CornerRadii { tl: 16.0, tr: 0.0, br: 0.0, bl: 0.0 }), shadow_blur: 12.0, shadow_alpha: 0.08, clip_children: true }) }) { mut v =>
             v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, pad: ui.Insets.xy(32.0, 0.0) }) { mut v => v.text("title", s.words.t("settings.title"), ink(mut v, t.fg, semibold(13.0))) }
             rule(mut v, t, "rule", false)
-            let key = match tab { .Appearance => "appearance", .Canvas => "canvas", .Pipeline => "pipeline", .Providers => "providers" }
+            let key = ""
+            for (own, name, _) in TABS { if own == tab { key = name.clone() } }
             v.scroll(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 let room = v.vp().w - NAV
                 v.col("wide", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 40.0 + ((room - 896.0) / 2.0).max(0.0), right: 40.0, top: 40.0, bottom: 40.0 } }) { mut v =>
@@ -149,7 +177,7 @@ fn State.settings_page(s: State, mut v: ui.View<Msg>, tab: Tab) {
                             v.text("title", s.words.t("settings.$key.title"), ink(mut v, t.fg, semibold(20.0)))
                             v.text_box("text", s.words.t("settings.$key.description"), .Fill, .Hug, ink(mut v, t.muted, font(12.0)))
                         }
-                        match tab { .Appearance => s.appearance(mut v), .Canvas => s.around(mut v), .Pipeline => s.stages(mut v), .Providers => s.providers(mut v) }
+                        match tab { .Appearance => s.appearance(mut v), .Canvas => s.around(mut v), .Pipeline => s.stages(mut v), .Providers => s.providers(mut v), .Hardware => s.hardware(mut v), .Typesetting => s.typesetting(mut v) }
                     }
                 }
             }
@@ -158,6 +186,7 @@ fn State.settings_page(s: State, mut v: ui.View<Msg>, tab: Tab) {
 }
 
 /// Settings under a heading.
+@inline
 fn State.section(s: State, mut v: ui.View<Msg>, key: str, about: str, rows: |mut ui.View<Msg>| -> ()) {
     let t = s.theme
     v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
@@ -185,12 +214,25 @@ fn State.setting(s: State, mut v: ui.View<Msg>, key: str, about: str, first: boo
 /// A box that opens the list of what a setting can be.
 priv fn State.choice_box(s: State, mut v: ui.View<Msg>, what: Pick, label: str, value: str, badge: str) {
     let t = s.theme
-    v.row("choice", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 10.0, right: 8.0 }, style: v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), bg: .Some(t.field()), hover_bg: .Some(ui.Color.over_srgb(t.field(), t.fg, 0.03)) }) }) { mut v =>
+    s.opener(mut v, what, label, false) { mut v =>
         if badge != "" {
             v.row("badge", ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 9.0, border_w: 1.0, border: .Some(t.border) }) }) { mut v => v.text("name", badge, ink(mut v, t.fg, medium(9.0))) }
         }
         v.text_box("value", value, .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.fg, font(if badge == "" { 12.0 } else { 11.0 })))
-        icon(mut v, "more", .ChevronDown, 14.0, t.muted)
+    }
+}
+/// The box itself, which holds what `body` draws. A quiet one draws no more than that until it's pointed at, for a list of them,
+/// and not to be opened while its fonts are still listed.
+@inline
+fn State.opener(s: State, mut v: ui.View<Msg>, what: Pick, label: str, quiet: bool, body: |mut ui.View<Msg>| -> ()) {
+    let t = s.theme
+    let still = quiet && s.listing
+    let look = if quiet { ui.Style { radius: 8.0, hover_bg: if still { .None } else { .Some(t.hover()) } } } else {
+        ui.Style { radius: 8.0, border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), bg: .Some(t.field()), hover_bg: .Some(ui.Color.over_srgb(t.field(), t.fg, 0.03)) }
+    }
+    v.row("choice", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 10.0, right: 8.0 }, style: v.style(look) }) { mut v =>
+        body(mut v)
+        icon(mut v, "more", .ChevronDown, if quiet { 12.0 } else { 14.0 }, t.muted)
     }
     v.on_input { move e =>
         let opens = match e.kind {
@@ -198,9 +240,9 @@ priv fn State.choice_box(s: State, mut v: ui.View<Msg>, what: Pick, label: str, 
             .Key { key, .. } => key is .Enter || key is .Space || key is .Down || key is .Up
             _ => false
         }
-        if opens { .Send(.Drop(.Some(Picking { what, at: e.rect }))) } else { .Pass }
+        if opens && !still { .Send(.Drop(.Some(Picking { what, at: e.rect }))) } else { .Pass }
     }
-    v.describe(0, label)
+    v.describe(if still { ui.DISABLED } else { 0 }, label)
 }
 
 /// A switch.

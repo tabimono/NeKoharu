@@ -628,6 +628,34 @@ int64_t kh_text_languages(const uint8_t *s, size_t n, const uint8_t *tags, size_
   free(all);
   return kh_done(r);
 }
+/* The name of the script of ISO 15924 code `code`, as `Intl.DisplayNames` gives it in the language of `s`. */
+int64_t kh_text_script(const uint8_t *s, size_t n, const uint8_t *code, size_t code_n) {
+  kh_result *r = kh_result_new();
+  UErrorCode e = U_ZERO_ERROR;
+  char id[64];
+  locale_of(s, n, id);
+  ULocaleDisplayNames *names = uldn_open(id, ULDN_DIALECT_NAMES, &e);
+  char *script = terminated(code, code_n);
+  UChar name[128];
+  int32_t len = uldn_scriptDisplayName(names, script, name, 128, &e);
+  put_wide(r, name, len, e);
+  uldn_close(names);
+  free(script);
+  return kh_done(r);
+}
+/* `s` in NFKC. */
+int64_t kh_text_compatible(const uint8_t *s, size_t n) {
+  kh_result *r = kh_result_new();
+  UErrorCode e = U_ZERO_ERROR;
+  int32_t cap = (int32_t)n + 1, wide = 0;
+  UChar *raw = malloc((size_t)cap * sizeof *raw), *out = malloc((size_t)cap * 18 * sizeof *out);
+  u_strFromUTF8(raw, cap, &wide, (const char *)s, (int32_t)n, &e);
+  int32_t len = unorm2_normalize(unorm2_getNFKCInstance(&e), raw, wide, out, cap * 18, &e);
+  put_wide(r, out, len, e);
+  free(raw);
+  free(out);
+  return kh_done(r);
+}
 /* How two texts are ordered in the language of `s`, without regard to case or marks, and numbers by value: -1, 0 or 1. */
 int32_t kh_text_order(const uint8_t *s, size_t n, const uint8_t *a, size_t a_n, const uint8_t *b, size_t b_n) {
   static thread_local UCollator *order;

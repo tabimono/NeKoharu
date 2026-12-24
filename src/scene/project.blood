@@ -48,10 +48,29 @@ pub struct Page {
 @derive(Eq, Default, std.Json) @std.Json(deny_unknown_fields)
 pub struct Meta { pub styles: std.json.Value = nothing() }
 
+/// What holds `styles`: a kernel's and a script's in the order the format writes them.
+pub fn Meta.of(styles: Map<str, Map<str, Face>>) -> Meta {
+    let kernels: Vec<str> = []
+    for kernel in KERNELS {
+        let .Some(cells) = styles.get_view(kernel.name()) else { continue }
+        let scripts = [s.clone() for s in cells.keys()]
+        scripts.sort()
+        let faces: Vec<str> = []
+        for script in scripts { if cells.get_view(script) is .Some(face) { faces.push("${std.json.encode(script)}:${std.json.encode(face)}") } }
+        kernels.push("${std.json.encode(kernel.name())}:{${std.text.join(faces, ",")}}")
+    }
+    Meta { styles: std.json.Value.parse_bytes("{${std.text.join(kernels, ",")}}") ?? .Null }
+}
+/// Its styles, unless they aren't what they should be.
+pub fn Meta.faces(m: Meta) -> Option<Map<str, Map<str, Face>>> {
+    let styles = std.json.decode<Map<str, Map<str, Face>>>(std.json.encode(m.styles)) ?? return .None
+    for name in styles.keys() { if [true for k in KERNELS if k.name() == name].len() == 0 { return .None } }
+    .Some(styles)
+}
+
 /// The face the project sets for `kernel` and `script`, if it sets one.
 pub fn Meta.face(m: Meta, kernel: Kernel, script: str) -> Option<Face> {
-    let key: str = (try std.json.decode<str>(std.json.encode(kernel))).ok()?
-    let scripts = m.styles.get_view(key)?
+    let scripts = m.styles.get_view(kernel.name())?
     let face = scripts.get_view(script)?
     (try std.json.decode<Face>(face.encode())).ok()
 }

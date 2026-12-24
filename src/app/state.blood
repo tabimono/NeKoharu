@@ -5,7 +5,7 @@ namespace app
 @derive(Copy, Eq) enum Menu { File, Import, Edit, View }
 
 /// What a menu's entry, or its keys, does.
-@derive(Copy, Eq) enum Act { CloseProject, Paste, Undo, Redo, SelectAll, Deselect, ZoomIn, ZoomOut, Fit, ActualSize }
+@derive(Copy, Eq) enum Act { CloseProject, Paste, Undo, Redo, UseStyles, SaveStyles, SelectAll, Deselect, ZoomIn, ZoomOut, Fit, ActualSize }
 
 @derive(Copy) struct Keys { shift: bool, ctrl: bool, alt: bool, logo: bool }
 
@@ -60,6 +60,17 @@ enum Msg {
     /// Writes the settings, unless they changed again since.
     Keep(u64)
     Area { place: Place, e: ui.InputEvent }
+    /// The script whose styles the settings show, and what one of them sets there.
+    Script(str)
+    Style { kernel: scene.Kernel, set: Styled }
+    /// Koharu's own styles in place of the user's, asked about first.
+    Restore(bool)
+    Restored
+    /// The pointer came over the GPU's button or left it, and the card's delay is over.
+    PointGpu(bool)
+    GpuCard
+    Favorite(str)
+    OnlyFavorites
     /// A provider's key or address is typed; it's taken once the field is left, or on Enter.
     Type(Typed)
     Commit
@@ -178,6 +189,27 @@ struct State {
     settings_at: Option<Tab> = .None
     advanced: bool = false
     draft: Option<(Number, str)> = .None
+    /// The styles a new project starts with, as they are and as the file has them, and the script they're shown in.
+    styles: page.RendererConfig = page.RendererConfig {}
+    styled: page.RendererConfig = page.RendererConfig {}
+    script: str = "Latn"
+    restoring: bool = false
+    /// The font families in alphabetical order, once they're asked for; or that they can't be listed.
+    fonts: Vec<Listed> = []
+    listing: bool = false
+    unlisted: bool = false
+    /// The families' names set in them, those asked for among them, and those that came since the window last drew.
+    looks: Map<str, Looks> = Map.new()
+    fresh: Vec<str> = []
+    /// How far the font list is scrolled.
+    fonts_top: f32 = 0.0
+    /// The GPU the models run on, once it's known.
+    gpu: Option<work.Hardware> = .None
+    /// Whether the pointer is on its button, and its card shows.
+    gpu_over: bool = false
+    gpu_card: bool = false
+    /// What the lane for files isn't through with, but fonts of a page.
+    awaited: u64 = 0
     picking: Option<Picking> = .None
     lit: Option<u64> = .None
     areas: Vec<Area> = []
@@ -264,12 +296,12 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
         .Create => {
             let name = s.name.trim().clone()
             if !is_file_name(name) { return }
-            let session = scene.Session.create(s.library.path(name), scene.Meta {})?
+            let session = scene.Session.create(s.library.path(name), s.styles.meta())?
             s.name = ""
             s.show(lanes, name, move session, mut c)
         }
         .Open(path) => {
-            let session = scene.Session.open(path, scene.Meta {})?
+            let session = scene.Session.open(path, s.styles.meta())?
             s.show(lanes, stem(path), move session, mut c)
         }
         .Doom(name) => s.doomed = name
@@ -322,6 +354,7 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
         .Query(text) => {
             s.query = text
             s.lit = .None
+            s.reveals.push(Reveal { id: list_id(true), top: 0.0, bottom: LIST, room: 0.0 })
         }
         .Model(model) => {
             if s.choice is .Some(_) && s.running() { return }
@@ -385,8 +418,16 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
             c.after(BLINK, .Blink(beat))
         }
         .Thumb => s.next_thumb(mut c)
+        .PointGpu(over) => {
+            s.gpu_over = over
+            if over { c.after(std.time.millis(200), .GpuCard) } else { s.gpu_card = false }
+        }
+        .GpuCard => if s.gpu_over && !s.gpu_card {
+            s.gpu_card = true
+            s.await_of(lanes, .Hardware, 1)
+        }
         other => {
-            let own = other is .Settings(_) || other is .Drop(_) || other is .Light(_) || other is .Look(_) || other is .Language(_) || other is .Around(_) || other is .Pipeline(_) || other is .Advanced || other is .Number { .. } || other is .Step { .. } || other is .Keep(_) || other is .Area { .. }
+            let own = other is .Settings(_) || other is .Drop(_) || other is .Light(_) || other is .Look(_) || other is .Script(_) || other is .Style { .. } || other is .Restore(_) || other is .Restored || other is .Favorite(_) || other is .OnlyFavorites || other is .Language(_) || other is .Around(_) || other is .Pipeline(_) || other is .Advanced || other is .Number { .. } || other is .Step { .. } || other is .Keep(_) || other is .Area { .. }
             let provider = other is .Type(_) || other is .Commit || other is .Forget(_) || other is .SignIn(_) || other is .SignOut(_) || other is .StopSignIn || other is .Browse(_)
             if own { s.on_settings(lanes, move other, mut c)? } else if provider { s.on_providers(lanes, move other, mut c) } else { s.on_canvas(move other, mut c)? }
         }
@@ -451,7 +492,7 @@ fn State.close(mut s: State) needs { native.C } {
     if move s.open.try_pop() is .Some(project) { project.session.close() }
 }
 
-priv fn State.act(mut s: State, lanes: work.Lanes, act: Act, mut c: ui.Cmds<Msg>) needs { native.Sd, native.C, std.sys.Fs } fails { scene.Error, native.Failed, std.sys.IoError } {
+priv fn State.act(mut s: State, lanes: work.Lanes, act: Act, mut c: ui.Cmds<Msg>) needs { native.Sd, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed, std.sys.IoError } {
     s.finish()?
     if s.open.len() == 0 { return }
     match act {
@@ -460,6 +501,16 @@ priv fn State.act(mut s: State, lanes: work.Lanes, act: Act, mut c: ui.Cmds<Msg>
             s.names = s.library.names()?
         }
         .Paste => s.pasting_page = true
+        // As Google Docs' Use my default styles and Save as my default styles.
+        .UseStyles => {
+            let _ = s.open[0].session.edit("use_default_styles", [scene.Op.UpdateMeta { patch: std.json.decode<std.json.Value>("{\"styles\":null}") ?? .Null }, scene.Op.UpdateMeta { patch: std.json.decode<std.json.Value>(std.json.encode(s.styles.meta())) ?? .Null }])?
+            s.touched(mut c)
+            for id in s.open[0].session.project.order.clone() { s.stale(id) }
+        }
+        .SaveStyles => {
+            s.styles = page.RendererConfig.of(s.open[0].session.project.meta)
+            s.store(lanes)
+        }
         .Undo => if s.open[0].session.undo()? { s.touched(mut c) }
         .Redo => if s.open[0].session.redo()? { s.touched(mut c) }
         .SelectAll => s.open[0].selection = [x.layer for x in s.open[0].controls if x.picks && !x.locked]

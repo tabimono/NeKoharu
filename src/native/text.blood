@@ -278,6 +278,21 @@ pub fn languages(locale: str, tags: Vec<str>) -> Vec<(str, str)> needs { C } {
     }
     out
 }
+/// The name of a script, by its ISO 15924 code, in the language of `locale`; `code` where CLDR has none.
+pub fn script_name(locale: str, code: str) -> str needs { C } {
+    let name = said(C.text_script(locale, code))
+    if name == "" { code.clone() } else { name }
+}
+/// `text` in Unicode's compatibility composition, NFKC.
+pub fn compatible(text: str) -> str needs { C } { said(C.text_compatible(text)) }
+/// `items` in the alphabetical order of `locale` by the name each comes with, numbers by value.
+pub fn alphabetical<T>(locale: str, move items: Vec<(str, T)>) -> Vec<(str, T)> needs { C } {
+    items.sort_by { a, b =>
+        let way = C.text_order(locale, a.0, b.0)
+        if way < 0 { .Less } else if way > 0 { .Greater } else { .Equal }
+    }
+    items
+}
 priv fn said(res: i64) -> str needs { C } { if move (try taken(res)).ok() is .Some(r) { r.text() } else { "" } }
 /// A number as `locale` writes it, by one of ICU's number skeletons.
 pub fn number(locale: str, skeleton: str, value: f64) -> str needs { C } { said(C.text_number(locale, skeleton, value)) }
