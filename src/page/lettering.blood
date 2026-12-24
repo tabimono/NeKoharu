@@ -1,0 +1,150 @@
+/// Where a laid-out text's characters lie, as an editor's caret, hit test, and selection need. Offsets are UTF-8 offsets
+/// into the text; "along" is a line's own axis, down the column in vertical text.
+namespace page
+
+/// One line as typing sees it.
+struct LineMap {
+    /// Its characters, its trailing white space and line break included.
+    text: scene.Range
+    /// Where its visible characters end, before that white space.
+    visible: u64
+    /// Where its pen starts along it, after its alignment.
+    start: f32
+    /// Its box across the lines.
+    top: f32
+    pitch: f32
+    /// Its visible clusters, in text order.
+    clusters: Vec<Cluster>
+}
+
+/// Characters that shape into glyphs together, and where those lie along the line.
+@derive(Copy) struct Cluster { text: scene.Range, from: f32, to: f32, rtl: bool }
+
+fn line_map(text: scene.Range, visible: u64, start: f32, across: (f32, f32), move lain: Vec<Lain>) -> LineMap {
+    lain.sort_by { a, b => std.Ord.cmp(a.cluster, b.cluster) }
+    let clusters: Vec<Cluster> = []
+    for g in lain {
+        let n = clusters.len()
+        if n > 0 && clusters[n - 1].text.from == g.cluster {
+            clusters[n - 1].from = clusters[n - 1].from.min(g.from)
+            clusters[n - 1].to = clusters[n - 1].to.max(g.to)
+        } else { clusters.push(Cluster { text: scene.Range { from: g.cluster, to: g.cluster }, from: g.from, to: g.to, rtl: g.rtl }) }
+    }
+    // Each cluster runs to the next one's start, the last to the visible end.
+    for i in 0..clusters.len() { clusters[i].text.to = std.num.max(if i + 1 < clusters.len() { clusters[i + 1].text.from } else { visible }, clusters[i].text.from) }
+    LineMap { text, visible, start, top: across.0, pitch: across.1, clusters }
+}
+
+/// Its leading edge, where its text starts, or its trailing one.
+priv fn edge(c: Cluster, leading: bool) -> f32 { if c.rtl == leading { c.to } else { c.from } }
+
+/// Where `at`, within the cluster, stands: from its leading edge by its share of the characters, which splits a ligature
+/// evenly.
+priv fn stands_at(c: Cluster, at: u64) -> f32 {
+    let share = (at - c.text.from).to_f32() / std.num.max(c.text.len(), 1).to_f32() * (c.to - c.from)
+    if c.rtl { c.to - share } else { c.from + share }
+}
+
+/// Where a caret at `at` stands along the line: within its cluster, before the first cluster at its leading edge, and past
+/// the visible text at the last one's trailing edge.
+priv fn along_line(l: LineMap, at: u64) -> f32 {
+    for c in l.clusters { if c.text.contains(at) { return stands_at(c, at) } }
+    let n = l.clusters.len()
+    if n == 0 { l.start } else if at < l.clusters[0].text.from { edge(l.clusters[0], true) } else { edge(l.clusters[n - 1], false) }
+}
+
+/// The cluster edge nearest `along`, as an offset.
+priv fn nearest_edge(l: LineMap, along: f32) -> u64 {
+    let (best, off) = (l.text.from, std.f32.INFINITY)
+    for c in l.clusters {
+        for (at, x) in [(c.text.from, edge(c, true)), (c.text.to, edge(c, false))] {
+            let d = (x - along).abs()
+            if d < off {
+                best = at
+                off = d
+            }
+        }
+    }
+    best
+}
+
+/// A text laid out as a render lays it out, for typing into it.
+pub struct Lettering {
+    pub layout: Layout
+    /// It has no characters, so it's laid out as one space, which draws nothing, for where its caret goes.
+    pub empty: bool
+    vertical: bool
+}
+
+pub fn lettering(mut lib: Library, meta: scene.Meta, text: scene.Text) -> Lettering needs { native.C } fails { native.Failed } {
+    let empty = text.content.text().len() == 0
+    let own = text.clone()
+    if empty { own.content = scene.RichText.plain(" ") }
+    let .Some(set) = layout(mut lib, meta, own)? else { fail native.Failed { code: 1, message: "a text with characters has a layout" } }
+    Lettering { layout: set, empty, vertical: text.direction is .Vertical }
+}
+
+/// The line a caret at `at` stands on.
+pub fn Lettering.line(t: Lettering, at: u64) -> u64 {
+    let out: u64 = 0
+    for i in 0..t.layout.maps.len() { if t.layout.maps[i].text.from <= at { out = i } }
+    out
+}
+
+pub fn Lettering.lines(t: Lettering) -> u64 { t.layout.maps.len() }
+
+/// A line's characters through its last visible one, or through the text's end on the last line: where Home and End go.
+pub fn Lettering.line_text(t: Lettering, line: u64) -> scene.Range {
+    if t.empty { return scene.Range { from: 0, to: 0 } }
+    let l = t.layout.maps[line]
+    scene.Range { from: l.text.from, to: if line + 1 == t.layout.maps.len() { l.text.to } else { l.visible } }
+}
+
+/// Where a caret at `at` stands along its line.
+pub fn Lettering.along(t: Lettering, at: u64) -> f32 {
+    let own = if t.empty { 0 } else { at }
+    along_line(t.layout.maps[t.line(own)], own)
+}
+
+/// The offset on `line` nearest `along`, as moving up or down a line lands.
+pub fn Lettering.nearest(t: Lettering, line: u64, along: f32) -> u64 { if t.empty { 0 } else { nearest_edge(t.layout.maps[line], along) } }
+
+/// A caret at `at`: a segment across its line's box.
+pub fn Lettering.caret(t: Lettering, at: u64) -> (geom.Point, geom.Point) {
+    let l = t.layout.maps[t.line(if t.empty { 0 } else { at })]
+    let x = t.along(at).to_f64()
+    let back = logical(t.vertical).inverse()
+    (back.map(geom.Point { x, y: l.top.to_f64() }), back.map(geom.Point { x, y: (l.top + l.pitch).to_f64() }))
+}
+
+/// The offset a press at `point` puts the caret at: on the line whose box it's across from, the nearest cluster edge.
+pub fn Lettering.hit(t: Lettering, point: geom.Point) -> u64 {
+    if t.empty { return 0 }
+    let p = logical(t.vertical).map(point)
+    for l in t.layout.maps { if p.y < (l.top + l.pitch).to_f64() { return nearest_edge(l, p.x.to_f32()) } }
+    nearest_edge(t.layout.maps[t.layout.maps.len() - 1], p.x.to_f32())
+}
+
+/// The rectangles `range` covers, one a run of touching clusters on a line, across the line's box.
+pub fn Lettering.selection(t: Lettering, range: scene.Range) -> Vec<geom.Rect> {
+    let out: Vec<geom.Rect> = []
+    if t.empty || range.is_empty() { return out }
+    for l in t.layout.maps {
+        let spans: Vec<(f32, f32)> = []
+        for c in l.clusters {
+            if c.text.from >= range.to || range.from >= c.text.to { continue }
+            let a = stands_at(c, std.num.max(range.from, c.text.from))
+            let b = if range.to < c.text.to { stands_at(c, range.to) } else { edge(c, false) }
+            spans.push((a.min(b), a.max(b)))
+        }
+        spans.sort_by { a, b => ordered(a.0.to_f64(), b.0.to_f64()) }
+        let runs: Vec<(f32, f32)> = []
+        for (from, to) in spans {
+            let n = runs.len()
+            // Kerning can part touching clusters by a hair.
+            if n > 0 && from <= runs[n - 1].1 + 0.5 { runs[n - 1].1 = runs[n - 1].1.max(to) } else { runs.push((from, to)) }
+        }
+        for (from, to) in runs { out.push(physical(t.vertical, from.to_f64(), l.top.to_f64(), to.to_f64(), (l.top + l.pitch).to_f64())) }
+    }
+    out
+}

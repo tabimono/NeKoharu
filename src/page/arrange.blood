@@ -1,0 +1,480 @@
+/// Placed lines arranged into glyph positions: each line's runs in visual order, aligned or justified in its room,
+/// trailing white space hanging past its end, and vertical text's cells.
+namespace page
+
+/// Laid-out text, as a run of one face at one size and paint.
+pub struct TextRun {
+    /// UTF-16 code units of the text.
+    pub from: u64
+    pub to: u64
+    /// Its font in the library.
+    pub font: u64
+    /// The size it's drawn at.
+    pub size: f32
+    pub fill: scene.Rgba
+    /// The stroke colour and width.
+    pub stroke: Option<(scene.Rgba, f32)>
+    /// The space after each character, in thousandths of an em.
+    pub tracking: f32
+    glyphs: Vec<Spot>
+    /// Its glyphs are turned a quarter clockwise around their origins, as vertical text sets Latin.
+    sideways: bool
+    /// How much its glyphs narrow, as a cell's do; 1 for none.
+    squeeze: f32
+}
+
+/// A glyph and its origin, with y down.
+@derive(Copy) struct Spot { id: u32, x: f32, y: f32 }
+
+/// A text laid out, in its own coordinates.
+pub struct Layout {
+    pub runs: Vec<TextRun>
+    /// The runs its ruby is set in, each one's range its base's.
+    pub ruby: Vec<TextRun>
+    /// The runs its emphasis marks are set in, each one's range from the first character it marks to the last.
+    pub emphasis: Vec<TextRun>
+    /// The box the text was laid out in: the frame's box, a grown box, a path's bounds, or a point text's lines.
+    pub frame: geom.Rect
+    /// The scale fitting drew it at; 1 at its set size.
+    pub scale: f32
+    /// Each line's box: as long as its characters along it and a line's pitch across it, grown by its strokes.
+    pub lines: Vec<geom.Rect>
+    /// UTF-16 offsets where a line ends with an added hyphen.
+    pub hyphens: Vec<u64>
+    pub overflowed: bool
+    /// Where the first line's glyphs stand: the y of its baseline in horizontal text, and in vertical text the x of the
+    /// column's centre line. Photoshop anchors point type there.
+    pub baseline: f32
+    pub align: scene.Align
+    /// Whether its first paragraph runs right to left, which puts the start of its lines on the right.
+    pub rtl: bool
+    pub line_height: f32
+    /// The characters no font of their span has, drawn as its first font's missing glyph, in code point order.
+    pub uncovered: Vec<u32>
+    /// What the text covers, its strokes included.
+    pub bounds: geom.Rect
+    /// Where each line's characters lie, for typing into it.
+    maps: Vec<LineMap>
+}
+
+/// What each of a run's glyphs draws through, around its origin with y down: a squeeze, then a faux italic's lean, and
+/// then a sideways glyph's quarter turn clockwise on the page, which maps (x, y) to (-y, x).
+fn turn(lib: Library, run: TextRun) -> geom.Affine {
+    let lean = lib.fonts[run.font].lean().to_f64()
+    let m = geom.Affine { a: run.squeeze.to_f64(), b: 0.0, c: 0.0 - lean, d: 1.0, e: 0.0, f: 0.0 }
+    if run.sideways { geom.Affine { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: 0.0, f: 0.0 }.after(m) } else { m }
+}
+
+/// A glyph as positioned: its run's span, font, turn and squeeze, which group it, and its cluster.
+@derive(Copy) struct Positioned { span: u64, font: u64, sideways: bool, squeeze: f32, spot: Spot, cluster: u64 }
+
+/// A run as one line holds it, with its glyphs there; and whether it's of the text, as an added hyphen isn't.
+struct Piece { run: Run, glyphs: Vec<Glyph>, own: bool }
+
+/// A text's glyph as placing its line gave it: its cluster, where it lies along the line, and whether its run is right to
+/// left.
+@derive(Copy) struct Lain { cluster: u64, from: f32, to: f32, rtl: bool }
+
+/// The UTF-16 offset of byte `at`, rounded up to a character's start.
+fn utf16(s: Styled, at: u64) -> u64 {
+    let n: u64 = 0
+    for c in s.chars {
+        if c.at >= at { break }
+        n += if c.code >= 0x10000 { 2 } else { 1 }
+    }
+    n
+}
+
+fn arranged(lib: Library, s: Styled, shaped: Shaped, segments: Vec<Segment>, placed: Placed) -> Layout needs { native.C } fails { native.Failed } {
+    let scale = placed.scale
+    let glyphs: Vec<Positioned> = []
+    let (ruby, emphasis): (Vec<TextRun>, Vec<TextRun>) = ([], [])
+    let hyphens: Vec<u64> = []
+    let lines: Vec<geom.Rect> = []
+    let maps: Vec<LineMap> = []
+    let bounds: Option<geom.Rect> = .None
+    let baseline: Option<f32> = .None
+    for l in placed.lines {
+        if l.segments.to == 0 { continue }
+        let last = segments[l.segments.to - 1]
+        if last.after is .Hyphen && !l.last { hyphens.push(utf16(s, last.range.to)) }
+        let used = length(segments, l.segments, scale)
+        let text = scene.Range { from: segments[l.segments.from].range.from, to: last.range.to }
+        let pieces = shown(lib, s, shaped, text)?
+        if last.after is .Hyphen && !l.last {
+            // The hyphen takes its last letter's place in the text.
+            let at = (before(s, last.visible_end) ?? s.chars[0]).at
+            if shaped.hyphens[span_at(s, at)] is .Some(run) {
+                pieces.push(Piece { run: run.clone(), glyphs: [Glyph { cluster: at, ..g } for g in shaped.glyphs[run.from..run.to]], own: false })
+            }
+        }
+        // Trailing white space hangs past the line's end.
+        let visible = scene.Range { from: text.from, to: last.visible_end }
+        let lain: Vec<Lain> = []
+        let (first, start) = position(lib, s, l, scale, used, visible, pieces, mut glyphs, mut lain)?
+        if baseline is .None { baseline = first }
+        lines.push(physical(s.vertical, start.to_f64(), l.top.to_f64(), (start + used).to_f64(), (l.top + l.pitch).to_f64()))
+        bounds = .Some(with(bounds, line_box(s, l, used)))
+        for i in 0..s.ruby.len() {
+            let r = s.ruby[i]
+            let .Some((over, long)) = set_ruby(lib, s, shaped, i, l, text, lain, scale)? else { continue }
+            let (own, all) = over
+            let set = grouped(r.text, own, scale)
+            for run in mut set {
+                run.from = utf16(s, r.base.from)
+                run.to = utf16(s, r.base.to)
+            }
+            ruby.append_move(set)
+            bounds = .Some(with(bounds, line_box(s, long, all)))
+        }
+        for i in 0..s.marks.len() {
+            let (own, marked, inks) = beside(lib, s, shaped, i, l, text, lain, scale)?
+            let .Some(range) = marked else { continue }
+            let set = grouped(s.marks[i].text, own, scale)
+            for run in mut set {
+                run.from = utf16(s, range.from)
+                run.to = utf16(s, range.to)
+            }
+            emphasis.append_move(set)
+            for ink in inks { bounds = .Some(with(bounds, ink)) }
+        }
+        maps.push(line_map(text, visible.to, start, letters(l), move lain))
+    }
+    let runs = grouped(s, glyphs, scale)
+    // A faux italic leans past its line's box, and a faux bold and a stroke grow past both.
+    let grown: f32 = 0.0
+    for list in [runs.view_of(), ruby.view_of(), emphasis.view_of()] {
+        for run in list {
+            let font = lib.fonts[run.font]
+            if font.leaning {
+                let turn = turn(lib, run)
+                for g in run.glyphs {
+                    let .Some(ink) = font.ink(g.id, run.size)? else { continue }
+                    let flat = geom.Rect { x0: ink.x0, y0: 0.0 - ink.y1, x1: ink.x1, y1: 0.0 - ink.y0 }
+                    bounds = .Some(with(bounds, geom.Affine.translate(g.x.to_f64(), g.y.to_f64()).after(turn).map_rect(flat)))
+                }
+            }
+            grown = grown.max(font.growth(run.size) + (if run.stroke is .Some((_, wide)) { wide } else { 0.0 }))
+        }
+    }
+    let out = grown.to_f64()
+    let uncovered = shaped.uncovered.clone()
+    for r in shaped.ruby { uncovered.append_copy(r.uncovered) }
+    for m in shaped.marks { uncovered.append_copy(m.text.uncovered) }
+    uncovered.sort()
+    uncovered.dedup()
+    Layout {
+        runs, ruby, emphasis, frame: placed.frame, scale, hyphens, overflowed: placed.overflowed, uncovered, maps
+        lines: [l.inflate(out, out) for l in lines], baseline: baseline ?? 0.0, align: s.align, rtl: rtl_at(s, 0), line_height: s.line_height
+        bounds: (bounds ?? placed.frame).inflate(out, out)
+    }
+}
+
+priv fn with(r: Option<geom.Rect>, more: geom.Rect) -> geom.Rect { if r is .Some(own) { own.union(more) } else { more } }
+
+/// The box of a `used` long line: its room, and what runs past it, on both sides when it's centred.
+priv fn line_box(s: Styled, l: PlacedLine, used: f32) -> geom.Rect {
+    let over = (used - l.room).max(0.0)
+    let start = if s.align is .Center { l.start - over * 0.5 } else { l.start }
+    physical(s.vertical, start.to_f64(), l.top.to_f64(), (start + l.room + over).to_f64(), (l.top + l.pitch).to_f64())
+}
+
+/// Where `base`'s glyphs lie along their line; `None` for a base the line hasn't.
+priv fn along(lain: Vec<Lain>, base: scene.Range) -> Option<(f32, f32)> {
+    let out: Option<(f32, f32)> = .None
+    for g in lain {
+        if !base.contains(g.cluster) { continue }
+        out = .Some(if out is .Some((from, to)) { (from.min(g.from), to.max(g.to)) } else { (g.from, g.to) })
+    }
+    out
+}
+
+/// Ruby `i`'s glyphs over its base, when the line's `text` starts it, and their length, with the line they're set in: as
+/// long as its base's glyphs lie, and its em box on the base's, as CSS stacks an annotation on its base without space
+/// between. A line break in the text cuts a base, whose ruby goes over its first part.
+priv fn set_ruby(lib: Library, s: Styled, shaped: Shaped, i: u64, l: PlacedLine, text: scene.Range, lain: Vec<Lain>, scale: f32) -> Option<((Vec<Positioned>, f32), PlacedLine)> needs { native.C } fails { native.Failed } {
+    let r = s.ruby[i]
+    if !text.contains(r.base.from) { return .None }
+    let .Some((from, to)) = along(lain, r.base) else { return .None }
+    let (top, pitch) = letters(l)
+    let own = PlacedLine {
+        segments: Span { from: 0, to: 0 }, start: from, room: to - from, top: top + pitch * 0.5 - rise(r) * scale, pitch: ruby_size(r) * scale
+        lead: 0.0, trail: 0.0, last: true
+    }
+    let whole = scene.Range { from: 0, to: r.text.text.len() }
+    let used = length_of(r.text, shaped.ruby[i], whole) * scale
+    let glyphs: Vec<Positioned> = []
+    let mine: Vec<Lain> = []
+    let _ = position(lib, r.text, own, scale, used, whole, shown(lib, r.text, shaped.ruby[i], whole)?, mut glyphs, mut mine)?
+    .Some(((glyphs, used), own))
+}
+
+/// Emphasis mark `i`'s glyphs beside each character it marks that a line's `text` starts, as CSS centres a mark on its
+/// character: its ink centred along the line on the character's glyphs, and across it on an em box of its own past the
+/// character's, or past its ruby, on the side its text's language sets marks; with the characters it marks there, and
+/// its inks.
+priv fn beside(lib: Library, s: Styled, shaped: Shaped, i: u64, l: PlacedLine, text: scene.Range, lain: Vec<Lain>, scale: f32) -> (Vec<Positioned>, Option<scene.Range>, Vec<geom.Rect>) needs { native.C } fails { native.Failed } {
+    let mark = s.marks[i]
+    let own = shaped.marks[i].text
+    let size = mark.text.spans[0].size * scale
+    // The mark's glyphs as a row from the origin, and where they ink.
+    let row: Vec<Positioned> = []
+    let inked: Option<geom.Rect> = .None
+    let pen: f32 = 0.0
+    for run in own.runs {
+        for g in own.glyphs[run.from..run.to] {
+            let (x, y) = (pen + g.x * scale, 0.0 - g.y * scale)
+            if lib.fonts[run.font].ink(g.id, size)? is .Some(k) {
+                inked = .Some(with(inked, geom.Rect { x0: x.to_f64() + k.x0, y0: y.to_f64() - k.y1, x1: x.to_f64() + k.x1, y1: y.to_f64() - k.y0 }))
+            }
+            row.push(Positioned { span: run.span, font: run.font, sideways: false, squeeze: 1.0, spot: Spot { id: g.id, x, y }, cluster: 0 })
+            pen += g.advance * scale
+        }
+    }
+    let out: Vec<Positioned> = []
+    let marked: Option<scene.Range> = .None
+    let inks: Vec<geom.Rect> = []
+    let .Some(ink) = inked else { return (out, marked, inks) }
+    let (top, pitch) = letters(l)
+    let middle = top + pitch * 0.5
+    for base in shaped.marks[i].bases {
+        if !text.contains(base.from) { continue }
+        let .Some((from, to)) = along(lain, base) else { continue }
+        let away = mark_near(s, mark, base) * scale + size * 0.5
+        let across = if marks_under(s) { middle + away } else { middle - away }
+        let centre = (from + to) * 0.5
+        // A column's lines run right to left, and along it goes down.
+        let (cx, cy) = if s.vertical { (0.0 - across, centre) } else { (centre, across) }
+        let shift = ink.center().to(geom.Point { x: cx.to_f64(), y: cy.to_f64() })
+        for g in row { out.push(Positioned { spot: Spot { id: g.spot.id, x: g.spot.x + shift.x.to_f32(), y: g.spot.y + shift.y.to_f32() }, ..g }) }
+        inks.push(geom.Rect { x0: ink.x0 + shift.x, y0: ink.y0 + shift.y, x1: ink.x1 + shift.x, y1: ink.y1 + shift.y })
+        marked = .Some(if marked is .Some(m) { scene.Range { from: std.num.min(m.from, base.from), to: std.num.max(m.to, base.to) } } else { base })
+    }
+    (out, marked, inks)
+}
+
+/// The runs in `range`, in the order they show, each with its glyphs there. A run the range cuts where HarfBuzz marks
+/// breaking unsafe is shaped again on that side, as a line's end or start shapes on its own.
+priv fn shown(lib: Library, s: Styled, shaped: Shaped, range: scene.Range) -> Vec<Piece> needs { native.C } fails { native.Failed } {
+    let out: Vec<Piece> = []
+    for run in shaped.runs {
+        if run.range.to <= range.from || run.range.from >= range.to { continue }
+        let (own, unsafe): (Vec<Glyph>, bool) = ([], false)
+        for g in shaped.glyphs[run.from..run.to] {
+            if range.contains(g.cluster) { own.push(g) }
+            unsafe = unsafe || (g.joined && g.cluster > run.range.from && (g.cluster == range.from || g.cluster == range.to))
+        }
+        if unsafe { own = shape_run(lib, s, run, scene.Range { from: std.num.max(run.range.from, range.from), to: std.num.min(run.range.to, range.to) })? }
+        out.push(Piece { run: run.clone(), glyphs: own, own: true })
+    }
+    if s.vertical { return out }
+    // The Unicode Bidirectional Algorithm's rule L2, over the pieces: a right-to-left one's glyphs are already in visual
+    // order. Trailing white space, whose level rule L1 resets, hangs past the line's end and isn't drawn.
+    let highest: u8 = 0
+    for p in out { highest = std.num.max(highest, p.run.level) }
+    let level = highest
+    while level > 0 {
+        let from: u64 = 0
+        while from < out.len() {
+            if out[from].run.level < level {
+                from += 1
+                continue
+            }
+            let to = from + 1
+            while to < out.len() && out[to].run.level >= level { to += 1 }
+            for i in 0..(to - from) / 2 { out.swap(from + i, to - 1 - i) }
+            from = to
+        }
+        level -= 1
+    }
+    out
+}
+
+/// Positions a line's glyphs at `scale` into `glyphs`, `used` being its length and `visible` its text before trailing
+/// white space, and adds each of its text's glyphs to `lain`. Returns where its first piece stands, its baseline's y in
+/// horizontal text and its column's centre's x in vertical text, and where its pen started along it.
+priv fn position(lib: Library, s: Styled, l: PlacedLine, scale: f32, used: f32, visible: scene.Range, pieces: Vec<Piece>, mut glyphs: Vec<Positioned>, mut lain: Vec<Lain>) -> (Option<f32>, f32) needs { native.C } fails { native.Failed } {
+    // The line is aligned and starts without the space an opening bracket leads it with.
+    let lead = opening_space(s, pieces, scale, visible.from)
+    let (at, justify) = spacing(s, l, pieces, used - lead, visible)
+    let pen = at - lead
+    let start = pen
+    let (top, pitch) = letters(l)
+    let middle = top + pitch * 0.5
+    let first: Option<f32> = .None
+    for piece in pieces {
+        let run = piece.run
+        let rtl = run.level % 2 == 1
+        let size = s.spans[run.span].size * scale
+        let font = lib.fonts[run.font]
+        let (ascent, descent) = font.extent(size)
+        // How far above its baseline an upright glyph's centre is. A faux italic leans about the baseline, which carries
+        // the centre right, so a column's glyphs are set back as far: they lean about their centres, as CSS skews vertical
+        // text's, and stay on its centre line.
+        let centre = (ascent - descent) * 0.5
+        let lean = font.lean()
+        let baseline = top + (pitch - (ascent + descent)) * 0.5 + ascent
+        if first is .None { first = .Some(if s.vertical { 0.0 - middle } else { baseline }) }
+        let sideways = run.stand is .Sideways
+        let own = Positioned { span: run.span, font: run.font, sideways, squeeze: run.squeeze, spot: Spot { id: 0, x: 0.0, y: 0.0 }, cluster: 0 }
+        if run.stand is .Cell {
+            // A cell's glyphs lie side by side across the column, narrowed to fit it.
+            let narrow = scale * run.squeeze
+            let wide: f32 = 0.0
+            for g in piece.glyphs { wide += g.advance * narrow }
+            let across = 0.0 - wide * 0.5
+            let y = pen + run.before * scale + (size - (ascent + descent)) * 0.5 + ascent
+            let end = pen + cell(s, run) * scale
+            for g in piece.glyphs {
+                glyphs.push(Positioned { spot: Spot { id: g.id, x: 0.0 - middle + across + g.x * narrow - centre * lean, y: y - g.y * scale }, cluster: g.cluster, ..own })
+                if piece.own { lain.push(Lain { cluster: g.cluster, from: pen, to: end, rtl }) }
+                across += g.advance * narrow
+            }
+            pen = end
+            continue
+        }
+        // A sideways run's baseline runs down the column, as far left of its centre line as its em box's centre is above
+        // the baseline, which centres the box across the column as an upright glyph's is.
+        let turned = 0.0 - middle - font.raw.centre * font.scale(size)
+        // A bracket turned in a run of no letter or digit stands among upright characters for its vertical form, which
+        // centres on the column; a Latin bracket inks where its letters would, off the em box's centre.
+        let alone = sideways
+        if sideways { for c in chars_in(s, run.range) { alone = alone && !c.is_alphanumeric() } }
+        for g in piece.glyphs {
+            if g.cluster >= visible.to { continue }
+            let c = char_at(s, g.cluster)
+            // A tab draws nothing, and takes the pen to the next tab stop from where the line started, as `after` measured
+            // it.
+            if c.code == 9 {
+                let to = start + next_stop(pen - start, s.spans[run.span].size * TAB * scale)
+                if piece.own { lain.push(Lain { cluster: g.cluster, from: pen, to, rtl }) }
+                pen = to
+                continue
+            }
+            let (x_offset, y_offset) = (g.x * scale, g.y * scale)
+            // A mark on a column's centre line is centred across it by its ink, whichever way it stands, as JLREQ centres
+            // `！`, `？`, `…`, and dashes; its font centres its em box, which a Western `…` or a Chinese `！` inks off the
+            // middle of.
+            let ink: Option<geom.Rect> = .None
+            if s.vertical && (is_centred(s, g.cluster) || (alone && is_bracket(c.code))) { ink = font.ink(g.id, size)? }
+            let (x, y) = (pen + x_offset, baseline - y_offset)
+            if s.vertical && !sideways {
+                x = 0.0 - middle + x_offset - centre * lean
+                y = pen - y_offset
+                if ink is .Some(r) {
+                    let up = ((r.y0 + r.y1) * 0.5).to_f32()
+                    x = 0.0 - middle - ((r.x0 + r.x1) * 0.5).to_f32() - up * lean
+                    // Chinese centres a stop along its cell too, which its font's vertical form sets in the corner.
+                    if s.chinese && is_stop(c.code) { y = pen + g.advance * scale * 0.5 + up }
+                }
+            }
+            if s.vertical && sideways {
+                // Turned clockwise, a glyph's up is the page's right.
+                x = if ink is .Some(r) { 0.0 - middle - ((r.y0 + r.y1) * 0.5).to_f32() } else { turned + y_offset }
+                y = pen + x_offset
+            }
+            glyphs.push(Positioned { spot: Spot { id: g.id, x, y }, cluster: g.cluster, ..own })
+            if piece.own { lain.push(Lain { cluster: g.cluster, from: pen, to: pen + g.advance * scale, rtl }) }
+            pen += g.advance * scale
+            if justify is .Some((spaces, extra)) && (!spaces || c.is_white()) { pen += extra }
+        }
+    }
+    (first, start)
+}
+
+/// Where a line's pen starts, and when the line is justified, whether only its spaces widen and by how much each gap
+/// does. `visible` is the line's text before its trailing white space; its paragraph's direction says which side the line
+/// starts on.
+priv fn spacing(s: Styled, l: PlacedLine, pieces: Vec<Piece>, used: f32, visible: scene.Range) -> (f32, Option<(bool, f32)>) {
+    // A centred line longer than its room runs past it on both sides alike, as the fitter centres a text that overflows;
+    // any other past its end.
+    let over = l.room - used
+    let free = over.max(0.0)
+    if s.align is .Center { return (l.start + over * 0.5, .None) }
+    if s.align is .Justify && !l.last {
+        let (spaces, all): (u64, u64) = (0, 0)
+        for p in pieces { for g in p.glyphs {
+            all += 1
+            if g.cluster < visible.to && char_at(s, g.cluster).is_white() { spaces += 1 }
+        } }
+        // Without spaces, every glyph spreads apart.
+        let gaps = if spaces > 0 { spaces } else { std.num.max(all, 1) - 1 }
+        return (l.start, .Some((spaces > 0, if gaps > 0 { free / gaps.to_f32() } else { 0.0 })))
+    }
+    (l.start + (if (s.align is .End) != rtl_at(s, visible.from) { free } else { 0.0 }), .None)
+}
+
+/// `glyphs` grouped into runs of one span, face and turn.
+priv fn grouped(s: Styled, glyphs: Vec<Positioned>, scale: f32) -> Vec<TextRun> {
+    let out: Vec<TextRun> = []
+    let from: u64 = 0
+    while from < glyphs.len() {
+        let g = glyphs[from]
+        let (low, high) = (g.cluster, g.cluster)
+        let spots: Vec<Spot> = []
+        while from < glyphs.len() && glyphs[from].span == g.span && glyphs[from].font == g.font && glyphs[from].sideways == g.sideways && glyphs[from].squeeze == g.squeeze {
+            low = std.num.min(low, glyphs[from].cluster)
+            high = std.num.max(high, glyphs[from].cluster)
+            spots.push(glyphs[from].spot)
+            from += 1
+        }
+        let span = s.spans[g.span]
+        out.push(TextRun {
+            from: utf16(s, low), to: utf16(s, high + 1), font: g.font, size: span.size * scale, fill: span.fill
+            stroke: if span.stroke is .Some((color, wide)) { .Some((color, wide * scale)) } else { .None }
+            tracking: span.tracking, glyphs: spots, sideways: g.sideways, squeeze: g.squeeze
+        })
+    }
+    out
+}
+
+/// Whether the character at `at` sits on a vertical column's centre line, as JLREQ's hyphens (cl-03), dividing
+/// punctuation (cl-04), middle dots (cl-05), and inseparable characters (cl-08) do, and as CLREQ sets Chinese's
+/// interpunct, midline ellipsis, and connector; in Chinese, its stops too; and a run of full stops, an ellipsis typed as
+/// periods, which translations and OCR give and a sideways run had set on its baseline, left of the centre line.
+///
+/// Deliberately left out: cl-08's vertical kana repeat marks, whose halves join only as their font draws them; ASCII `:`,
+/// `;`, and `~`, which JLREQ classes as Western characters (cl-27) on a sideways run's baseline; and, but in Chinese, full
+/// stops (cl-06) and commas (cl-07), which keep their fonts' vertical forms in the column's top right corner. ASCII `!`
+/// and `?` count as cl-04, since vertical text sets them upright and full width.
+priv fn is_centred(s: Styled, at: u64) -> bool {
+    let c = char_at(s, at).code
+    let text: [u8] = s.text
+    if c == '.' && ((at + 1 < text.len() && text[at + 1] == '.') || (at > 0 && text[at - 1] == '.')) { return true }
+    if s.chinese && is_stop(c) { return true }
+    is_one_of(c, "‐〜゠–!?！？‼⁇⁈⁉・：；—―…‥·⋯～")
+}
+
+priv fn is_one_of(code: u32, list: str) -> bool {
+    for c in list.chars() { if c == code { return true } }
+    false
+}
+
+/// The space before the ink of an opening bracket (JLREQ's cl-01) that starts a left-to-right or vertical line at `head`:
+/// JLREQ counts the bracket half an em wide with half an em of space before it, and starts every line with no space, as
+/// JIS X 4051 does, so a full-width bracket's first half em goes. A proportional bracket has none.
+priv fn opening_space(s: Styled, pieces: Vec<Piece>, scale: f32, head: u64) -> f32 {
+    if pieces.len() == 0 || pieces[0].glyphs.len() == 0 || head >= s.text.len() { return 0.0 }
+    let g = pieces[0].glyphs[0]
+    if g.cluster != head || rtl_at(s, head) || !is_one_of(char_at(s, head).code, "‘“(（〔[［{｛〈《「『【⦅｟〘〖«〝") { return 0.0 }
+    let em = s.spans[pieces[0].run.span].size * scale
+    (g.advance * scale - em * 0.5).max(0.0).min(em * 0.5)
+}
+
+/// A Latin parenthesis, square bracket, or brace, which JLREQ counts with the brackets (cl-01 and cl-02) and Unicode
+/// turns sideways in vertical text.
+priv fn is_bracket(code: u32) -> bool { is_one_of(code, "()[]{}") }
+
+/// A full stop (cl-06) or a comma (cl-07), which Chinese sets in the middle of its cell, as CLREQ describes Taiwan and Hong
+/// Kong setting every stop mark.
+priv fn is_stop(code: u32) -> bool { is_one_of(code, "，、。．") }
+
+/// `text`, of a project with `meta`, laid out; `None` when it has no characters.
+pub fn layout(mut lib: Library, meta: scene.Meta, text: scene.Text) -> Option<Layout> needs { native.C } fails { native.Failed } {
+    let (text, families) = lettered(meta, text)?
+    let s = styled(mut lib, text, families)?
+    if s.spans.len() == 0 { return .None }
+    let shaped = shaped(lib, s)?
+    let (segments, placed) = fitted(lib, s, shaped)?
+    .Some(arranged(lib, s, shaped, segments, placed)?)
+}

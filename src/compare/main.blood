@@ -30,4 +30,82 @@ priv fn compare(dir: str) needs { native.C, std.sys.Fs, std.sys.Stdio } fails { 
         }
     }
     std.sys.Stdio.write_out("$same of ${session.project.order.len()} pages match, $tiles tiles read\n") ?? ()
+    let golden = read("$dir/layout.jsonl")?
+    try { layouts(session.project, golden)? } catch { e => std.sys.Stdio.eprintln("$e") }
+}
+
+/// A run as the reference writes it.
+@derive(Eq, std.Json) struct Run {
+    range: Vec<u64>, face: str, faux_bold: bool, faux_italic: bool, size: f64, fill: scene.Rgba, stroke: Option<std.json.Value>, tracking: f64
+}
+
+@derive(Eq, std.Json) struct Laid {
+    page: u64, layer: scene.Id, text: str, runs: Vec<Run>, ruby: Vec<Run>, emphasis: Vec<Run>
+    frame: Vec<f64>, scale: f64, lines: Vec<Vec<f64>>, hyphens: Vec<u64>, overflowed: bool
+    baseline: f64, rtl: bool, line_height: f64, uncovered: Vec<str>
+}
+
+priv fn layouts(project: scene.Project, golden: str) needs { native.C, std.sys.Stdio } fails { native.Failed } {
+    let lib = page.Library.open()?
+    let (same, all): (u64, u64) = (0, 0)
+    for line in golden.split("\n") {
+        if line.len() == 0 { continue }
+        all += 1
+        let want = try { std.json.decode<Laid>(line)? } catch { e => {
+            std.sys.Stdio.eprintln("$e: $line")
+            continue
+        } }
+        let .Some(on) = project.page(project.order[want.page]) else { continue }
+        let .Some(text) = find(on.layers, want.layer) else { continue }
+        let .Some(set) = page.layout(mut lib, project.meta, text)? else { continue }
+        let runs = [run_of(lib, r) for r in set.runs]
+        let ruby = [run_of(lib, r) for r in set.ruby]
+        let emphasis = [run_of(lib, r) for r in set.emphasis]
+        let bad: Vec<str> = []
+        if !alike(runs, want.runs) { bad.push("runs ${std.json.encode(runs)}\n    want ${std.json.encode(want.runs)}") }
+        if !alike(ruby, want.ruby) { bad.push("ruby ${std.json.encode(ruby)}\n    want ${std.json.encode(want.ruby)}") }
+        if !alike(emphasis, want.emphasis) { bad.push("emphasis ${std.json.encode(emphasis)}\n    want ${std.json.encode(want.emphasis)}") }
+        let lines = [four(r) for r in set.lines]
+        let off = lines.len() != want.lines.len()
+        if !off { for i in 0..lines.len() { off = off || !near4(lines[i], want.lines[i]) } }
+        if off { bad.push("lines ${std.json.encode(lines)}\n    want ${std.json.encode(want.lines)}") }
+        if !near4(four(set.frame), want.frame) { bad.push("frame ${std.json.encode(four(set.frame))} want ${std.json.encode(want.frame)}") }
+        if !near(set.scale.to_f64(), want.scale) { bad.push("scale ${set.scale} want ${want.scale}") }
+        if set.hyphens != want.hyphens { bad.push("hyphens ${std.json.encode(set.hyphens)} want ${std.json.encode(want.hyphens)}") }
+        if !near(set.baseline.to_f64(), want.baseline) { bad.push("baseline ${set.baseline} want ${want.baseline}") }
+        if set.rtl != want.rtl || set.overflowed != want.overflowed || !near(set.line_height.to_f64(), want.line_height) || set.uncovered.len() != want.uncovered.len() { bad.push("flags") }
+        if bad.len() == 0 { same += 1 } else {
+            std.sys.Stdio.eprintln("${want.page} ${want.text}")
+            for b in bad { std.sys.Stdio.eprintln("  $b") }
+        }
+    }
+    std.sys.Stdio.write_out("$same of $all texts laid out alike\n") ?? ()
+}
+
+priv fn find(layers: Vec<scene.Layer>, id: scene.Id) -> Option<scene.Text> {
+    for l in layers {
+        if l.head.id == id { return l.lettering() }
+        if find(l.children, id) is .Some(t) { return .Some(t) }
+    }
+    .None
+}
+
+priv fn run_of(lib: page.Library, r: page.TextRun) -> Run {
+    let font = lib.fonts[r.font]
+    Run {
+        range: [r.from, r.to], face: font.name.clone(), faux_bold: font.bold, faux_italic: font.leaning, size: r.size.to_f64(), fill: r.fill
+        stroke: if r.stroke is .Some((_, wide)) { .Some(.Null) } else { .None }, tracking: r.tracking.to_f64()
+    }
+}
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.01 }
+priv fn four(r: geom.Rect) -> Vec<f64> { [r.x0, r.y0, r.x1, r.y1] }
+priv fn near4(a: Vec<f64>, b: Vec<f64>) -> bool { near(a[0], b[0]) && near(a[1], b[1]) && near(a[2], b[2]) && near(a[3], b[3]) }
+priv fn alike(a: Vec<Run>, b: Vec<Run>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let (x, y) = (a[i].clone(), b[i].clone())
+        if x.range != y.range || x.face != y.face || x.faux_bold != y.faux_bold || x.faux_italic != y.faux_italic || !near(x.size, y.size) || (x.stroke is .Some(_)) != (y.stroke is .Some(_)) { return false }
+    }
+    true
 }

@@ -1,0 +1,386 @@
+/// The installed fonts, matched as CSS matches them and as Fontconfig falls back: fontique 0.14's
+/// `backend/fontconfig.rs`, `matching.rs` and `collection/query.rs`, which the format's texts were set with.
+namespace page
+
+/// A face as a text is set in it.
+pub struct Font {
+    raw: native.Font
+    /// The file it's in, and which of its faces it is.
+    path: str
+    index: u32
+    /// Its place on a variable face's axes.
+    axes: Vec<(native.Tag, f32)>
+    pub family: str
+    /// Its PostScript name.
+    pub name: str
+    /// Drawn bolder than its face, for a text that asks for bold of one that isn't.
+    pub bold: bool
+    /// Drawn leaning, for a text that asks for italic of a face without one.
+    pub leaning: bool
+}
+
+struct Member { path: str, index: u32, face: native.Face, width: f32, slant: native.Slant, weight: f32 }
+
+struct Family { name: str, members: Option<Vec<Member>> = .None }
+
+/// The fonts, each opened once, and the dictionaries words break by.
+pub struct Library {
+    pub fonts: Vec<Font> = []
+    families: Vec<Family> = []
+    /// Each family's place in `families`, by its names in lower case.
+    names: Map<str, u64> = Map.new()
+    /// The family the system falls back on, by script and language.
+    fallbacks: Map<str, Option<u64>> = Map.new()
+    words: Words = Words {}
+}
+
+/// A family's name as they're matched: trimmed, in any case.
+fn normal(name: str) -> str { name.trim().lower() }
+
+pub fn Library.open() -> Library needs { native.C } fails { native.Failed } {
+    let lib = Library {}
+    for names in native.installed()? {
+        let own: Option<u64> = .None
+        for name in names {
+            let key = normal(name)
+            let known = lib.names.get_cloned(key)
+            if own is .Some(id) {
+                if known is .None { let _ = lib.names.replace(key, id) }
+                continue
+            }
+            if known is .Some(id) { own = .Some(id) } else {
+                own = .Some(lib.families.len())
+                let _ = lib.names.replace(key, lib.families.len())
+                lib.families.push(Family { name: name.clone() })
+            }
+        }
+    }
+    lib
+}
+
+/// The installed families' names.
+pub fn Library.families(lib: Library) -> Vec<str> { [f.name.clone() for f in lib.families] }
+
+/// Fontconfig's weight in OpenType's terms, between the ones it names by a straight line.
+priv fn weight_of(fc: i32) -> f32 {
+    let points: [(f32, f32); 12] = [(100.0, 0.0), (200.0, 40.0), (300.0, 50.0), (350.0, 55.0), (380.0, 75.0), (400.0, 80.0), (500.0, 100.0), (600.0, 180.0), (700.0, 200.0), (800.0, 205.0), (900.0, 210.0), (950.0, 215.0)]
+    let w = fc.to_f32()
+    for i in 0..points.len() {
+        let (value, at) = points[i]
+        if w == at { return value }
+        if w < at && i > 0 {
+            let (below, from) = points[i - 1]
+            return below + (value - below) * ((w - from) / (at - from))
+        }
+    }
+    950.0
+}
+
+fn Library.load(mut lib: Library, id: u64) needs { native.C } fails { native.Failed } {
+    if lib.families[id].members is .Some(_) { return }
+    let members: Vec<Member> = []
+    for found in native.sorted(lib.families[id].name, false)? {
+        let .Some(face) = (try native.Face.open(found.path, found.index)).ok() else { continue }
+        let (width, slant, weight) = (face.width, face.slant, face.weight)
+        if width == 1.0 && found.width >= 0 {
+            width = match found.width { 63 => 0.625, 87 => 0.875, 113 => 1.125, w => w.to_f32() / 100.0 }
+        }
+        if slant is .Upright { slant = match found.slant { 100 => .Italic, 110 => .Oblique(14.0), _ => native.Slant.Upright } }
+        if weight == 400.0 && found.weight >= 0 { weight = weight_of(found.weight) }
+        members.push(Member { path: found.path.clone(), index: found.index, face, width, slant, weight })
+    }
+    lib.families[id].members = .Some(members)
+}
+
+/// How far a member lies from what's asked on one axis: the smallest is taken, `near` ones before `far`.
+priv fn far(value: f32) -> f32 { 100000.0 + value }
+
+priv fn width_rank(w: f32) -> f32 {
+    // Full width is asked for: narrower ones first, widest of them first.
+    if w == 1.0 { -1.0 } else if w < 1.0 { 1.0 - w } else { far(w) }
+}
+
+priv fn slant_rank(s: native.Slant, italic: bool) -> f32 {
+    if italic {
+        match s {
+            .Italic => -1.0
+            .Oblique(a) if a >= 14.0 => a
+            .Oblique(a) if a > 0.0 => far(100.0 - a)
+            .Oblique(a) if a < 0.0 => far(200.0 - a)
+            _ => far(1000.0)
+        }
+    } else {
+        match s {
+            .Upright => -1.0
+            .Oblique(a) if a >= 0.0 => a
+            .Italic => far(0.0)
+            .Oblique(a) => far(100.0 - a)
+        }
+    }
+}
+
+priv fn weight_rank(w: f32, asked: f32) -> f32 {
+    if w == asked { return -1.0 }
+    if asked >= 400.0 && asked <= 500.0 {
+        if w > asked && w <= 500.0 { w - asked } else if w < asked { far(asked - w) } else { far(1000.0 + w) }
+    } else if asked < 400.0 {
+        if w <= asked { asked - w } else { far(w) }
+    } else if w >= asked { w - asked } else { far(asked - w) }
+}
+
+/// The member nearest `weight` and `italic`, by width, then slant, then weight.
+priv fn nearest(members: Vec<Member>, weight: f32, italic: bool) -> u64 {
+    let best: u64 = 0
+    for i in 1..members.len() {
+        let a = members[i]
+        let b = members[best]
+        let pairs: [(f32, f32); 3] = [
+            (width_rank(a.width), width_rank(b.width)),
+            (slant_rank(a.slant, italic), slant_rank(b.slant, italic)),
+            (weight_rank(a.weight, weight), weight_rank(b.weight, weight)),
+        ]
+        for (x, y) in pairs {
+            if x < y { best = i }
+            if x != y { break }
+        }
+    }
+    best
+}
+
+/// The members of a family that a text of `weight` and `italic` takes: every one like the nearest, as a family may
+/// be cut into subsets, then its regular one.
+priv fn matched(members: Vec<Member>, weight: f32, italic: bool) -> Vec<u64> {
+    if members.len() == 0 { return [] }
+    let near = nearest(members, weight, italic)
+    let out: Vec<u64> = []
+    for i in 0..members.len() {
+        if members[i].width == members[near].width && members[i].slant == members[near].slant && members[i].weight == members[near].weight { out.push(i) }
+    }
+    let regular = nearest(members, 400.0, false)
+    if !out.contains(regular) { out.push(regular) }
+    out
+}
+
+/// The font a family's member is in a text of `weight`, opened the first time.
+fn Library.font(mut lib: Library, id: u64, at: u64, weight: f32, italic: bool) -> Option<u64> needs { native.C } fails { native.Failed } {
+    let axes: Vec<(native.Tag, f32)> = []
+    let (leaning, heaviest): (bool, f32) = (false, 0.0)
+    let (path, index): (str, u32) = ("", 0)
+    if lib.families[id].members is .Some(members) {
+        let member = members[at]
+        path = member.path.clone()
+        index = member.index
+        heaviest = member.weight
+        let (slants, italics) = (false, false)
+        for axis in member.face.axes {
+            if axis.tag == native.Tag.of("wdth") && axis.start != 100.0 { axes.push((axis.tag, 100.0)) }
+            if axis.tag == native.Tag.of("wght") {
+                heaviest = axis.max
+                if axis.start != weight { axes.push((axis.tag, weight)) }
+            }
+            slants = slants || axis.tag == native.Tag.of("slnt")
+            italics = italics || axis.tag == native.Tag.of("ital")
+        }
+        if italic {
+            if italics { axes.push((native.Tag.of("ital"), 1.0)) } else if slants { axes.push((native.Tag.of("slnt"), -14.0)) } else { leaning = member.slant is .Upright }
+        }
+    }
+    // Bold is 600 and up, as Firefox counts it.
+    let bold = weight >= 600.0 && heaviest < 600.0
+    for i in 0..lib.fonts.len() {
+        let f = lib.fonts[i]
+        if f.path == path && f.index == index && f.bold == bold && f.leaning == leaning && f.axes == axes { return .Some(i) }
+    }
+    let .Some(members) = lib.families[id].members else { return .None }
+    let .Some(raw) = (try members[at].face.font(axes)).ok() else { return .None }
+    let family = lib.families[id].name.clone()
+    let name = if members[at].face.name.len() > 0 { members[at].face.name.clone() } else { family.clone() }
+    lib.fonts.push(Font { raw, path, index, axes, family, name, bold, leaning })
+    .Some(lib.fonts.len() - 1)
+}
+
+/// The locales a script's fallback is kept apart for, its own first: fontique's `canonical_locale`.
+priv fn locales(script: str) -> str {
+    match script {
+        "Arab" => "ar ar-IR fa ks ku-IQ ku-IR la ota pa-PK ps-AF ps-PK sd ug ur"
+        "Beng" => "bn as mni"
+        "Deva" => "hi bh bho brx doi hne kok mai mr bne sa sat"
+        "Ethi" => "gez am byn sid ti-ER ti-ET tig wal"
+        "Hebr" => "he yi"
+        "Tibt" => "bo dz"
+        _ => ""
+    }
+}
+
+/// The locale Fontconfig is asked in for `script` in `language`; empty for any.
+priv fn locale(script: native.Tag, language: native.Language) -> str {
+    if script == native.Tag.of("Hani") {
+        if language.language == "ja" || language.language == "ko" { return language.language.clone() }
+        if language.language == "zh" {
+            for place in ["HK", "TW", "MO", "SG"] { if language.r#region == place { return "zh-$place" } }
+            if language.script == "Hant" { return "zh-TW" }
+        }
+        // The system answers no locale with its own locale's font, which set Chinese in a Japanese face.
+        return "zh-CN"
+    }
+    let tag = if language.r#region.len() > 0 { "${language.language}-${language.r#region}" } else { language.language.clone() }
+    for name in ["Arab", "Beng", "Deva", "Ethi", "Hebr", "Tibt"] {
+        if script != native.Tag.of(name) { continue }
+        for known in locales(name).split(" ") { if known == tag { return tag } }
+    }
+    ""
+}
+
+fn Library.fallback(mut lib: Library, script: native.Tag, language: native.Language) -> Option<u64> needs { native.C } fails { native.Failed } {
+    let place = locale(script, language)
+    let key = "${script.code}/$place"
+    if lib.fallbacks.get_cloned(key) is .Some(known) { return known }
+    let family = native.fallback(place, sample(script))?
+    let found = lib.names.get_cloned(normal(family))
+    let _ = lib.fallbacks.replace(key, found)
+    found
+}
+
+/// Families a text falls back on after the system's for its scripts, for symbols and emoji.
+const SYMBOLS: [str; 9] = [
+    "Segoe UI Symbol", "Segoe UI Emoji", "Noto Sans Symbols 2", "Noto Sans Symbols", "Noto Color Emoji",
+    "Apple Symbols", "Apple Color Emoji", "Symbola", "Arial Unicode MS",
+]
+
+/// The script a character is shaped and falls back in: kana and bopomofo as Han.
+fn script_of(c: native.Char) -> native.Tag {
+    for name in ["Hira", "Kana", "Bopo"] { if c.script == native.Tag.of(name) { return native.Tag.of("Hani") } }
+    c.script
+}
+
+/// It has no script of its own, as spaces, marks and punctuation haven't.
+fn is_common(c: native.Char) -> bool { c.script == native.Tag.of("Zyyy") || c.script == native.Tag.of("Zinh") }
+
+/// The scripts of `text` its fonts are looked for by.
+priv fn scripts(chars: Vec<native.Char>) -> Vec<native.Tag> {
+    let out: Vec<native.Tag> = []
+    let emoji = false
+    for c in chars {
+        if is_common(c) {
+            emoji = emoji || c.code >= 0x1f000
+            continue
+        }
+        let script = script_of(c)
+        if !out.contains(script) { out.push(script) }
+    }
+    if emoji { out.push(native.Tag.of("Zsye")) }
+    if out.len() == 0 { out.push(native.Tag.of("Latn")) }
+    out
+}
+
+/// The language of a text that names none, from scripts only one language writes: kana is Japanese and Hangul Korean.
+pub fn implied(chars: Vec<native.Char>) -> str {
+    let korean = false
+    for c in chars {
+        if c.script == native.Tag.of("Hira") || c.script == native.Tag.of("Kana") { return "ja" }
+        korean = korean || c.script == native.Tag.of("Hang")
+    }
+    if korean { "ko" } else { "" }
+}
+
+/// What a stretch of text is set in: its families in order, and its face among each's.
+struct Asked { families: Vec<str>, weight: f32, italic: bool }
+
+/// The fonts `text` is set in, in order: `asked`'s families, then Arial, then the system's fallback for each of the
+/// text's scripts, then symbol and emoji families; the system's sans-serif when none of them is installed.
+fn Library.chain(mut lib: Library, asked: Asked, text: str, tag: str) -> Vec<u64> needs { native.C } fails { native.Failed } {
+    let chars = native.chars(text)
+    let own: Vec<u64> = []
+    for name in asked.families { if lib.names.get_cloned(normal(name)) is .Some(id) && !own.contains(id) { own.push(id) } }
+    if lib.names.get_cloned("arial") is .Some(id) && !own.contains(id) { own.push(id) }
+    let symbols: Vec<u64> = []
+    for name in SYMBOLS {
+        let asked_too = false
+        for family in asked.families { asked_too = asked_too || normal(family) == normal(name) }
+        if asked_too { continue }
+        if lib.names.get_cloned(normal(name)) is .Some(id) { symbols.push(id) }
+    }
+    let said = if tag == "und" { implied(chars) } else { tag.clone() }
+    let language = native.language(said)?
+    let out: Vec<u64> = []
+    let taken: Vec<(str, u32)> = []
+    for generic in [false, true] {
+        if out.len() > 0 { break }
+        if generic {
+            own = []
+            for font in native.sorted("sans-serif", true)? { if lib.names.get_cloned(normal(font.family)) is .Some(id) && !own.contains(id) { own.push(id) } }
+        }
+        for script in scripts(chars) {
+            let families = own.clone()
+            if lib.fallback(script, language)? is .Some(id) { families.push(id) }
+            if lib.fallback(native.Tag.of("Hani"), native.language("")?)? is .Some(id) { families.push(id) }
+            for id in symbols { families.push(id) }
+            for id in families {
+                lib.load(id)?
+                let members: Vec<u64> = if lib.families[id].members is .Some(members) { matched(members, asked.weight, asked.italic) } else { [] }
+                for at in members {
+                    let .Some(font) = lib.font(id, at, asked.weight, asked.italic)? else { continue }
+                    let file = (lib.fonts[font].path.clone(), lib.fonts[font].index)
+                    if taken.contains(file) { continue }
+                    taken.push(file)
+                    out.push(font)
+                }
+            }
+        }
+    }
+    if out.len() == 0 { fail native.Failed { code: 1, message: "no usable fonts are installed" } }
+    out
+}
+
+/// From font units to pixels at `size`.
+fn Font.scale(f: Font, size: f32) -> f32 { size / f.raw.units }
+
+/// The ascent and descent at `size`, both positive.
+fn Font.extent(f: Font, size: f32) -> (f32, f32) {
+    let scale = f.scale(size)
+    (f.raw.ascent * scale, 0.0 - f.raw.descent * scale)
+}
+
+/// How far a faux bold grows each side of a glyph at `size`: CC Wild Words' own bold is twice this thicker and as
+/// much wider.
+fn Font.growth(f: Font, size: f32) -> f32 { if f.bold { size * 0.02 } else { 0.0 } }
+
+/// How far right a faux italic leans for each pixel up from the baseline: 14 degrees.
+fn Font.lean(f: Font) -> f32 { if f.leaning { 0.24932800284318068 } else { 0.0 } }
+
+/// Whether the face has a glyph for each of the visible `chars`.
+fn Font.covers(f: Font, chars: [native.Char]) -> bool needs { native.C } {
+    for c in chars { if c.is_visible() && f.raw.glyph(c.code) == 0 { return false } }
+    true
+}
+
+/// Where a glyph inks at `size`, from its outline's points, with y up from the baseline; `None` when it inks nothing.
+fn Font.ink(f: Font, glyph: u32, size: f32) -> Option<geom.Rect> needs { native.C } fails { native.Failed } {
+    let ink: Option<geom.Rect> = .None
+    let outline = f.raw.outline(glyph)?
+    let k = f.scale(size).to_f64()
+    for el in outline.map(geom.Affine.scale(k, k)).els {
+        let points: Vec<geom.Point> = match el {
+            .Move(a) => [a]
+            .Line(a) => [a]
+            .Quad(a, b) => [a, b]
+            .Cubic(a, b, c) => [a, b, c]
+            .Close => []
+        }
+        for p in points { ink = .Some(if ink is .Some(r) { r.with(p) } else { geom.Rect.of(p, p) }) }
+    }
+    if ink is .Some(r) && (r.width() > 0.0 || r.height() > 0.0) { ink } else { .None }
+}
+
+/// The character `code` as text.
+fn one(code: u32) -> str {
+    let out = ""
+    out.push_char(std.text.Char(code))
+    out
+}
+
+/// Whether the face sets `c` in vertical text in a form of its own, one that draws: a Chinese face draws `︽` as nothing.
+fn Font.has_vertical_form(f: Font, c: native.Char) -> bool needs { native.C } fails { native.Failed } {
+    let shaped = f.raw.shape(one(c.code), .Down, native.Tag { code: 0 }, .Some(native.Tag.of("vert")), 0.0)?
+    shaped.len() > 0 && shaped[0].glyph != f.raw.glyph(c.code) && f.ink(shaped[0].glyph, 1.0)? is .Some(_)
+}

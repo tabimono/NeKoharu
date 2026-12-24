@@ -1,0 +1,423 @@
+/// Where words break: hyphenation points as hypher finds them, Chinese words as jieba cuts them, and Vietnamese ones as
+/// pyvi does. Each language's dictionary loads with the first text that needs it.
+namespace page
+
+struct Words {
+    /// Hyphenation tries by language, empty for a language without one.
+    tries: Map<str, Vec<u8>> = Map.new()
+    /// jieba's words with their frequencies, a line each, sorted by byte.
+    dict: Vec<u8> = []
+    /// How likely each of its model's characters begins a word, ends one, is in the middle of one, or is one.
+    emit: Vec<[f32; 4]> = []
+    pyvi: Option<Tagger> = .None
+}
+
+/// Loads the hyphenation of `language`, and whether there's one.
+fn Words.hyphenates(mut w: Words, language: str) -> bool needs { native.C } fails { native.Failed } {
+    if w.tries.get_view(language) is .Some(trie) { return trie.len() > 0 }
+    let name = if language == "nb" || language == "nn" { "no" } else { language }
+    let trie = native.data("hyphens/$name")?
+    let any = trie.len() > 0
+    let _ = w.tries.replace(language.clone(), trie)
+    any
+}
+
+/// Where `word` may be cut with a hyphen: Liang's algorithm over a trie of `language`'s patterns.
+fn Words.hyphens(w: Words, language: str, word: str) -> Vec<u64> {
+    let .Some(trie) = w.tries.get_view(language) else { return [] }
+    if trie.len() < 4 || word.char_count() < 4 { return [] }
+    // The word in lower case, where that keeps a character's length, between dots.
+    let dotted = "."
+    let (least, most): (u64, u64) = (0, 0)
+    let ends: Vec<u64> = [0]
+    for c in word.chars() {
+        let own = ""
+        own.push_char(c)
+        let lower = own.lower()
+        dotted.push(if lower.len() == own.len() && lower.char_count() == 1 { lower } else { own.clone() })
+        ends.push(dotted.len() - 1)
+    }
+    dotted.push(".")
+    least = ends[2]
+    most = ends[ends.len() - 3]
+    let bytes: [u8] = dotted
+    let levels: Vec<u8> = Vec.filled(word.len() + 2, 0)
+    let root = big_endian(trie, 0, 4)
+    for start in 0..bytes.len() {
+        if bytes[start] >= 0x80 && bytes[start] < 0xc0 { continue }
+        let node = root
+        for i in start..bytes.len() {
+            let .Some(next) = follow(trie, node, bytes[i], start, mut levels) else { break }
+            node = next
+        }
+    }
+    [at for at in least..most + 1 if levels[at + 1] % 2 == 1]
+}
+
+priv fn big_endian(data: Vec<u8>, at: u64, n: u64) -> u64 {
+    let out: u64 = 0
+    for i in at..at + n { out = out * 256 + data[i].to_u64() }
+    out
+}
+
+/// The state `byte` leads to from the one at `at`, whose levels it raises `levels` to, `start` being where the pattern
+/// matches from. A state's head holds whether it has levels, how long its targets are, and how many there are; then
+/// come its levels' place and count, its transitions' bytes, and their targets relative to it.
+priv fn follow(trie: Vec<u8>, at: u64, byte: u8, start: u64, mut levels: Vec<u8>) -> Option<u64> {
+    let (stride, count, from) = head(trie, at)
+    let found: Option<u64> = .None
+    for i in from..from + count {
+        if trie[i] == byte {
+            found = .Some(i - from)
+            break
+        }
+    }
+    let place = from + count + stride * (found?)
+    let delta = big_endian(trie, place, stride)
+    // Signed, but for three bytes, which are biased.
+    let bias: u64 = if stride == 3 { 1 << 23 } else if delta >= 1 << (stride * 8 - 1) { 1 << (stride * 8) } else { 0 }
+    let next = at + delta - bias
+    if trie[next] >= 128 {
+        let place = if trie[next] % 32 == 31 { next + 2 } else { next + 1 }
+        let packed = big_endian(trie, place, 2)
+        let offset: u64 = 0
+        for i in packed / 16..packed / 16 + packed % 16 {
+            offset += (trie[i] / 10).to_u64()
+            levels[start + offset] = std.num.max(levels[start + offset], trie[i] % 10)
+        }
+    }
+    .Some(next)
+}
+
+/// How long the targets of the state at `at` are, how many, and where its transitions start.
+priv fn head(trie: Vec<u8>, at: u64) -> (u64, u64, u64) {
+    let first = trie[at].to_u64()
+    let (count, from) = if first % 32 == 31 { (trie[at + 1].to_u64(), at + 2) } else { (first % 32, at + 1) }
+    (first / 32 % 4, count, if first >= 128 { from + 2 } else { from })
+}
+
+/// The model's characters: Han from U+4E00 to U+9FD5.
+const FIRST_HAN: u32 = 0x4e00
+const LAST_HAN: u32 = 0x9fd5
+const NEVER: f32 = -1.0e20
+/// The logarithm of the dictionary's frequencies' sum.
+const TOTAL: f64 = 60101964.0
+
+fn Words.load_chinese(mut w: Words) needs { native.C } fails { native.Failed } {
+    if w.dict.len() > 0 { return }
+    w.dict = native.data("jieba")?
+    w.emit = Vec.filled((LAST_HAN - FIRST_HAN + 1).to_u64(), [NEVER, NEVER, NEVER, NEVER])
+    let model = std.text.from_utf8_lossy(native.data("jieba-hmm")?)
+    // Each state's characters are on one line, in the order begin, end, middle, single.
+    let state: u64 = 0
+    for line in model.split("\n") {
+        if line.starts_with("#") || !line.contains(":") { continue }
+        for pair in line.split(",") {
+            for c in pair.chars() {
+                if c >= FIRST_HAN && c <= LAST_HAN { w.emit[(c - FIRST_HAN).to_u64()][state] = std.num.parse_f32(pair[4..pair.len()]) ?? NEVER }
+                break
+            }
+        }
+        state += 1
+    }
+}
+
+/// How often jieba's dictionary has `word`, 0 for a word it hasn't; and whether it has longer ones that start with it.
+priv fn Words.frequency(w: Words, word: [u8]) -> (f64, bool) {
+    let dict: [u8] = w.dict
+    let (from, to): (u64, u64) = (0, dict.len())
+    while from < to {
+        let middle = (from + to) / 2
+        let start = middle
+        while start > from && dict[start - 1] != 10 { start -= 1 }
+        let i: u64 = 0
+        while i < word.len() && dict[start + i] == word[i] { i += 1 }
+        // A dictionary word ends in a space, which none has inside.
+        if i < word.len() && (dict[start + i] == 32 || dict[start + i] < word[i]) {
+            while middle < dict.len() && dict[middle] != 10 { middle += 1 }
+            from = middle + 1
+        } else { to = start }
+    }
+    for i in 0..word.len() { if from + i >= dict.len() || dict[from + i] != word[i] { return (0.0, false) } }
+    let at = from + word.len()
+    if dict[at] != 32 { return (0.0, true) }
+    let often: f64 = 0.0
+    at += 1
+    while dict[at] != 32 {
+        often = often * 10.0 + (dict[at] - 48).to_f64()
+        at += 1
+    }
+    while dict[at] != 10 { at += 1 }
+    let longer = at + 1 + word.len() < dict.len()
+    if longer { for i in 0..word.len() { longer = longer && dict[at + 1 + i] == word[i] } }
+    (often, longer)
+}
+
+/// The words jieba cuts `s` into with its model on, but for what's between its blocks of Han, Latin letters and digits,
+/// which holds no Chinese word.
+fn Words.chinese(w: Words, s: Styled) -> Vec<scene.Range> {
+    let out: Vec<scene.Range> = []
+    let from: u64 = 0
+    while from < s.chars.len() {
+        let to = from
+        while to < s.chars.len() && in_block(s.chars[to].code) { to += 1 }
+        if to > from { w.cut_block(s, from, to, mut out) }
+        from = to + 1
+    }
+    out
+}
+
+priv fn is_ascii_word(c: u32) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+priv fn in_block(c: u32) -> bool {
+    if c < 128 { return is_ascii_word(c) || c == '+' || c == '#' || c == '&' || c == '.' || c == '_' || c == '%' || c == '-' }
+    (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0x20000 && c <= 0x2a6df) || (c >= 0x2a700 && c <= 0x2ebef) || (c >= 0x2f800 && c <= 0x2fa1f)
+}
+
+/// The likeliest path of dictionary words through the characters `from..to`; what it leaves as single characters is cut
+/// by the model, unless they make a word together.
+priv fn Words.cut_block(w: Words, s: Styled, from: u64, to: u64, mut out: Vec<scene.Range>) {
+    let text: [u8] = s.text
+    let n = to - from
+    let total = TOTAL.ln()
+    let best: Vec<f64> = Vec.filled(n + 1, 0.0)
+    let ends: Vec<u64> = Vec.filled(n + 1, to)
+    for back in 0..n {
+        let i = n - 1 - back
+        let found = false
+        let start = s.chars[from + i].at
+        let end = i
+        while end < n {
+            let c = s.chars[from + end]
+            end += 1
+            let (often, longer) = w.frequency(text[start..c.at + c.len()])
+            if often > 0.0 {
+                let own = often.ln() - total + best[end]
+                if !found || own >= best[i] {
+                    best[i] = own
+                    ends[i] = from + end
+                }
+                found = true
+            }
+            if !longer { break }
+        }
+        if !found {
+            best[i] = 0.0 - total + best[i + 1]
+            ends[i] = from + i + 1
+        }
+    }
+    let single: Option<u64> = .None
+    let at = from
+    while at < to {
+        let end = ends[at - from]
+        if end - at == 1 { if single is .None { single = .Some(at) } } else {
+            if single is .Some(start) { w.cut_singles(s, start, at, mut out) }
+            single = .None
+            out.push(span_of(s, at, end))
+        }
+        at = end
+    }
+    if single is .Some(start) { w.cut_singles(s, start, to, mut out) }
+}
+
+priv fn span_of(s: Styled, from: u64, to: u64) -> scene.Range {
+    let last = s.chars[to - 1]
+    scene.Range { from: s.chars[from].at, to: last.at + last.len() }
+}
+
+priv fn Words.cut_singles(w: Words, s: Styled, from: u64, to: u64, mut out: Vec<scene.Range>) {
+    let text: [u8] = s.text
+    let whole = span_of(s, from, to)
+    if to - from == 1 || w.frequency(text[whole.from..whole.to]).0 > 0.0 {
+        for i in from..to { out.push(span_of(s, i, i + 1)) }
+        return
+    }
+    let at = from
+    while at < to {
+        let start = at
+        while at < to && s.chars[at].code >= FIRST_HAN && s.chars[at].code <= LAST_HAN { at += 1 }
+        if at > start {
+            w.model(s, start, at, mut out)
+            continue
+        }
+        // What the model hasn't, such as the rarer Han, stays together between Latin words.
+        let latin = is_ascii_word(s.chars[at].code)
+        while at < to && !(s.chars[at].code >= FIRST_HAN && s.chars[at].code <= LAST_HAN) && is_ascii_word(s.chars[at].code) == latin { at += 1 }
+        out.push(span_of(s, start, at))
+    }
+}
+
+/// Characters cut by the likeliest path through the model's states: begin, end, middle and single.
+priv fn Words.model(w: Words, s: Styled, from: u64, to: u64, mut out: Vec<scene.Range>) {
+    // The two states each state follows, and how likely it does.
+    let before: [(u64, f32, u64, f32); 4] = [(1, -0.5897149736854513, 3, -0.7211965654669841), (0, -0.510825623765990, 2, -0.33344856811948514), (0, -0.916290731874155, 2, -1.2603623820268226), (1, -0.8085250474669937, 3, -0.6658631448798212)]
+    let first = w.emit[(s.chars[from].code - FIRST_HAN).to_u64()]
+    let now: [f32; 4] = [first[0] - 0.26268660809250016, first[1] + NEVER, first[2] + NEVER, first[3] - 1.4652633398537678]
+    let path: Vec<[u64; 4]> = []
+    for i in from + 1..to {
+        let own = w.emit[(s.chars[i].code - FIRST_HAN).to_u64()]
+        let next: [f32; 4] = [0.0; 4]
+        let came: [u64; 4] = [0; 4]
+        for state in 0..4 {
+            let (a, to_a, b, to_b) = before[state]
+            let (x, y) = (now[a] + to_a + own[state], now[b] + to_b + own[state])
+            next[state] = if x > y { x } else { y }
+            came[state] = if x > y { a } else { b }
+        }
+        now = next
+        path.push(came)
+    }
+    let state: u64 = if now[1] > now[3] { 1 } else { 3 }
+    let states: Vec<u64> = [state]
+    for back in 0..path.len() {
+        state = path[path.len() - 1 - back][state]
+        states.push(state)
+    }
+    states.reverse()
+    let start = from
+    for i in 0..states.len() {
+        if states[i] == 0 { start = from + i }
+        if states[i] == 3 { out.push(span_of(s, from + i, from + i + 1)) }
+        if states[i] == 1 { out.push(span_of(s, start, from + i + 1)) }
+    }
+}
+
+/// pyvi's CRF, which tags each syllable as beginning a word or inside one, and its list of words.
+struct Tagger {
+    /// Each feature's weight for either tag.
+    weights: Map<str, (f64, f64)> = Map.new()
+    /// The weights from a tag to the next: begin to begin, begin to inside, inside to begin, inside to inside.
+    moves: [f64; 4] = [0.0; 4]
+    /// The words of two and three syllables.
+    words: Set<str> = Set.new()
+}
+
+/// The CRFsuite model's file: a header with where its chunks are, 20-byte features, each a kind, what it's from, the tag
+/// it's for and a weight, and databases of the tags' and attributes' names, which end in an index by number.
+fn Words.load_vietnamese(mut w: Words) needs { native.C } fails { native.Failed } {
+    if w.pyvi is .Some(_) { return }
+    let model = native.data("pyvi")?
+    let out = Tagger {}
+    let names: Vec<str> = []
+    let attributes = u32_at(model, 36)
+    let index = attributes + u32_at(model, attributes + 20)
+    for i in 0..u32_at(model, attributes + 16) {
+        let at = attributes + u32_at(model, index + i * 4)
+        names.push(std.text.from_utf8_lossy(model[at + 8..at + 8 + u32_at(model, at + 4) - 1]))
+    }
+    let features = u32_at(model, 28)
+    for i in 0..u32_at(model, features + 8) {
+        let at = features + 12 + i * 20
+        let (from, tag) = (u32_at(model, at + 4), u32_at(model, at + 8))
+        let weight = std.f64.from_bits(std.bytes.load_u64_le(model, at + 12))
+        if u32_at(model, at) == 1 {
+            out.moves[from * 2 + tag] = weight
+            continue
+        }
+        let (begins, inside) = out.weights.get_cloned(names[from]) ?? (0.0, 0.0)
+        let _ = out.weights.replace(names[from].clone(), if tag == 0 { (weight, inside) } else { (begins, weight) })
+    }
+    for line in std.text.from_utf8_lossy(native.data("pyvi-words")?).split("\n") { if line.contains(" ") { let _ = out.words.insert(line.clone()) } }
+    w.pyvi = .Some(out)
+}
+
+priv fn u32_at(data: Vec<u8>, at: u64) -> u64 { std.bytes.load_u32_le(data, at).to_u64() }
+
+/// A syllable: where it lies, itself composed and in lower case, and Python's `isupper`, `istitle` and `isdigit` of it.
+struct Syllable { range: scene.Range, text: str, lower: str, upper: bool, title: bool, digit: bool, starts: native.Char }
+
+/// `ViTokenizer`'s pattern: abbreviations, its special tokens, web and e-mail addresses, grouped digits, one character of
+/// punctuation, or a word.
+const SYLLABLES: str = r"[A-ZĐ]+\.|Tp\.|Mr\.|Mrs\.|Ms\.|Dr\.|ThS\.|==>|->|\.\.\.|>>|\n|[\p{L}\p{M}\p{N}_]+://[^\p{White_Space}]+|[a-zA-Z0-9_.+-]+@(?:[a-zA-Z0-9-]+\.)+[a-zA-Z0-9-]+|\d+(?:[.,_]\d+)+|[^\p{L}\p{M}\p{N}_\p{White_Space}]|[\p{L}\p{M}\p{N}_]+"
+
+/// The words of `text`: each a run of syllables pyvi keeps together, or one alone.
+fn Words.vietnamese(w: Words, text: str) -> Vec<scene.Range> needs { native.C } fails { native.Failed } {
+    let .Some(tagger) = w.pyvi else { return [] }
+    let all: Vec<Syllable> = [syllable(from, to, own) for (from, to, own) in native.matches(text, SYLLABLES)?]
+    let out: Vec<scene.Range> = []
+    if all.len() == 0 { return out }
+    let inside = tags(tagger, all)
+    for i in 0..all.len() {
+        let n = out.len()
+        if n > 0 && inside[i] && joins(all[i - 1], all[i]) { out[n - 1].to = all[i].range.to } else { out.push(all[i].range) }
+    }
+    out
+}
+
+priv fn syllable(from: u64, to: u64, text: str) -> Syllable needs { native.C } {
+    let (cased, after_cased, title, upper, digit) = (false, false, true, true, true)
+    let chars = native.chars(text)
+    for c in chars {
+        let capital = c.is_upper() || c.is_title()
+        if capital || c.is_lower() {
+            title = title && after_cased != capital
+            cased = true
+            after_cased = true
+        } else { after_cased = false }
+        upper = upper && !c.is_lower() && !c.is_title()
+        digit = digit && c.is_digit()
+    }
+    Syllable { range: scene.Range { from, to }, text: text.clone(), lower: text.lower(), upper: upper && cased, title: title && cased, digit, starts: chars[0] }
+}
+
+/// Whether each syllable is inside a word: the likeliest tags by the features `word2features` names.
+priv fn tags(t: Tagger, all: Vec<Syllable>) -> Vec<bool> {
+    let (begin, within): (f64, f64) = (0.0, 0.0)
+    let came: Vec<(bool, bool)> = []
+    for i in 0..all.len() {
+        let (b, w): (f64, f64) = (0.0, 0.0)
+        for name in features(t, all, i) { if t.weights.get_cloned(name) is .Some((x, y)) {
+            b += x
+            w += y
+        } }
+        if i > 0 {
+            let (bb, wb, bw, ww) = (begin + t.moves[0], within + t.moves[2], begin + t.moves[1], within + t.moves[3])
+            came.push((wb > bb, ww > bw))
+            b += if wb > bb { wb } else { bb }
+            w += if ww > bw { ww } else { bw }
+        }
+        begin = b
+        within = w
+    }
+    let out: Vec<bool> = [within > begin]
+    for back in 0..came.len() {
+        let (b, w) = came[came.len() - 1 - back]
+        out.push(if out[back] { w } else { b })
+    }
+    out.reverse()
+    out
+}
+
+/// The features of syllable `i` that hold.
+priv fn features(t: Tagger, all: Vec<Syllable>, i: u64) -> Vec<str> {
+    let word = all[i]
+    let out: Vec<str> = ["bias", "word.lower():${word.lower}"]
+    if word.upper { out.push("word.isupper()") }
+    if word.title { out.push("word.istitle()") }
+    if word.digit { out.push("word.isdigit()") }
+    if i > 0 {
+        let near = all[i - 1]
+        out.push("-1:word.lower():${near.lower}")
+        if near.title { out.push("-1:word.istitle()") }
+        if near.upper { out.push("-1:word.isupper()") }
+        if t.words.contains("${near.lower} ${word.lower}") { out.push("-1:word.bi_gram()") }
+        if i > 1 && t.words.contains("${all[i - 2].lower} ${near.lower} ${word.lower}") { out.push("-2:word.tri_gram()") }
+    }
+    if i + 1 < all.len() {
+        let near = all[i + 1]
+        out.push("+1:word.lower():${near.lower}")
+        if near.title { out.push("+1:word.istitle()") }
+        if near.upper { out.push("+1:word.isupper()") }
+        if t.words.contains("${word.lower} ${near.lower}") { out.push("+1:word.bi_gram()") }
+        if i + 2 < all.len() && t.words.contains("${word.lower} ${near.lower} ${all[i + 2].lower}") { out.push("+2:word.tri_gram()") }
+    }
+    out
+}
+
+/// Whether `ViTokenizer` keeps `word`, tagged inside a word, with `before`: unless either is punctuation or starts with
+/// a digit, or `word` starts with a capital and `before` doesn't.
+priv fn joins(before: Syllable, word: Syllable) -> bool {
+    let marks = "!\"#$$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+    !marks.contains(word.text) && !marks.contains(before.text) && !word.starts.is_digit() && !before.starts.is_digit() && !(is_capital(word.starts) && !is_capital(before.starts))
+}
+
+priv fn is_capital(c: native.Char) -> bool { c.is_upper() || c.is_title() }

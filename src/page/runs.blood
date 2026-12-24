@@ -1,0 +1,501 @@
+/// The text cut into runs, each in one span, font, bidi level and script, and shaped once: what lays it out at any scale.
+namespace page
+
+/// How a run stands in a vertical column. Horizontal text's runs are all `Upright`.
+@derive(Copy, Eq) enum Stand {
+    /// One character below another, in their vertical forms.
+    Upright
+    /// Turned a quarter clockwise, set as a horizontal line down the column.
+    Sideways
+    /// Two or three `!` and `?`, or a short number, side by side in one upright cell.
+    Cell
+}
+
+struct Run {
+    range: scene.Range
+    span: u64
+    /// The font's place in the library.
+    font: u64
+    level: u8
+    script: native.Tag
+    stand: Stand
+    /// Its glyphs in `Shaped.glyphs`, in visual order.
+    from: u64 = 0
+    to: u64 = 0
+    /// The space before and after a cell, under a ruby longer than its base.
+    before: f32 = 0.0
+    after: f32 = 0.0
+    /// How much a cell's glyphs narrow to fit it; 1 for any other run.
+    squeeze: f32 = 1.0
+}
+
+/// A shaped glyph, at the set size.
+@derive(Copy) struct Glyph {
+    id: u32
+    /// Where in the text its cluster starts.
+    cluster: u64
+    /// Along the line.
+    advance: f32
+    x: f32
+    y: f32
+    /// Breaking the text where its cluster starts changes how both sides shape.
+    joined: bool
+}
+
+struct Shaped {
+    /// In logical order, leaving out the characters that break lines.
+    runs: Vec<Run>
+    glyphs: Vec<Glyph>
+    /// Each span's hyphen, when the text's language hyphenates.
+    hyphens: Vec<Option<Run>> = []
+    /// Each of `Styled.ruby`, shaped.
+    ruby: Vec<Shaped> = []
+    /// Each of `Styled.marks`, shaped, with the characters it's over.
+    marks: Vec<ShapedMark> = []
+    /// Characters no font of their span has, in code point order.
+    uncovered: Vec<u32> = []
+}
+
+struct ShapedMark { text: Shaped, bases: Vec<scene.Range> }
+
+/// What a mandatory break ends with, which belongs to no line.
+fn ends_line(code: u32) -> bool { code == 10 || code == 13 || code == 0x85 || code == 0x2028 || code == 0x2029 }
+
+/// Each span cut where a line breaks or the bidi level changes, leaving out the line break characters, with the
+/// span's place.
+priv fn pieces(s: Styled) -> Vec<(scene.Range, u64)> {
+    let out: Vec<(scene.Range, u64)> = []
+    for i in 0..s.spans.len() {
+        let span = s.spans[i].range
+        let start: Option<u64> = .None
+        for c in chars_in(s, span) {
+            if start is .Some(from) && (ends_line(c.code) || s.bidi.levels[from] != s.bidi.levels[c.at]) {
+                out.push((scene.Range { from, to: c.at }, i))
+                start = .None
+            }
+            if start is .None && !ends_line(c.code) { start = .Some(c.at) }
+        }
+        if start is .Some(from) { out.push((scene.Range { from, to: span.to }, i)) }
+    }
+    out
+}
+
+/// `piece` of span `span` cut where its font changes, with each part's font: grapheme by grapheme, the first of the
+/// span's fonts that covers it. A grapheme of no script of its own, such as a mark, a digit, or a space, takes the
+/// font of the text beside it when that covers it: the one before it, or at the piece's start the first after it that
+/// a font covers. So a sentence's punctuation and numbers come from the font of its words: a CJK sentence's from its
+/// CJK font, with its vertical forms, even where the first font, a Latin one, has them too. A grapheme no font covers
+/// takes the first, and its characters no font has go to `uncovered`.
+priv fn fall_back(lib: Library, s: Styled, piece: scene.Range, span: u64, mut uncovered: Vec<u32>) -> Vec<(scene.Range, u64)> needs { native.C } {
+    let fonts = s.spans[span].fonts.clone()
+    if fonts.len() == 0 { return [] }
+    if lib.fonts[fonts[0]].covers(chars_in(s, piece)) { return [(piece, fonts[0])] }
+    let graphemes = graphemes_in(s, piece)
+    let own: Vec<Option<u64>> = []
+    for g in graphemes {
+        let found: Option<u64> = .None
+        for font in fonts {
+            if lib.fonts[font].covers(chars_in(s, g)) {
+                found = .Some(font)
+                break
+            }
+        }
+        own.push(found)
+    }
+    let out: Vec<(scene.Range, u64)> = []
+    let beside: Option<u64> = .None
+    for i in 0..graphemes.len() {
+        let g = graphemes[i]
+        let weak = true
+        for c in chars_in(s, g) { weak = weak && is_common(c) }
+        if beside is .None { for k in i + 1..own.len() { if beside is .None { beside = own[k] } } }
+        let font = fonts[0]
+        if weak && beside is .Some(near) && lib.fonts[near].covers(chars_in(s, g)) { font = near }
+        else if own[i] is .Some(first) { font = first }
+        else {
+            for c in chars_in(s, g) {
+                let has = false
+                for f in fonts { has = has || lib.fonts[f].covers([c]) }
+                if !has { uncovered.push(c.code) }
+            }
+        }
+        beside = .Some(font)
+        let n = out.len()
+        if n > 0 && out[n - 1].1 == font { out[n - 1].0.to = g.to } else { out.push((g, font)) }
+    }
+    out
+}
+
+/// `range` in runs of one script. Common and inherited characters join the script around them.
+priv fn script_runs(s: Styled, range: scene.Range) -> Vec<(scene.Range, native.Tag)> {
+    let out: Vec<(scene.Range, native.Tag)> = []
+    // The script as it's written, which kana and Han differ in, and whether it's settled.
+    let written = native.Tag.of("Zyyy")
+    let settled = false
+    for c in chars_in(s, range) {
+        let n = out.len()
+        let weak = is_common(c)
+        if n == 0 || !(weak || c.script == written || !settled) {
+            out.push((scene.Range { from: c.at, to: c.at + c.len() }, script_of(c)))
+            written = c.script
+            settled = !weak
+            continue
+        }
+        out[n - 1].0.to = c.at + c.len()
+        if !weak && !settled {
+            out[n - 1].1 = script_of(c)
+            written = c.script
+            settled = true
+        }
+    }
+    out
+}
+
+priv fn is_exclamation(code: u32) -> bool { code == '!' || code == '?' || code == 0xff01 || code == 0xff1f }
+
+/// `range` of vertical text cut where it turns, grapheme by grapheme. What Unicode's Vertical_Orientation (UAX #50)
+/// rotates, such as Latin letters and digits, is set sideways, as Photoshop and CSS's `text-orientation: mixed` set
+/// it; the rest stands upright, `vert` giving the characters it transforms their vertical forms. What it transforms
+/// or else rotates, such as `〜` or a bracket, turns sideways in a font without a vertical form for it, and so does an
+/// ellipsis, which UAX #50 rotates. `!` and `?` stand upright in full width, as manga sets them, and so does an
+/// emoji: a grapheme with the emoji variation selector or a keycap, which UAX #50 keeps upright.
+priv fn stands(lib: Library, s: Styled, range: scene.Range, fonts: Vec<(scene.Range, u64)>) -> Vec<(scene.Range, Stand)> needs { native.C } fails { native.Failed } {
+    let out: Vec<(scene.Range, Stand)> = []
+    for g in graphemes_in(s, range) {
+        let chars = chars_in(s, g)
+        let first = chars[0]
+        let upright = is_exclamation(first.code)
+        for c in chars { upright = upright || c.code == 0xfe0f || c.code == 0x20e3 }
+        let turned = !upright && first.rotates()
+        if !upright && (first.turns() || first.code == 0x2026 || first.code == 0x2025 || first.code == 0x22ef) {
+            turned = false
+            for (cut, font) in fonts { if cut.contains(g.from) { turned = !lib.fonts[font].has_vertical_form(first)? } }
+        }
+        let stand = if turned { Stand.Sideways } else { Stand.Upright }
+        let n = out.len()
+        if n > 0 && out[n - 1].1 == stand { out[n - 1].0.to = g.to } else { out.push((g, stand)) }
+    }
+    out
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+priv fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+/// A letter, digit or punctuation of ASCII, but for `!` and `?`.
+priv fn is_latin(b: u8) -> bool { b > 32 && b < 127 && b != '!' && b != '?' }
+
+/// `range` cut around what vertical text sets upright by what's beside it, each group with how it stands; the rest,
+/// `None`, turns as `stands` says. Two or three `!` and `?`, and a number of one or two digits that isn't part of a
+/// Latin word, sit side by side in one cell, as CSS's `text-combine-upright: digits 2` sets a number; a longer one
+/// turns sideways as a word does. A single letter, or a Latin word of capitals and digits, such as `CEO`, `BOSS`, or
+/// `MP3`, stands upright on its own, one character under another, as JLREQ and CLREQ set single alphanumerics and
+/// acronyms; a word with a lowercase letter turns sideways, as they set words. A word is its whole run of ASCII
+/// letters and digits, past `range`, so a span's edge, such as a colour on one letter, doesn't change how it stands.
+/// It's on its own when, past spaces, no ASCII letter, digit, or punctuation but `!` and `?` is beside it, so a word
+/// of a Latin phrase, such as `I LOVE YOU` or `T-shirt`, turns with the phrase.
+priv fn groups(s: Styled, range: scene.Range) -> Vec<(scene.Range, Option<Stand>)> {
+    let text: [u8] = s.text
+    let chars = chars_in(s, range)
+    let out: Vec<(scene.Range, Option<Stand>)> = []
+    let start = range.from
+    let i: u64 = 0
+    while i < chars.len() {
+        let c = chars[i]
+        let is_word = c.code < 128 && (is_digit(c.code.to_u8()) || is_letter(c.code.to_u8()))
+        if !is_word && !is_exclamation(c.code) {
+            i += 1
+            continue
+        }
+        let count: u64 = 1
+        while i + count < chars.len() {
+            let next = chars[i + count].code
+            let joins = if is_word { next < 128 && (is_digit(next.to_u8()) || is_letter(next.to_u8())) } else { is_exclamation(next) && count < 3 }
+            if !joins { break }
+            count += 1
+        }
+        let last = chars[i + count - 1]
+        let group = scene.Range { from: c.at, to: last.at + last.len() }
+        i += count
+        let stand: Option<Stand> = .None
+        if is_word {
+            let (from, to) = (group.from, group.to)
+            while from > 0 && (is_digit(text[from - 1]) || is_letter(text[from - 1])) { from -= 1 }
+            while to < text.len() && (is_digit(text[to]) || is_letter(text[to])) { to += 1 }
+            let (number, capitals) = (true, true)
+            for b in text[from..to] {
+                number = number && is_digit(b)
+                capitals = capitals && !(b >= 'a' && b <= 'z')
+            }
+            if number {
+                if count <= 2 { stand = .Some(.Cell) }
+            } else {
+                let (before, after) = (from, to)
+                while before > 0 && text[before - 1] == ' ' { before -= 1 }
+                while after < text.len() && text[after] == ' ' { after += 1 }
+                let in_phrase = (before > 0 && is_latin(text[before - 1])) || (after < text.len() && is_latin(text[after]))
+                if !in_phrase && (to - from == 1 || capitals) { stand = .Some(.Upright) }
+            }
+        } else if count >= 2 { stand = .Some(.Cell) }
+        if stand is .None { continue }
+        if start < group.from { out.push((scene.Range { from: start, to: group.from }, .None)) }
+        out.push((group, stand))
+        start = group.to
+    }
+    if start < range.to { out.push((scene.Range { from: start, to: range.to }, .None)) }
+    out
+}
+
+/// The runs of `s`, in logical order and leaving out the characters that break lines; and the characters no font of
+/// their span has. Fonts are chosen over a whole piece before it's cut, so a mark a turn cuts from its words still
+/// takes their font.
+priv fn itemized(lib: Library, s: Styled) -> (Vec<Run>, Vec<u32>) needs { native.C } fails { native.Failed } {
+    let runs: Vec<Run> = []
+    let uncovered: Vec<u32> = []
+    for (piece, span) in pieces(s) {
+        let fonts = fall_back(lib, s, piece, span, mut uncovered)
+        // A span that says how it stands stands so throughout, as CSS's `text-orientation` and
+        // `text-combine-upright: all` set an element.
+        let parts: Vec<(scene.Range, Stand)> = []
+        if !s.vertical { parts.push((piece, .Upright)) } else {
+            match s.spans[span].orientation {
+                .Upright => parts.push((piece, .Upright))
+                .Sideways => parts.push((piece, .Sideways))
+                .TateChuYoko => parts.push((piece, .Cell))
+                .Mixed => {
+                    for (part, group) in groups(s, piece) {
+                        if group is .Some(stand) { parts.push((part, stand)) } else { for turned in stands(lib, s, part, fonts)? { parts.push(turned) } }
+                    }
+                }
+            }
+        }
+        for (part, stand) in parts {
+            // Vertical text stands upright top to bottom whatever its direction; what it turns sideways keeps its
+            // own, as a line.
+            let level: u8 = if !s.vertical || stand is .Sideways { s.bidi.levels[part.from] } else { 0 }
+            // A cell is one run whatever its scripts, so a font change alone cuts it into two.
+            let scripts = script_runs(s, part)
+            if stand is .Cell { scripts = [(part, scripts[0].1)] }
+            for (range, script) in scripts {
+                for (cut, font) in fonts {
+                    let (from, to) = (std.num.max(cut.from, range.from), std.num.min(cut.to, range.to))
+                    if from < to { runs.push(Run { range: scene.Range { from, to }, span, font, level, script, stand }) }
+                }
+            }
+        }
+    }
+    uncovered.sort()
+    uncovered.dedup()
+    (runs, uncovered)
+}
+
+fn shaped(lib: Library, s: Styled) -> Shaped needs { native.C } fails { native.Failed } {
+    let (runs, uncovered) = itemized(lib, s)?
+    let glyphs: Vec<Glyph> = []
+    for i in 0..runs.len() {
+        let own = shape_run(lib, s, runs[i], runs[i].range)?
+        runs[i].from = glyphs.len()
+        glyphs.append_copy(own)
+        runs[i].to = glyphs.len()
+        if runs[i].stand is .Cell { runs[i].squeeze = (s.spans[runs[i].span].size / width(own)).min(1.0) }
+    }
+    let hyphens: Vec<Option<Run>> = []
+    for i in 0..s.spans.len() {
+        let fonts = s.spans[i].fonts.clone()
+        if s.hyphenation.len() == 0 || fonts.len() == 0 {
+            hyphens.push(.None)
+            continue
+        }
+        // Each span's hyphen comes from the first of its fonts that has one.
+        let font = fonts[0]
+        for f in fonts {
+            if lib.fonts[f].raw.glyph('-') != 0 {
+                font = f
+                break
+            }
+        }
+        let run = Run { range: scene.Range { from: 0, to: 0 }, span: i, font, level: 0, script: native.Tag.of("Zyyy"), stand: .Upright }
+        let own = shape_text(lib, s, "-", run, .None)?
+        run.from = glyphs.len()
+        for g in own { glyphs.push(Glyph { cluster: 0, ..g }) }
+        run.to = glyphs.len()
+        hyphens.push(.Some(run))
+    }
+    let out = Shaped { runs, glyphs, hyphens, uncovered }
+    for r in s.ruby {
+        let ruby = shaped(lib, r.text)?
+        let whole = scene.Range { from: 0, to: r.text.text.len() }
+        let extra = length_of(r.text, ruby, whole) - length_of(s, out, r.base)
+        // The shorter of the two is spread to the other's length, so their centres line up and a ruby never reaches
+        // over its base's neighbours, as W3C's rules for simple ruby place them.
+        if extra > 0.0 { spread(s, mut out, r.base, extra) } else { spread(r.text, mut ruby, whole, 0.0 - extra) }
+        out.ruby.push(ruby)
+    }
+    for mark in s.marks {
+        // Over each character of its span but those CSS leaves out; a cell, one character to CSS, takes one.
+        let bases: Vec<scene.Range> = []
+        for run in out.runs {
+            if run.span != mark.span { continue }
+            if run.stand is .Cell {
+                bases.push(run.range)
+                continue
+            }
+            for g in graphemes_in(s, run.range) { if is_marked(chars_in(s, g))? { bases.push(g) } }
+        }
+        out.marks.push(ShapedMark { text: shaped(lib, mark.text)?, bases })
+    }
+    out
+}
+
+/// Whether CSS marks a grapheme for emphasis: anything but a lone separator, control, format, or unassigned
+/// character, or punctuation that doesn't decompose to one of the symbols it still marks, as `＃` does.
+priv fn is_marked(chars: [native.Char]) -> bool needs { native.C } fails { native.Failed } {
+    if chars.len() != 1 { return true }
+    if chars[0].is_blank() { return false }
+    if !chars[0].is_punctuation() { return true }
+    let plain = native.decomposed(chars[0].code)?
+    for symbol in ["#", "%", "‰", "‱", "٪", "؉", "؊", "&", "⁊", "@", "§", "¶", "⁋", "⁓", "〽"] { if plain == symbol { return true } }
+    false
+}
+
+fn width(glyphs: [Glyph]) -> f32 {
+    let sum: f32 = 0.0
+    for g in glyphs { sum += g.advance }
+    sum
+}
+
+/// The advance of a cell, as long as its size is.
+fn cell(s: Styled, run: Run) -> f32 { run.before + s.spans[run.span].size + run.after }
+
+/// The advance of span `span`'s hyphen.
+fn hyphen(shaped: Shaped, span: u64) -> f32 { if shaped.hyphens[span] is .Some(run) { width(shaped.glyphs[run.from..run.to]) } else { 0.0 } }
+
+/// Whether the paragraph holding byte `at` runs right to left, which starts its lines on the right. Vertical text
+/// never does.
+fn rtl_at(s: Styled, at: u64) -> bool {
+    if s.vertical { return false }
+    let level: u8 = 0
+    for (end, own) in s.bidi.paragraphs {
+        level = own
+        if at < end { break }
+    }
+    level % 2 == 1
+}
+
+/// `range` of `run` shaped on its own: a run, or a line's end or start where breaking changes its shaping.
+fn shape_run(lib: Library, s: Styled, run: Run, range: scene.Range) -> Vec<Glyph> needs { native.C } fails { native.Failed } {
+    if !s.vertical {
+        let glyphs = shape_text(lib, s, s.text[range.from..range.to].clone(), run, .None)?
+        for g in mut glyphs { g.cluster += range.from }
+        return glyphs
+    }
+    // Vertical text sets `!` and `?` in their full-width forms, which stand upright in a column, and a group of them
+    // in their proportional forms, side by side in one cell. A font without the full-width forms, such as a Latin
+    // comic font, stands its own up: the run's font was chosen for the characters the text has.
+    let proportional = run.stand is .Cell || lib.fonts[run.font].raw.glyph(0xff01) == 0
+    let text = ""
+    let clusters: Vec<u64> = []
+    for c in chars_in(s, range) {
+        let code = if proportional { if c.code == 0xff01 { '!' } else if c.code == 0xff1f { '?' } else { c.code } }
+            else if c.code == '!' { 0xff01 } else if c.code == '?' { 0xff1f } else { c.code }
+        text.push_char(std.text.Char(code))
+        while clusters.len() < text.len() { clusters.push(c.at) }
+    }
+    let glyphs = shape_text(lib, s, text, run, .None)?
+    let size = s.spans[run.span].size
+    if run.stand is .Cell && width(glyphs) > size {
+        // A cell wider than an em takes its font's half-, third-, or quarter-width forms for two, three, or four
+        // characters where they narrow it, as CSS fits combined text into an em; `squeeze` narrows what's still too
+        // wide.
+        let feature = match native.boundaries(text, .Grapheme)?.len() - 1 { 2 => "hwid", 3 => "twid", 4 => "qwid", _ => "" }
+        if feature.len() > 0 {
+            let narrowed = shape_text(lib, s, text, run, .Some(native.Tag.of(feature)))?
+            if width(narrowed) < width(glyphs) { glyphs = narrowed }
+        }
+    }
+    for g in mut glyphs { g.cluster = clusters[g.cluster] }
+    glyphs
+}
+
+/// `text` shaped as `run` says, with a width `feature` on.
+priv fn shape_text(lib: Library, s: Styled, text: str, run: Run, feature: Option<native.Tag>) -> Vec<Glyph> needs { native.C } fails { native.Failed } {
+    // Sideways runs and cells shape as horizontal text.
+    let down = s.vertical && run.stand is .Upright
+    let size = s.spans[run.span].size
+    let font = lib.fonts[run.font].raw
+    // `vert` alone, as CSS sets upright text: `vrt2` also swaps proportional Latin for glyphs its font has already
+    // turned, which stood upright Latin sideways, and runs are turned here, by Unicode's orientations.
+    let shaped = font.shape(text, if down { .Down } else if run.level % 2 == 1 { .Left } else { native.Way.Right }, run.script, if down { .Some(native.Tag.of("vert")) } else { feature }, size)?
+    let scale = lib.fonts[run.font].scale(size)
+    let glyphs: Vec<Glyph> = [Glyph { id: g.glyph, cluster: g.cluster, advance: g.advance * scale, x: g.x * scale, y: g.y * scale, joined: g.joined } for g in shaped]
+    if run.stand is .Cell { return glyphs }
+    let growth = if down { 0.0 } else { lib.fonts[run.font].growth(size) }
+    let tracking = s.spans[run.span].tracking * size / 1000.0
+    if growth == 0.0 && tracking == 0.0 { return glyphs }
+    let from: u64 = 0
+    while from < glyphs.len() {
+        let to = from + 1
+        while to < glyphs.len() && glyphs[to].cluster == glyphs[from].cluster { to += 1 }
+        // A faux bold takes the room its glyphs grow into, as HarfBuzz's synthetic bold does. A full em keeps its
+        // width, as it does in a CJK family's own bold, and so do a column's cells.
+        let advance = width(glyphs[from..to])
+        if growth > 0.0 && advance > 0.0 && (advance - size).abs() >= size * 0.001 {
+            for i in from..to { glyphs[i].x += growth }
+            glyphs[to - 1].advance += growth * 2.0
+        }
+        // Tracking spaces each character after it, as Photoshop's does, along a column as along a line.
+        glyphs[to - 1].advance += tracking
+        from = to
+    }
+    glyphs
+}
+
+priv fn within(run: Run, range: scene.Range) -> bool { range.from <= run.range.from && run.range.to <= range.to }
+
+/// The length of `range` of the text, which starts and ends with runs, set on one line.
+fn length_of(s: Styled, shaped: Shaped, range: scene.Range) -> f32 {
+    let sum: f32 = 0.0
+    for run in shaped.runs {
+        if !within(run, range) { continue }
+        sum += if run.stand is .Cell { cell(s, run) } else { width(shaped.glyphs[run.from..run.to]) }
+    }
+    sum
+}
+
+/// Lengthens `range` of the text by `extra`, which each full-width character takes an equal share of, half before it
+/// and half after, as CSS's `ruby-align: space-around` gives it. Other text stays together, as simple ruby keeps
+/// Western letters, and takes one share.
+priv fn spread(s: Styled, mut shaped: Shaped, range: scene.Range, extra: f32) {
+    // Each cluster: its run, its glyphs, and whether it's full-width.
+    let clusters: Vec<(u64, u64, u64, bool)> = []
+    for i in 0..shaped.runs.len() {
+        let run = shaped.runs[i]
+        if !within(run, range) { continue }
+        if run.stand is .Cell {
+            clusters.push((i, run.from, run.to, true))
+            continue
+        }
+        let from = run.from
+        while from < run.to {
+            let to = from + 1
+            while to < run.to && shaped.glyphs[to].cluster == shaped.glyphs[from].cluster { to += 1 }
+            clusters.push((i, from, to, char_at(s, shaped.glyphs[from].cluster).is_wide()))
+            from = to
+        }
+    }
+    let starts: Vec<bool> = [at == 0 || clusters[at].3 || clusters[at - 1].3 for at in 0..clusters.len()]
+    let shares: u64 = 0
+    for start in starts { if start { shares += 1 } }
+    let half = extra / std.num.max(shares, 1).to_f32() / 2.0
+    for at in 0..clusters.len() {
+        let (i, from, to, _) = clusters[at]
+        let before: f32 = if starts[at] { half } else { 0.0 }
+        let after: f32 = if at + 1 == clusters.len() || starts[at + 1] { half } else { 0.0 }
+        if shaped.runs[i].stand is .Cell {
+            shaped.runs[i].before = before
+            shaped.runs[i].after = after
+            continue
+        }
+        let down = s.vertical && shaped.runs[i].stand is .Upright
+        for g in from..to { if down { shaped.glyphs[g].y -= before } else { shaped.glyphs[g].x += before } }
+        shaped.glyphs[to - 1].advance += before + after
+    }
+}

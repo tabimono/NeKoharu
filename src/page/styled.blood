@@ -1,0 +1,163 @@
+/// A text as layout reads it: its characters, and each span's size, paint and fonts, with the defaults applied.
+namespace page
+
+struct Styled {
+    text: str
+    chars: Vec<native.Char>
+    /// Which character each byte that starts one starts.
+    places: Vec<u32>
+    /// Where its graphemes start and end.
+    graphemes: Vec<u64>
+    bidi: native.Bidi
+    /// The text's non-empty spans, which cover it in order.
+    spans: Vec<Styling>
+    vertical: bool = false
+    align: scene.Align = .Center
+    /// A multiple of each line's largest size.
+    line_height: f32 = 1.0
+    /// The language its words hyphenate in; empty when they don't.
+    hyphenation: str = ""
+    /// Its language is Chinese, whose vertical stop marks sit in the middle of their cells.
+    chinese: bool = false
+    /// Its language is Vietnamese, whose words its lines keep whole where they can.
+    vietnamese: bool = false
+    frame: scene.Frame = .Point
+    /// In text order.
+    ruby: Vec<Ruby> = []
+    /// The emphasis marks its spans set, in span order.
+    marks: Vec<Mark> = []
+}
+
+struct Styling {
+    range: scene.Range
+    /// Its fonts in the library, the one asked for first.
+    fonts: Vec<u64>
+    size: f32
+    fill: scene.Rgba
+    /// The colour and width of a stroke.
+    stroke: Option<(scene.Rgba, f32)>
+    orientation: scene.Orientation = .Mixed
+    /// The space after each character, in thousandths of an em.
+    tracking: f32 = 0.0
+}
+
+/// A ruby styled after its base, the bytes of the text it's set over.
+struct Ruby { base: scene.Range, text: Styled }
+
+/// A span's emphasis mark as a text of its own: one character at half its size, set as a row, which stands upright
+/// in a column too.
+struct Mark { span: u64, text: Styled }
+
+/// A ruby's and an emphasis mark's size, of its base's: CSS's, JLREQ's, and InDesign's default.
+const SMALL_SIZE: f32 = 0.5
+
+fn plain(text: str, spans: Vec<Styling>) -> Styled needs { native.C } fails { native.Failed } {
+    let chars = native.chars(text)
+    let places: Vec<u32> = Vec.filled(text.len() + 1, 0)
+    for i in 0..chars.len() { places[chars[i].at] = i.to_u32() }
+    Styled { text: text.clone(), chars, places, graphemes: native.boundaries(text, .Grapheme)?, bidi: native.bidi(text)?, spans: spans.clone() }
+}
+
+/// `text`'s spans in their own style over the text's, each set in fonts for its characters, its ruby's and its
+/// emphasis mark's.
+fn styled(mut lib: Library, text: scene.Text, families: Vec<str>) -> Styled needs { native.C } fails { native.Failed } {
+    let content = ""
+    let spans: Vec<Styling> = []
+    let marked: Vec<(u64, str)> = []
+    for span in text.content.spans {
+        if span.insert.len() == 0 { continue }
+        let style = span.attributes.over(text.style.chars)
+        let mark = if style.emphasis is .Some(e) { e.mark() } else { "" }
+        if mark.len() > 0 { marked.push((spans.len(), mark.clone())) }
+        let from = content.len()
+        content.push(span.insert)
+        let asked = Asked { families: [], weight: (style.weight ?? 400).to_f32(), italic: style.italic ?? false }
+        if style.family is .Some(name) && name.trim().len() > 0 { asked.families.push(name.clone()) }
+        for name in families { asked.families.push(name.clone()) }
+        let fonts = lib.chain(asked, "${span.insert}${span.ruby ?? ""}$mark", text.language)?
+        let stroke: Option<(scene.Rgba, f32)> = .None
+        if style.stroke is .Some(color) && style.stroke_width is .Some(width) && width > 0.0 { stroke = .Some((color, width.to_f32())) }
+        spans.push(Styling {
+            range: scene.Range { from, to: content.len() }, fonts, size: (style.size ?? 24.0).to_f32(), fill: style.fill ?? scene.Rgba { r: 0.0, g: 0.0, b: 0.0 }, stroke,
+            orientation: style.orientation ?? .Mixed, tracking: (style.tracking ?? 0.0).to_f32(),
+        })
+    }
+    let language = native.language(text.language)?
+    let out = Styled {
+        vertical: text.direction is .Vertical, align: text.style.align ?? .Start, line_height: (text.style.line_height ?? 1.2).to_f32(),
+        chinese: language.language == "zh", vietnamese: language.language == "vi", frame: text.frame.clone(),
+        ..plain(content, spans)?
+    }
+    if out.vietnamese { lib.words.load_vietnamese()? }
+    if is_chinese(out.chars) { lib.words.load_chinese()? }
+    if lib.words.hyphenates(language.language)? { out.hyphenation = language.language.clone() }
+    for ruby in text.content.ruby() {
+        let first: Option<u64> = .None
+        let size: f32 = 0.0
+        for i in 0..spans.len() {
+            if spans[i].range.from >= ruby.base.to || ruby.base.from >= spans[i].range.to { continue }
+            if first is .None { first = .Some(i) }
+            size = size.max(spans[i].size)
+        }
+        let .Some(at) = first else { continue }
+        let own = Styling {
+            range: scene.Range { from: 0, to: ruby.text.len() }, size: size * SMALL_SIZE,
+            // A ruby stands as its base does, but never as one cell, and its base's width spaces it, not its tracking.
+            orientation: if spans[at].orientation is .TateChuYoko { .Mixed } else { spans[at].orientation }, tracking: 0.0,
+            ..spans[at].clone()
+        }
+        out.ruby.push(Ruby { base: ruby.base, text: Styled { vertical: out.vertical, chinese: out.chinese, ..plain(ruby.text, [own])? } })
+    }
+    for (span, mark) in marked {
+        let own = Styling { range: scene.Range { from: 0, to: mark.len() }, size: spans[span].size * SMALL_SIZE, orientation: .Mixed, tracking: 0.0, ..spans[span].clone() }
+        out.marks.push(Mark { span, text: plain(mark, [own])? })
+    }
+    out
+}
+
+/// The character starting at byte `at`.
+fn char_at(s: Styled, at: u64) -> native.Char { s.chars[s.places[at].to_u64()] }
+
+/// The characters of `range`.
+fn chars_in(s: Styled, range: scene.Range) -> [native.Char] {
+    let to = if range.to == s.text.len() { s.chars.len() } else { s.places[range.to].to_u64() }
+    s.chars[s.places[range.from].to_u64()..to]
+}
+
+/// The graphemes of `range`, which cuts the ones it starts or ends within.
+fn graphemes_in(s: Styled, range: scene.Range) -> Vec<scene.Range> {
+    let out: Vec<scene.Range> = []
+    let from = range.from
+    for at in s.graphemes {
+        if at <= from { continue }
+        let to = std.num.min(at, range.to)
+        if from < to { out.push(scene.Range { from, to }) }
+        from = to
+        if at >= range.to { break }
+    }
+    out
+}
+
+/// The span holding byte `at`, or the last at the text's end.
+fn span_at(s: Styled, at: u64) -> u64 {
+    for i in 0..s.spans.len() { if s.spans[i].range.contains(at) { return i } }
+    std.num.max(s.spans.len(), 1) - 1
+}
+
+/// How far a ruby reaches above the centre of its base, which the line centres: half the base's em box, and its own
+/// on that.
+fn rise(r: Ruby) -> f32 { ruby_size(r) / SMALL_SIZE * 0.5 + ruby_size(r) }
+fn ruby_size(r: Ruby) -> f32 { r.text.spans[0].size }
+
+/// Whether emphasis marks go under a row, as CSS prefers for Chinese; otherwise over a row or right of a column, on
+/// ruby's side.
+fn marks_under(s: Styled) -> bool { s.chinese && !s.vertical }
+
+/// How far from its line's centre the near side of the mark on `base` lies: past its character's em box, or past a
+/// ruby on its side, as CSS sets marks outside ruby.
+fn mark_near(s: Styled, mark: Mark, base: scene.Range) -> f32 {
+    let near = s.spans[mark.span].size * 0.5
+    if marks_under(s) { return near }
+    for r in s.ruby { if r.base.from < base.to && base.from < r.base.to { near = near.max(rise(r)) } }
+    near
+}

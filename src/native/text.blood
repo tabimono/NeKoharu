@@ -1,0 +1,208 @@
+/// Unicode's properties, the installed fonts, and fonts that shape and outline text, in font units.
+namespace native
+
+/// A character of a text: where it lies in it, its script's ISO 15924 code, and its properties.
+@derive(Copy) pub struct Char { pub at: u64, pub code: u32, pub script: Tag, priv flags: u32 }
+
+/// Four ASCII letters, as OpenType packs a tag.
+@derive(Copy, Eq, std.Hash) pub struct Tag { pub code: u32 }
+
+pub fn Tag.of(name: str) -> Tag {
+    let code: u32 = 0
+    let bytes: [u8] = name
+    for b in bytes { code = code * 256 + b.to_u32() }
+    Tag { code }
+}
+
+pub fn Char.len(c: Char) -> u64 { if c.code < 0x80 { 1 } else if c.code < 0x800 { 2 } else if c.code < 0x10000 { 3 } else { 4 } }
+pub fn Char.is_white(c: Char) -> bool { c.flags & 1 != 0 }
+pub fn Char.is_alphabetic(c: Char) -> bool { c.flags & 2 != 0 }
+/// It draws: it isn't a control, white space, or a default ignorable such as a joiner.
+pub fn Char.is_visible(c: Char) -> bool { c.flags & 13 == 0 }
+pub fn Char.is_punctuation(c: Char) -> bool { c.flags & 16 != 0 }
+/// A separator, a control, a format character or an unassigned one.
+pub fn Char.is_blank(c: Char) -> bool { c.flags & 32 != 0 }
+/// Full width, by its East Asian Width.
+pub fn Char.is_wide(c: Char) -> bool { c.flags & 64 != 0 }
+/// A line must break after it.
+pub fn Char.breaks(c: Char) -> bool { c.flags & 128 != 0 }
+/// Of a class whose neighbours CSS's `word-break: keep-all` keeps together.
+pub fn Char.keeps(c: Char) -> bool { c.flags & 256 != 0 }
+/// It rotates in vertical text, or does without a vertical form.
+pub fn Char.rotates(c: Char) -> bool { c.flags & 512 != 0 }
+pub fn Char.turns(c: Char) -> bool { c.flags & 1024 != 0 }
+/// A letter or a digit.
+pub fn Char.is_alphanumeric(c: Char) -> bool { c.flags & 4098 != 0 }
+pub fn Char.is_upper(c: Char) -> bool { c.flags & 8192 != 0 }
+pub fn Char.is_lower(c: Char) -> bool { c.flags & 16384 != 0 }
+pub fn Char.is_title(c: Char) -> bool { c.flags & 32768 != 0 }
+/// It has a decimal or digit value.
+pub fn Char.is_digit(c: Char) -> bool { c.flags & 65536 != 0 }
+/// It joins the character before it, as a combining mark does.
+pub fn Char.joins(c: Char) -> bool { c.flags & 2048 != 0 }
+
+pub fn chars(text: str) -> Vec<Char> needs { C } {
+    let out: Vec<Char> = []
+    let r = taken(C.text_chars(text)) ?? Reader { bytes: [] }
+    let at: u64 = 0
+    while r.more() {
+        let c = Char { at, code: r.u32(), script: Tag { code: r.u32() }, flags: r.u32() }
+        at += c.len()
+        out.push(c)
+    }
+    out
+}
+
+@derive(Copy) pub enum Boundary { Grapheme, Line }
+
+/// The offsets where graphemes, or lines that may break, start and end, both ends of the text included.
+pub fn boundaries(text: str, kind: Boundary) -> Vec<u64> needs { C } fails { Failed } {
+    let r = taken(C.text_breaks(text, if kind is .Line { 1 } else { 0 }))?
+    let out: Vec<u64> = []
+    while r.more() { out.push(r.u32().to_u64()) }
+    out
+}
+
+pub struct Bidi {
+    /// Each byte's embedding level; an odd one is right to left.
+    pub levels: Vec<u8>
+    /// Each paragraph's end and level.
+    pub paragraphs: Vec<(u64, u8)>
+}
+
+pub fn bidi(text: str) -> Bidi needs { C } fails { Failed } {
+    let r = taken(C.text_bidi(text))?
+    let levels: Vec<u8> = []
+    for _ in 0..text.len() { levels.push(r.u8()) }
+    let paragraphs: Vec<(u64, u8)> = []
+    while r.more() { paragraphs.push((r.u32().to_u64(), r.u8())) }
+    Bidi { levels, paragraphs }
+}
+
+/// Where a regular expression matches `text`: each match's start, end, and characters composed.
+pub fn matches(text: str, pattern: str) -> Vec<(u64, u64, str)> needs { C } fails { Failed } {
+    let r = taken(C.text_matches(text, pattern))?
+    let out: Vec<(u64, u64, str)> = []
+    while r.more() { out.push((r.u32().to_u64(), r.u32().to_u64(), r.text())) }
+    out
+}
+
+/// A dictionary built into the app, from `data`; empty for one it hasn't.
+pub fn data(name: str) -> Vec<u8> needs { C } fails { Failed } {
+    let r = taken(C.data(name))?
+    std.mem.replace(mut r.bytes, [])
+}
+
+/// A character's compatibility decomposition.
+pub fn decomposed(c: u32) -> str needs { C } fails { Failed } {
+    let r = taken(C.text_nfkd(c))?
+    r.text()
+}
+
+/// A language tag's parts, each empty when it names none, and the script it's likeliest written in.
+@derive(Eq) pub struct Language { pub language: str, pub script: str, pub r#region: str, pub likely: str }
+
+pub fn language(tag: str) -> Language needs { C } fails { Failed } {
+    let r = taken(C.text_language(tag))?
+    Language { language: r.text(), script: r.text(), r#region: r.text(), likely: r.text() }
+}
+
+/// Each installed font's family names, its own first.
+pub fn installed() -> Vec<Vec<str>> needs { C } fails { Failed } {
+    let r = taken(C.fonts_installed())?
+    let out: Vec<Vec<str>> = []
+    while r.more() {
+        let names: Vec<str> = []
+        for _ in 0..r.u32() { names.push(r.text()) }
+        out.push(names)
+    }
+    out
+}
+
+/// A font as Fontconfig lists it; -1 for a value it doesn't say.
+pub struct Listed { pub family: str, pub path: str, pub index: u32, pub weight: i32, pub width: i32, pub slant: i32 }
+
+/// The faces of the installed family `family`; or, `trim`med, the fonts nearest it that each add characters.
+pub fn sorted(family: str, trim: bool) -> Vec<Listed> needs { C } fails { Failed } {
+    let r = taken(C.fonts_sorted(family, if trim { 1 } else { 0 }))?
+    let out: Vec<Listed> = []
+    while r.more() {
+        let (family, path) = (r.text(), r.text())
+        out.push(Listed { family, path, index: r.u32(), weight: r.i32(), width: r.i32(), slant: r.i32() })
+    }
+    out
+}
+
+/// The family the system sets the characters of `sample` in for `language`; empty without one.
+pub fn fallback(language: str, sample: str) -> str needs { C } fails { Failed } {
+    let r = taken(C.fonts_fallback(language, sample))?
+    r.text()
+}
+
+@derive(Copy) pub struct Axis { pub tag: Tag, pub min: f32, pub max: f32, pub start: f32 }
+@derive(Copy, Eq) pub enum Slant { Upright, Italic, Oblique(f32) }
+
+/// A font file's face, open for as long as the process.
+pub struct Face { priv handle: i64, pub name: str, pub width: f32, pub slant: Slant, pub weight: f32, pub axes: Vec<Axis> }
+
+pub fn Face.open(path: str, index: u32) -> Face needs { C } fails { Failed } {
+    let r = taken(C.face_open(path, index))?
+    let handle = r.i64()
+    let name = r.text()
+    let width = r.f32()
+    let slant = r.u8()
+    let angle = r.f32()
+    let weight = r.f32()
+    let axes: Vec<Axis> = []
+    for _ in 0..r.u32() { axes.push(Axis { tag: Tag { code: r.u32() }, min: r.f32(), max: r.f32(), start: r.f32() }) }
+    Face { handle, name, width, slant: match slant { 1 => .Italic, 2 => .Oblique(angle), _ => Slant.Upright }, weight, axes }
+}
+
+/// A face at one place on its axes, open for as long as the process. The ascent and the descent are both from the baseline up.
+@derive(Copy) pub struct Font { priv handle: i64, pub units: f32, pub ascent: f32, pub descent: f32, pub centre: f32 }
+
+pub fn Face.font(face: Face, axes: Vec<(Tag, f32)>) -> Font needs { C } fails { Failed } {
+    let packed = std.bytes.Bytes.new()
+    for (tag, value) in axes {
+        packed.push_u32_le(tag.code)
+        packed.push_u32_le(value.to_bits())
+    }
+    let r = taken(C.font_open(face.handle, packed))?
+    Font { handle: r.i64(), units: r.f32(), ascent: r.f32(), descent: r.f32(), centre: r.f32() }
+}
+
+/// The glyph a character maps to; 0 without one.
+pub fn Font.glyph(f: Font, c: u32) -> u32 needs { C } { C.font_glyph(f.handle, c) }
+
+/// A shaped glyph: the byte its cluster starts at, its advance along the line, or down the column, its offsets right and up,
+/// and whether breaking the text there changes how both sides shape.
+@derive(Copy) pub struct Shaped { pub glyph: u32, pub cluster: u64, pub advance: f32, pub x: f32, pub y: f32, pub joined: bool }
+
+@derive(Copy, Eq) pub enum Way { Right, Left, Down }
+
+/// `text` shaped for `size`, in visual order, with `feature` on when it has one.
+pub fn Font.shape(f: Font, text: str, way: Way, script: Tag, feature: Option<Tag>, size: f32) -> Vec<Shaped> needs { C } fails { Failed } {
+    let on: u32 = if feature is .Some(tag) { tag.code } else { 0 }
+    let r = taken(C.font_shape(f.handle, text, match way { .Right => 0, .Left => 1, .Down => 2 }, script.code, on, size))?
+    let out: Vec<Shaped> = []
+    while r.more() {
+        out.push(Shaped { glyph: r.u32(), cluster: r.u32().to_u64(), advance: r.f32(), x: r.f32(), y: r.f32(), joined: r.u8() == 1 })
+    }
+    out
+}
+
+/// A glyph's outline, with y up from the baseline.
+pub fn Font.outline(f: Font, glyph: u32) -> geom.Path needs { C } fails { Failed } {
+    let r = taken(C.font_outline(f.handle, glyph))?
+    let els: Vec<geom.El> = []
+    while r.more() {
+        match r.u8() {
+            1 => els.push(.Move(r.point()))
+            2 => els.push(.Line(r.point()))
+            3 => els.push(.Quad(r.point(), r.point()))
+            4 => els.push(.Cubic(r.point(), r.point(), r.point()))
+            _ => els.push(.Close)
+        }
+    }
+    geom.Path { els }
+}

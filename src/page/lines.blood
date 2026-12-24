@@ -1,0 +1,131 @@
+/// Line breaking: which break opportunities end lines, chosen over the whole text so lines fill their room the way the
+/// text's balance asks.
+namespace page
+
+/// How lines fill their room: `Even`, every line, the last included, fills the same share of its room, so path text
+/// keeps its outline's shape and centred text is balanced; `Ragged`, lines fill their room and a paragraph's last line
+/// may stop short; `Unbounded`, lines break only where the text does.
+@derive(Copy, Eq) enum Balance { Even, Ragged, Unbounded }
+
+/// Segments from one up to another.
+@derive(Copy, Eq) struct Span { from: u64, to: u64 }
+
+/// The lines chosen, and whether any is longer than its room.
+struct Lines { lines: Vec<Span>, overflowed: bool }
+
+/// How many lines in a row may end with a hyphen, plus one: Photoshop's default hyphen limit is two.
+const RUNS: u64 = 3
+
+/// The length of the segments `on` set on one line, at `scale`.
+fn length(segments: Vec<Segment>, on: Span, scale: f32) -> f32 {
+    if on.to == 0 { return 0.0 }
+    let at: f32 = 0.0
+    for i in on.from..on.to - 1 { at = after(at, segments[i]) }
+    ended(at + segments[on.to - 1].advance, segments[on.to - 1], scale)
+}
+
+/// Where a line's pen stands past `segment`, from `at`, at the set size: on by its advance, or at the next tab stop
+/// past its text when it ends with a tab, which a line's last segment hangs instead.
+priv fn after(at: f32, segment: Segment) -> f32 {
+    if segment.tab is .Some((tab, every)) { next_stop(at + segment.advance - tab, every) } else { at + segment.advance }
+}
+
+/// The length of a line whose segments advance `advance`, ending with `last`, at `scale`.
+priv fn ended(advance: f32, last: Segment, scale: f32) -> f32 {
+    (advance - last.trailing + (if last.after is .Hyphen { last.hyphen } else { 0.0 })) * scale
+}
+
+/// The cost of a line `used` long ending with `last`: its unfilled share squared, plus its break's penalty. A line
+/// longer than its room costs far more, as the square of one and how far it runs past, so when nothing fits a long
+/// word's overrun is split over more lines rather than left on one.
+priv fn line_cost(last: Segment, used: f32, room: f32, balance: Balance) -> f32 {
+    let ends = last.after is .Mandatory || last.after is .End
+    // A break inside a phrase rather than after punctuation costs 2, and one inside a word half a line left empty
+    // more. A hyphen's is above any line's slack, so a word hyphenates only where its line can't hold it whole:
+    // Comicraft avoids a hyphen whenever it can.
+    let cost: f32 = if ends { 0.0 } else if last.after is .Hyphen { 1000.0 } else if last.punctuation { 0.0 } else if last.inside_word { 27.0 } else { 2.0 }
+    if used > room + 0.01 {
+        let over = (used - room) / room.max(1.0)
+        cost += 1000000.0 * (1.0 + over) * (1.0 + over)
+    } else if room > 0.0 && !(balance is .Ragged && ends) {
+        let slack = (room - used) / room
+        cost += 100.0 * slack * slack
+    }
+    cost
+}
+
+/// Breaks `segments` into lines. With a `count`, the text takes exactly that many lines and line `i` has room
+/// `rooms[i]`, as in a balloon; without one, every line has room `rooms[0]`. `None` when no `count` lines hold it.
+fn broken(segments: Vec<Segment>, scale: f32, balance: Balance, count: Option<u64>, rooms: Vec<f32>) -> Option<Lines> {
+    let lines: Vec<Span> = []
+    if segments.len() > 0 { lines = if balance is .Unbounded { paragraphs(segments) } else { solved(segments, scale, balance, count, rooms)? } }
+    let overflowed = false
+    if !(balance is .Unbounded) {
+        for i in 0..lines.len() { overflowed = overflowed || length(segments, lines[i], scale) > rooms[if count is .None { 0 } else { i }].max(0.0) + 0.01 }
+    }
+    .Some(Lines { lines, overflowed })
+}
+
+/// Each paragraph on a line of its own.
+priv fn paragraphs(segments: Vec<Segment>) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let from: u64 = 0
+    for i in 0..segments.len() {
+        if segments[i].after is .Mandatory || segments[i].after is .End {
+            out.push(Span { from, to: i + 1 })
+            from = i + 1
+        }
+    }
+    if from < segments.len() { out.push(Span { from, to: segments.len() }) }
+    out
+}
+
+/// The cheapest lines, found over states of (line, end, lines a hyphen ends in a row there); without a `count`, every
+/// line is line 0.
+priv fn solved(segments: Vec<Segment>, scale: f32, balance: Balance, count: Option<u64>, rooms: Vec<f32>) -> Option<Vec<Span>> {
+    let n = segments.len()
+    let row = (n + 1) * RUNS
+    let cost: Vec<f32> = Vec.filled(((count ?? 0) + 1) * row, std.f32.INFINITY)
+    let from: Vec<u64> = Vec.filled(cost.len(), 0)
+    cost[0] = 0.0
+    for line in 0..(count ?? 1) {
+        let next = if count is .None { 0 } else { line + 1 }
+        let room = rooms[line].max(0.0)
+        for start in 0..n {
+            let at = line * row + start * RUNS
+            if !cost[at].is_finite() && !cost[at + 1].is_finite() && !cost[at + 2].is_finite() { continue }
+            // A line ends after any segment up to a break in the text, and not much past its room, though always
+            // reaching a break without a hyphen, so the hyphen limit can be met.
+            let pen: f32 = 0.0
+            for end in start + 1..n + 1 {
+                let last = segments[end - 1]
+                let used = ended(pen + last.advance, last, scale)
+                pen = after(pen, last)
+                let own = line_cost(last, used, room, balance)
+                for run in 0..RUNS {
+                    let to_run = if last.after is .Hyphen { run + 1 } else { 0 }
+                    if !cost[at + run].is_finite() || to_run == RUNS { continue }
+                    let total = cost[at + run] + own
+                    let target = next * row + end * RUNS + to_run
+                    if total < cost[target] {
+                        cost[target] = total
+                        from[target] = at + run
+                    }
+                }
+                if last.after is .Mandatory || (used > room * 2.0 + 1.0 && end > start + 1 && !(last.after is .Hyphen)) { break }
+            }
+        }
+    }
+    let state = (count ?? 0) * row + n * RUNS
+    let first = state
+    for run in 1..RUNS { if cost[first + run] < cost[state] { state = first + run } }
+    if !cost[state].is_finite() { return .None }
+    // The lines ending at each state on the way back to the first.
+    let out: Vec<Span> = []
+    while state != 0 {
+        out.push(Span { from: from[state] / RUNS % (n + 1), to: state / RUNS % (n + 1) })
+        state = from[state]
+    }
+    out.reverse()
+    .Some(out)
+}

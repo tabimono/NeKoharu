@@ -1,0 +1,128 @@
+/// A frame's room for lines, in logical coordinates: x along the lines and y across them.
+namespace page
+
+/// From the text's own coordinates to logical ones. Horizontal text keeps x and y; vertical text sets lines top to
+/// bottom and columns right to left, so its x is y and its y is -x.
+fn logical(vertical: bool) -> geom.Affine { if vertical { geom.Affine { a: 0.0, b: -1.0, c: 1.0, d: 0.0, e: 0.0, f: 0.0 } } else { geom.Affine {} } }
+
+/// The rectangle `u0..u1` by `v0..v1` in logical coordinates, in the text's own.
+fn physical(vertical: bool, u0: f64, v0: f64, u1: f64, v1: f64) -> geom.Rect {
+    logical(vertical).inverse().map_rect(geom.Rect { x0: u0, y0: v0, x1: u1, y1: v1 })
+}
+
+/// A closed path's inside.
+struct Inside {
+    edges: Vec<(geom.Point, geom.Point)>
+    /// Each corner's place across the lines, in order.
+    corners: Vec<f64>
+    bounds: geom.Rect
+}
+
+fn inside(path: geom.Path, vertical: bool) -> Inside {
+    let edges: Vec<(geom.Point, geom.Point)> = []
+    let corners: Vec<f64> = []
+    let bounds: Option<geom.Rect> = .None
+    for ring in path.map(logical(vertical)).flatten(0.25) {
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()])
+            if a == b { continue }
+            edges.push((a, b))
+            corners.push(a.y)
+            bounds = .Some((bounds ?? geom.Rect.of(a, a)).with(a).with(b))
+        }
+    }
+    corners.sort_by { a, b => ordered(a, b) }
+    corners.dedup()
+    Inside { edges, corners, bounds: bounds ?? geom.Rect.sized(0.0, 0.0, 0.0, 0.0) }
+}
+
+/// The spans along the lines at `v` across them, by the even-odd rule.
+priv fn spans(o: Inside, v: f64) -> Vec<(f64, f64)> {
+    let crossings: Vec<f64> = []
+    for (a, b) in o.edges { if (a.y <= v) != (b.y <= v) { crossings.push(a.x + (v - a.y) / (b.y - a.y) * (b.x - a.x)) } }
+    crossings.sort_by { a, b => ordered(a, b) }
+    [(crossings[i * 2], crossings[i * 2 + 1]) for i in 0..crossings.len() / 2]
+}
+
+/// The spans inside the outline all along the band `v0..v1`. It is sampled at the middles of five equal parts of the
+/// band, never at its ends, so a band reaching a flat edge of the outline isn't cut to nothing, and at each of the
+/// outline's corners inside the band: the sides run straight between them, so a spike of a ragged balloon's outline
+/// can't slip between samples into the lines, which the balloon clips.
+fn band(o: Inside, v0: f64, v1: f64) -> Vec<(f64, f64)> {
+    let out = spans(o, v0 + (v1 - v0) * 0.5 / 5.0)
+    for sample in 1..5 { out = common(out, spans(o, v0 + (v1 - v0) * (sample.to_f64() + 0.5) / 5.0)) }
+    for corner in o.corners { if corner > v0 && corner < v1 { out = common(out, spans(o, corner)) } }
+    out
+}
+
+/// The rows a line's margin is sampled at past each side of its band.
+const MARGIN: u64 = 6
+
+priv fn less(spans: Vec<(f64, f64)>, by: f64) -> Vec<(f64, f64)> { [(a + by, b - by) for (a, b) in spans if b - by > a + by] }
+
+/// The spans along the band `v0..v1` that keep `air` from the outline on every side, as CSS's `shape-padding` keeps a
+/// shape's content: the band's spans less `air` at both ends, and past its sides, at the middles of `MARGIN` equal
+/// parts of `air` and at the outline's corners there, the spans less a disc's half-chord at that distance. The band
+/// widened by `air` and cut by `air` kept a line up to 1.4 times as far from a sloping outline, and set the heads of a
+/// domed balloon's columns an em low.
+fn padded(o: Inside, v0: f64, v1: f64, air: f64) -> Vec<(f64, f64)> {
+    let out = less(band(o, v0, v1), air)
+    if air <= 0.0 { return out }
+    let rows: Vec<f64> = []
+    for part in 0..MARGIN {
+        let off = air * (part.to_f64() + 0.5) / MARGIN.to_f64()
+        rows.push(v0 - off)
+        rows.push(v1 + off)
+    }
+    for corner in o.corners { if (corner >= v0 - air && corner < v0) || (corner > v1 && corner < v1 + air) { rows.push(corner) } }
+    for v in rows {
+        let off = (v0 - v).max(v - v1)
+        out = common(out, less(spans(o, v), (air * air - off * off).max(0.0).sqrt()))
+    }
+    out
+}
+
+/// Where `a` and `b` overlap.
+priv fn common(a: Vec<(f64, f64)>, b: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    for (a0, a1) in a { for (b0, b1) in b { if a1.min(b1) > a0.max(b0) { out.push((a0.max(b0), a1.min(b1))) } } }
+    out
+}
+
+/// The place along them that lines in `bands` are centred on: of their spans' middles, the one the most bands hold,
+/// then the one they reach furthest on both sides of, all together, so a tail or a wide corner of a single band can't
+/// pull it aside, nor can one long band pull it past a short one's reach and leave that line no room. Photoshop's area
+/// type centres each line in its own span, so the lines of a lopsided shape, such as a balloon's share beside another
+/// text, wander from side to side; a letterer keeps a balloon's lines on one axis, and so does Koharu.
+fn axis(bands: Vec<Vec<(f64, f64)>>) -> Option<f64> {
+    let best: Option<(u64, f64, f64)> = .None
+    for band in bands {
+        for (a, b) in band {
+            let at = (a + b) / 2.0
+            let (held, sum): (u64, f64) = (0, 0.0)
+            for other in bands {
+                let .Some((from, to)) = reach(other, at) else { continue }
+                held += 1
+                sum += to - from
+            }
+            if best is .Some((most, longest, _)) && (held < most || (held == most && sum < longest)) { continue }
+            best = .Some((held, sum, at))
+        }
+    }
+    if best is .Some((_, _, at)) { .Some(at) } else { .None }
+}
+
+/// The span of `spans` holding `axis`; `None` where none holds it.
+fn holding(spans: Vec<(f64, f64)>, axis: f64) -> Option<(f64, f64)> {
+    for (a, b) in spans { if axis >= a && axis <= b { return .Some((a, b)) } }
+    .None
+}
+
+/// The span of `spans` holding `axis`, cut to reach as far on each side of it; `None` where none holds it.
+fn reach(spans: Vec<(f64, f64)>, axis: f64) -> Option<(f64, f64)> {
+    let (a, b) = holding(spans, axis)?
+    let reach = (axis - a).min(b - axis)
+    if reach > 0.0 { .Some((axis - reach, axis + reach)) } else { .None }
+}
+
+fn ordered(a: f64, b: f64) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }

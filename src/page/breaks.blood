@@ -1,0 +1,242 @@
+/// Where lines may break: Unicode line breaking, with Chinese words kept whole, Vietnamese ones together where they can
+/// be, Korean broken between words, words at hyphenation points, and a drawn-out sound in its run of one letter; and
+/// the text between two breaks measured from its glyphs.
+namespace page
+
+/// How far apart the default tab stops stand along a line, in ems of the tab's size, measured from where the line starts.
+const TAB: f32 = 4.0
+
+/// The first tab stop past `at` along a line, the stops `every` apart from its start.
+fn next_stop(at: f32, every: f32) -> f32 { (at / every).floor() * every + every }
+
+/// Where lines may break: between words, then also at each word's middle hyphenation point, so no word takes two
+/// hyphens, then at all of them. Never elsewhere in a word, as a letterer never splits one without a hyphen, but in a
+/// drawn-out sound, which breaks with one in the middle of its run of one letter in any language and as a word does,
+/// since any length of the run reads alike and dictionaries have no points in it.
+@derive(Copy, Eq) enum Breaking { Words, Halves, Hyphens }
+
+/// What may end a line after a segment: a line break in the text; a place between words, or between CJK characters; a
+/// hyphenation point inside a word, where a hyphen shows if a line ends; or the end of the text.
+@derive(Copy, Eq) enum Break { Mandatory, Normal, Hyphen, End }
+
+/// Text between two break opportunities, measured along the line at the set size.
+struct Segment {
+    /// Its text, without a line break it ends with.
+    range: scene.Range
+    /// Where its trailing white space starts.
+    visible_end: u64
+    advance: f32
+    /// Trailing white space, which hangs past a line's end.
+    trailing: f32
+    /// A tab it ends with: its glyph's advance, which the way to the next tab stop takes the place of, and how far
+    /// apart the stops are.
+    tab: Option<(f32, f32)>
+    /// The hyphen drawn when a line ends after a `Hyphen` break.
+    hyphen: f32
+    after: Break
+    /// It ends with punctuation, the best place for a break.
+    punctuation: bool
+    /// It ends inside a word, between two of its syllables, where a line had better not break: Vietnamese spaces every
+    /// syllable.
+    inside_word: bool
+    /// Its largest span's size.
+    size: f32
+    /// How far its ruby and emphasis marks reach above its line's centre, or right of a column's; 0 without any.
+    rise: f32
+    /// How far its emphasis marks reach below its line's centre; 0 without any.
+    sink: f32
+}
+
+/// Text with Han or Bopomofo and no kana or Hangul, which Japanese and Korean break by their own rules.
+fn is_chinese(chars: [native.Char]) -> bool {
+    let han = false
+    for c in chars {
+        if c.script == native.Tag.of("Hira") || c.script == native.Tag.of("Kana") || c.script == native.Tag.of("Hang") { return false }
+        han = han || c.script == native.Tag.of("Hani") || c.script == native.Tag.of("Bopo")
+    }
+    han
+}
+
+/// A piece of text between break opportunities: its range, without a line break it ends with, where the next piece
+/// starts, and what may end a line after it.
+struct Cut { range: scene.Range, next: u64, after: Break }
+
+/// The character before byte `at`.
+fn before(s: Styled, at: u64) -> Option<native.Char> {
+    let i = if at == s.text.len() { s.chars.len() } else { s.places[at].to_u64() }
+    if i == 0 { .None } else { .Some(s.chars[i - 1]) }
+}
+
+/// The text cut at its break opportunities, as `breaking` allows.
+priv fn cuts(lib: Library, s: Styled, breaking: Breaking) -> Vec<Cut> needs { native.C } fails { native.Failed } {
+    let korean = false
+    for c in s.chars { korean = korean || c.script == native.Tag.of("Hang") }
+    // Chinese breaks between jieba's words rather than every character.
+    let words: Vec<scene.Range> = []
+    if is_chinese(s.chars) { for word in lib.words.chinese(s) { if is_chinese(chars_in(s, word)) { words.push(word) } } }
+    let offsets: Vec<u64> = []
+    for at in native.boundaries(s.text, .Line)? {
+        let last = before(s, at)
+        let mandatory = last is .Some(c) && c.breaks()
+        if !mandatory {
+            let inside = false
+            for w in words { inside = inside || (at > w.from && at < w.to) }
+            // A middle dot never starts a line, as CLREQ and JLREQ keep it, but Unicode leaves U+00B7 ambiguous, which
+            // broke a translated name before the dot between its parts.
+            if at > 0 && at < s.text.len() && char_at(s, at).code == 0xb7 { inside = true }
+            // Korean breaks between words, not syllables: CSS's `word-break: keep-all`.
+            if korean && at > 0 && at < s.text.len() && char_at(s, at).keeps() {
+                let i = s.places[at].to_u64()
+                while i > 0 && s.chars[i - 1].joins() { i -= 1 }
+                if i > 0 && s.chars[i - 1].keeps() { inside = true }
+            }
+            if inside { continue }
+        }
+        offsets.push(at)
+    }
+    let out: Vec<Cut> = []
+    for i in 1..offsets.len() {
+        let (start, next) = (offsets[i - 1], offsets[i])
+        let mandatory = before(s, next) is .Some(c) && c.breaks()
+        let after: Break = if next >= s.text.len() { .End } else if mandatory { .Mandatory } else { .Normal }
+        let end = next
+        if mandatory {
+            while end > start && before(s, end) is .Some(c) && ends_line(c.code) { end = c.at }
+        } else {
+            for point in points(lib, s, scene.Range { from: start, to: end }, breaking) {
+                out.push(Cut { range: scene.Range { from: start, to: point }, next: point, after: .Hyphen })
+                start = point
+            }
+        }
+        out.push(Cut { range: scene.Range { from: start, to: end }, next, after })
+    }
+    out
+}
+
+/// Where `breaking` lets a hyphen end a line inside the piece `range`, at its language's hyphenation points, or in a
+/// drawn-out sound's run of one letter.
+priv fn points(lib: Library, s: Styled, range: scene.Range, breaking: Breaking) -> Vec<u64> {
+    // A piece's word is its letters, between whatever else starts or ends it. Photoshop hyphenates words of more than
+    // five letters.
+    let chars = chars_in(s, range)
+    let (from, to): (u64, u64) = (0, chars.len())
+    while from < to && !chars[from].is_alphabetic() { from += 1 }
+    while to > from && !chars[to - 1].is_alphabetic() { to -= 1 }
+    let letters = chars[from..to]
+    for c in letters { if !c.is_alphabetic() { return [] } }
+    if letters.len() == 0 { return [] }
+    if drawn_out(letters) is .Some(point) { return [point] }
+    if breaking is .Words || s.hyphenation.len() == 0 || letters.len() < 6 { return [] }
+    let word = scene.Range { from: letters[0].at, to: letters[letters.len() - 1].at + letters[letters.len() - 1].len() }
+    let points: Vec<u64> = [word.from + at for at in lib.words.hyphens(s.hyphenation, s.text[word.from..word.to])]
+    if points.len() == 0 || breaking is .Hyphens { return points }
+    let middle = points[0]
+    for at in points { if off_middle(at, word) < off_middle(middle, word) { middle = at } }
+    [middle]
+}
+
+/// Twice how far `at` is from the middle of `word`.
+priv fn off_middle(at: u64, word: scene.Range) -> u64 {
+    let (a, b) = (2 * at, word.from + word.to)
+    if a > b { a - b } else { b - a }
+}
+
+/// Where the drawn-out sound `letters`, such as "Gwaaaaah", breaks: in the middle of its longest run of one letter
+/// four or more long, keeping two of it on each side.
+priv fn drawn_out(letters: [native.Char]) -> Option<u64> {
+    let lower: Vec<str> = [one(c.code).lower() for c in letters]
+    let (longest, most): (u64, u64) = (0, 0)
+    let at: u64 = 0
+    while at < lower.len() {
+        let n: u64 = 1
+        while at + n < lower.len() && lower[at + n] == lower[at] { n += 1 }
+        if n >= 4 && n > most {
+            longest = at
+            most = n
+        }
+        at += n
+    }
+    if most > 0 { .Some(letters[longest + most / 2].at) } else { .None }
+}
+
+/// The text's segments, broken as `breaking` allows and measured from the glyphs it shaped into.
+fn segments(lib: Library, s: Styled, shaped: Shaped, breaking: Breaking) -> Vec<Segment> needs { native.C } fails { native.Failed } {
+    // Where the text may break, where a run starts or ends or a cluster starts but not inside a cell or under a ruby;
+    // and the advance of the text before each byte, each glyph's at its cluster and a cell's at its start.
+    let breakable: Vec<bool> = Vec.filled(s.text.len() + 1, false)
+    let advances: Vec<f64> = Vec.filled(s.text.len() + 1, 0.0)
+    for run in shaped.runs {
+        breakable[run.range.from] = true
+        breakable[run.range.to] = true
+        if run.stand is .Cell {
+            advances[run.range.from] += cell(s, run).to_f64()
+            continue
+        }
+        for g in shaped.glyphs[run.from..run.to] {
+            breakable[g.cluster] = true
+            advances[g.cluster] += g.advance.to_f64()
+        }
+    }
+    for r in s.ruby { for at in r.base.from + 1..r.base.to { breakable[at] = false } }
+    let sum: f64 = 0.0
+    for i in 0..advances.len() {
+        let own = advances[i]
+        advances[i] = sum
+        sum += own
+    }
+    // Vietnamese words, whose syllables a line had better not break between.
+    let words: Vec<scene.Range> = if s.vietnamese { lib.words.vietnamese(s.text)? } else { [] }
+    // A cut inside a cluster, such as a ligature, inside a cell, or under a ruby joins the next piece.
+    let out: Vec<Segment> = []
+    let joined: Option<u64> = .None
+    for cut in cuts(lib, s, breaking)? {
+        let from = joined ?? cut.range.from
+        if cut.after is .Mandatory || cut.after is .End || breakable[cut.next] {
+            let inside = false
+            if cut.after is .Normal { for w in words { inside = inside || (cut.next > w.from && cut.next < w.to) } }
+            out.push(measured(s, shaped, advances, scene.Range { from, to: cut.range.to }, cut.after, inside))
+            joined = .None
+        } else { joined = .Some(from) }
+    }
+    out
+}
+
+priv fn touches(a: scene.Range, b: scene.Range) -> bool { a.from < b.to && b.from < a.to }
+
+/// The segment `range` makes, measured by `advances`.
+priv fn measured(s: Styled, shaped: Shaped, advances: Vec<f64>, range: scene.Range, after: Break, inside_word: bool) -> Segment {
+    let chars = chars_in(s, range)
+    let n = chars.len()
+    while n > 0 && chars[n - 1].is_white() { n -= 1 }
+    let visible_end = if n == 0 { range.from } else { chars[n - 1].at + chars[n - 1].len() }
+    let size: Option<f32> = .None
+    for run in shaped.runs {
+        if !touches(run.range, range) { continue }
+        let own = s.spans[run.span].size
+        size = .Some(if size is .Some(most) { most.max(own) } else { own })
+    }
+    let (above, sink): (f32, f32) = (0.0, 0.0)
+    for r in s.ruby { if touches(r.base, range) { above = above.max(rise(r)) } }
+    for i in 0..s.marks.len() {
+        for base in shaped.marks[i].bases {
+            if !touches(base, range) { continue }
+            let reach = mark_near(s, s.marks[i], base) + s.marks[i].text.spans[0].size
+            if marks_under(s) { sink = sink.max(reach) } else { above = above.max(reach) }
+        }
+    }
+    // A line breaks after a tab, so one ends its piece.
+    let tab: Option<(f32, f32)> = .None
+    if chars.len() > 0 && chars[chars.len() - 1].code == 9 {
+        let at = range.to - 1
+        tab = .Some(((advances[range.to] - advances[at]).to_f32(), s.spans[span_at(s, at)].size * TAB))
+    }
+    Segment {
+        range, visible_end, tab, after, inside_word, rise: above, sink
+        advance: (advances[range.to] - advances[range.from]).to_f32()
+        trailing: (advances[range.to] - advances[visible_end]).to_f32()
+        hyphen: if after is .Hyphen { hyphen(shaped, span_at(s, std.num.max(range.to, 1) - 1)) } else { 0.0 }
+        punctuation: n > 0 && chars[n - 1].is_punctuation()
+        // An empty paragraph has no runs, and keeps its span's leading, as Photoshop's does.
+        size: size ?? s.spans[span_at(s, range.from)].size
+    }
+}

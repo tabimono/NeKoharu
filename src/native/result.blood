@@ -8,6 +8,21 @@ pub shareable extern service C {
     fn db_close(db: i64) -> () = "kh_db_close";
     fn db_run(db: i64, sql: [u8], params: [u8]) -> i64 = "kh_db_run";
     fn db_script(db: i64, sql: [u8]) -> i64 = "kh_db_script";
+    fn text_chars(text: [u8]) -> i64 = "kh_text_chars";
+    fn text_breaks(text: [u8], kind: u8) -> i64 = "kh_text_breaks";
+    fn text_bidi(text: [u8]) -> i64 = "kh_text_bidi";
+    fn data(name: [u8]) -> i64 = "kh_data";
+    fn text_matches(text: [u8], pattern: [u8]) -> i64 = "kh_text_matches";
+    fn text_nfkd(c: u32) -> i64 = "kh_text_nfkd";
+    fn text_language(tag: [u8]) -> i64 = "kh_text_language";
+    fn fonts_installed() -> i64 = "kh_fonts_installed";
+    fn fonts_sorted(family: [u8], trim: u8) -> i64 = "kh_fonts_sorted";
+    fn fonts_fallback(language: [u8], sample: [u8]) -> i64 = "kh_fonts_fallback";
+    fn face_open(path: [u8], index: u32) -> i64 = "kh_face_open";
+    fn font_open(face: i64, axes: [u8]) -> i64 = "kh_font_open";
+    fn font_glyph(font: i64, c: u32) -> u32 = "kh_font_glyph";
+    fn font_shape(font: i64, text: [u8], way: u8, script: u32, feature: u32, size: f32) -> i64 = "kh_font_shape";
+    fn font_outline(font: i64, glyph: u32) -> i64 = "kh_font_outline";
     fn res_code(res: i64) -> i32 = "kh_res_code";
     fn res_len(res: i64) -> i64 = "kh_res_len";
     fn res_copy(res: i64, mut out: [u8]) -> () = "kh_res_copy";
@@ -42,6 +57,8 @@ fn Reader.i64(mut r: Reader) -> i64 {
     r.at += 8
     std.bytes.load_u64_le(r.bytes, r.at - 8).to_i64()
 }
+fn Reader.i32(mut r: Reader) -> i32 { r.u32().to_i32() }
+fn Reader.point(mut r: Reader) -> geom.Point { geom.Point { x: r.f32().to_f64(), y: r.f32().to_f64() } }
 fn Reader.f32(mut r: Reader) -> f32 { std.f32.from_bits(r.u32()) }
 fn Reader.blob(mut r: Reader) -> Vec<u8> {
     let n = r.u32().to_u64()

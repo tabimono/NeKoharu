@@ -1,0 +1,32 @@
+/// The face a text takes from its project's kernel styles.
+namespace page
+
+/// The script `text`'s language is likeliest written in; for an undetermined one, that of the language its kana or
+/// Hangul imply, or of Chinese for Han alone, as the font fallback reads it, else Latin.
+priv fn text_script(text: scene.Text) -> str needs { native.C } fails { native.Failed } {
+    if text.language != "und" { return native.language(text.language)?.likely }
+    let chars = native.chars(text.content.text())
+    let own = implied(chars)
+    if own.len() == 0 { for c in chars { if c.script == native.Tag.of("Hani") { own = "zh" } } }
+    native.language(if own.len() == 0 { "und" } else { own })?.likely
+}
+
+/// `text` with its family, weight and italic filled in where its own style sets none: its kernel's style for its script,
+/// with what that leaves out from antique's, and antique's for a text with no kernel. And the families its glyphs fall
+/// back on: antique's for its script, then for Latin.
+fn lettered(meta: scene.Meta, text: scene.Text) -> (scene.Text, Vec<str>) needs { native.C } fails { native.Failed } {
+    let script = text_script(text)?
+    let antique = face(meta, .Antique, script)
+    let own = if text.style.kernel is .Some(kernel) { face(meta, kernel, script) } else { scene.CharStyle {} }
+    let families: Vec<str> = []
+    if antique.family is .Some(name) { families.push(name.clone()) }
+    if face(meta, .Antique, "Latn").family is .Some(name) { families.push(name.clone()) }
+    let out = text.clone()
+    out.style.chars = text.style.chars.over(own.over(antique))
+    (out, families)
+}
+
+priv fn face(meta: scene.Meta, kernel: scene.Kernel, script: str) -> scene.CharStyle {
+    let .Some(f) = meta.face(kernel, script) else { return scene.CharStyle {} }
+    scene.CharStyle { family: f.family.clone(), weight: f.weight, italic: f.italic }
+}

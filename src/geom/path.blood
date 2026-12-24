@@ -252,6 +252,65 @@ pub fn Path.bounds(p: Path) -> Rect {
     box ?? Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
 }
 
+/// How a quadratic is cut into lines: kurbo's `FlattenParams`, by Raph Levien's "Flattening quadratic Béziers".
+@derive(Copy) priv struct Bend { a0: f64, a2: f64, u0: f64, scale: f64, size: f64 }
+
+priv fn integral(x: f64) -> f64 { x / (1.0 - 0.67 + (0.67 * 0.67 * 0.67 * 0.67 + 0.25 * x * x).sqrt().sqrt()) }
+priv fn integral_of(x: f64) -> f64 { x * (1.0 - 0.39 + (0.39 * 0.39 + 0.25 * x * x).sqrt()) }
+
+priv fn Bend.of(a: Point, b: Point, c: Point, tolerance: f64) -> Bend {
+    let (to, on) = (a.to(b), b.to(c))
+    let turn = on.to(to)
+    let cross = a.to(c).cross(turn)
+    let x0 = (to.x * turn.x + to.y * turn.y) * (1.0 / cross)
+    let x2 = (on.x * turn.x + on.y * turn.y) * (1.0 / cross)
+    let scale = (cross / (turn.length() * (x2 - x0))).abs()
+    let (a0, a2) = (integral(x0), integral(x2))
+    let size: f64 = 0.0
+    if scale.is_finite() {
+        let wide = (a2 - a0).abs()
+        size = if (x0 < 0.0) == (x2 < 0.0) { wide * scale.sqrt() } else { tolerance * wide / integral(tolerance / scale.sqrt()) }
+    }
+    let (u0, u2) = (integral_of(a0), integral_of(a2))
+    Bend { a0, a2, u0, scale: 1.0 / (u2 - u0), size }
+}
+priv fn Bend.at(b: Bend, x: f64) -> f64 { (integral_of(b.a0 + (b.a2 - b.a0) * x) - b.u0) * b.scale }
+
+/// A cubic's direction and speed at `t`.
+priv fn slope(a: Point, b: Point, c: Point, d: Point, t: f64) -> Point { quad_at(a.to(b), b.to(c), c.to(d), t).times(3.0) }
+
+priv fn flatten_cubic(a: Point, b: Point, c: Point, d: Point, tolerance: f64, mut line: Vec<Point>) {
+    // First into quadratics, a tenth of the tolerance off, then those into lines together.
+    let near = tolerance * 0.1
+    let off = b.times(3.0).plus(a.times(-1.0)).to(c.times(3.0).plus(d.times(-1.0)))
+    let n = ((off.x * off.x + off.y * off.y) / (432.0 * near * near)).pow(1.0 / 6.0).ceil().max(1.0).to_u64()
+    let left = tolerance.sqrt() * std.f64.sqrt(1.0 - 0.1)
+    let quads: Vec<(Point, Point, Point, Bend)> = []
+    let sum: f64 = 0.0
+    for i in 0..n {
+        let (t0, t1) = (i.to_f64() / n.to_f64(), (i + 1).to_f64() / n.to_f64())
+        let (p0, p3) = (cubic_at(a, b, c, d, t0), cubic_at(a, b, c, d, t1))
+        let step = (t1 - t0) / 3.0
+        let (p1, p2) = (p0.plus(slope(a, b, c, d, t0).times(step)), p3.plus(slope(a, b, c, d, t1).times(0.0 - step)))
+        let middle = p1.plus(p2).times(3.0).plus(p0.plus(p3).times(-1.0)).times(0.25)
+        let bend = Bend.of(p0, middle, p3, left)
+        sum += bend.size
+        quads.push((p0, middle, p3, bend))
+    }
+    let count = (0.5 * sum / left).ceil().max(1.0).to_u64()
+    let step = sum / count.to_f64()
+    let i: u64 = 1
+    let done: f64 = 0.0
+    for (p0, middle, p3, bend) in quads {
+        while i <= count && i.to_f64() * step < done + bend.size {
+            line.push(quad_at(p0, middle, p3, bend.at((i.to_f64() * step - done) / bend.size)))
+            i += 1
+        }
+        done += bend.size
+    }
+    line.push(d)
+}
+
 /// The path as lines no further than `tolerance` from it, one list of points for each part.
 pub fn Path.flatten(p: Path, tolerance: f64) -> Vec<Vec<Point>> {
     let out: Vec<Vec<Point>> = []
@@ -269,16 +328,14 @@ pub fn Path.flatten(p: Path, tolerance: f64) -> Vec<Vec<Point>> {
                 at = a
             }
             .Quad(b, c) => {
-                let bend = at.lerp(c, 0.5).to(b).length()
-                let n = (bend / (2.0 * tolerance)).sqrt().ceil().max(1.0).to_u64()
-                for i in 1..n + 1 { line.push(quad_at(at, b, c, i.to_f64() / n.to_f64())) }
+                let bend = Bend.of(at, b, c, tolerance.sqrt())
+                let n = (0.5 * bend.size / tolerance.sqrt()).ceil().max(1.0).to_u64()
+                for i in 1..n { line.push(quad_at(at, b, c, bend.at(i.to_f64() / n.to_f64()))) }
+                line.push(c)
                 at = c
             }
             .Cubic(b, c, d) => {
-                let u = Point { x: at.x - 2.0 * b.x + c.x, y: at.y - 2.0 * b.y + c.y }.length()
-                let v = Point { x: b.x - 2.0 * c.x + d.x, y: b.y - 2.0 * c.y + d.y }.length()
-                let n = (u.max(v) * 0.75 / tolerance).sqrt().ceil().max(1.0).to_u64()
-                for i in 1..n + 1 { line.push(cubic_at(at, b, c, d, i.to_f64() / n.to_f64())) }
+                flatten_cubic(at, b, c, d, tolerance, mut line)
                 at = d
             }
             .Close => {

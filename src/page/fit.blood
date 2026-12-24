@@ -1,0 +1,636 @@
+/// Lines fitted to a text's room: at its size when they fit, or in a best-fit frame at the largest scale above it that
+/// fits; else, as the frame allows, at the largest scale down to half that fits with whole words, then at half with a
+/// path's inset halved, unless one hyphen keeps the text a tenth larger, then hyphenated, and a best-fit text below half
+/// as it last broke until it fits. A word is never split without a hyphen: what still doesn't fit runs past its room,
+/// hyphenated where that runs it less far.
+namespace page
+
+/// The largest scale a best-fit text grows to, and its inverse the smallest it shrinks to, bounds that only text no room
+/// limits, such as one with no line height, or a room too small for anything, reaches.
+const CEILING: f32 = 256.0
+
+/// Whole words drawn at less of their size than `SMALL` take a hyphen when that makes them `GAIN` times larger: under
+/// it a text looks smaller than its neighbours.
+const SMALL: f32 = 0.9
+const GAIN: f32 = 1.1
+
+/// Of an em, how much further past where one of them could start a best-fit text's lines may start, sharing an edge,
+/// than at its set size. Growing to the largest size its room held put a text's short last column in its balloon's
+/// curved corner, which held every column's head 1.4 em down.
+const SUNK: f32 = 0.5
+
+/// Of an em, how far along them a path's columns may sit from the middle of their room: a text off it shrinks, down to
+/// `CENTRED` of its size, until it sits there, and grows only while it sits no more than that further off. A short
+/// column fitted only where a tapering balloon is widest, well above its middle.
+const DRIFT: f32 = 0.25
+
+/// Lines placed at one scale.
+struct Placed {
+    scale: f32
+    lines: Vec<PlacedLine>
+    /// The box the text was laid out in, in its own coordinates.
+    frame: geom.Rect
+    overflowed: bool
+    /// How far the edge lines in a path share lies past where the earliest of them could start, as a curve of the path
+    /// holds one back.
+    sunk: f32 = 0.0
+    /// How far a path's columns sit along them from the middle of their room.
+    off: f32 = 0.0
+}
+
+@derive(Copy) struct PlacedLine {
+    segments: Span
+    /// Where the line starts and the room it has, along it.
+    start: f32
+    room: f32
+    /// The line box across the lines.
+    top: f32
+    pitch: f32
+    /// How much of the box, at its top, is leading its ruby and emphasis marks added.
+    lead: f32
+    /// How much of the box, at its foot, is leading emphasis marks under it added.
+    trail: f32
+    /// The paragraph ends with this line.
+    last: bool
+}
+
+/// A line's box without the leading its ruby and emphasis marks added: its top and pitch.
+fn letters(l: PlacedLine) -> (f32, f32) { (l.top + l.lead, l.pitch - l.lead - l.trail) }
+
+/// Where a text's lines go: point text's as long as they are, from the origin; a box's, as wide as each line's room,
+/// growing across the lines to hold them when it `grows`; or a closed path's inside, each line taking the widest span
+/// along its band, `inset` ems in from the outline.
+enum Room {
+    Point
+    Box { bounds: geom.Rect, anchor: scene.Anchor, grows: bool }
+    Path { outline: Inside, anchor: scene.Anchor, inset: f32 }
+}
+
+fn room_of(frame: scene.Frame, vertical: bool) -> Room {
+    match frame {
+        .Point => .Point
+        .Box { bounds, fit, anchor } => .Box { bounds: logical(vertical).map_rect(bounds.geom()), anchor, grows: fit is .Grow }
+        .Path { path, anchor, inset, .. } => .Path { outline: inside(path.path(), vertical), anchor, inset: inset.to_f32() }
+    }
+}
+
+/// Whether a frame's text shrinks to fit it.
+priv fn shrinks(frame: scene.Frame) -> bool {
+    match frame {
+        .Point => false
+        .Box { fit, .. } => fit is .Shrink | .Best
+        .Path { fit, .. } => fit is .Shrink | .Best
+    }
+}
+
+/// Whether a frame's text also grows to fill it.
+priv fn fills(frame: scene.Frame) -> bool {
+    match frame {
+        .Point => false
+        .Box { fit, .. } => fit is .Best
+        .Path { fit, .. } => fit is .Best
+    }
+}
+
+/// The text's segments and its lines in its frame.
+fn fitted(lib: Library, s: Styled, shaped: Shaped) -> (Vec<Segment>, Placed) needs { native.C } fails { native.Failed } {
+    let room = room_of(s.frame, s.vertical)
+    let words = segments(lib, s, shaped, .Words)?
+    let set = place(s, room, words, 1.0)
+    if !set.overflowed {
+        let set = centred(s, room, words, move set)
+        let placed = if fills(s.frame) { grown(s, room, words, move set) } else { set }
+        return (words, placed)
+    }
+    // Shrinking stops at half the set size. Whole words shrink first, as Comicraft avoids a hyphen whenever it can, and
+    // at the floor a balloon's margin narrows to half, short of letters on its border, which read as cut off.
+    let floor: f32 = if shrinks(s.frame) { 0.5 } else { 1.0 }
+    let placed = largest_fit(floor, { scale => overflows(s, room, words, scale) }, { scale => place(s, room, words, scale) })
+    if placed.overflowed {
+        if room is .Path { outline, anchor, inset } {
+            room = .Path { outline: outline.clone(), anchor, inset: inset / 2.0 }
+            placed = place(s, room, words, floor)
+        }
+    }
+    let whole = room_of(s.frame, s.vertical)
+    // A hyphen is the lesser evil where a long word would leave the text small, but only one: a narrow balloon's text
+    // took four to grow a tenth.
+    if s.hyphenation.len() > 0 && shrinks(s.frame) && (placed.overflowed || placed.scale < SMALL) {
+        let least = if placed.overflowed { floor } else { GAIN * placed.scale }
+        let halves = segments(lib, s, shaped, .Halves)?
+        let halved = largest_fit(least, { scale => overflows(s, whole, halves, scale) }, { scale => at_most_one(halves, place(s, whole, halves, scale)) })
+        if !halved.overflowed { return (halves, halved) }
+    }
+    if !placed.overflowed { return (words, placed) }
+    // Then words hyphenate at the floor, where the fewest need it, as text whose language hyphenates does, vertical too;
+    // CJK breaks between characters already.
+    let hyphenated: Option<Placed> = .None
+    let cut: Vec<Segment> = []
+    if s.hyphenation.len() > 0 {
+        cut = segments(lib, s, shaped, .Hyphens)?
+        let set = place(s, room, cut, floor)
+        if !set.overflowed { return (cut, set) }
+        hyphenated = .Some(set)
+    }
+    // A best-fit text has no floor of its own: as Publisher's Best Fit, it shrinks on, as it last broke, until its room
+    // holds it, as far below its size as it may grow above.
+    if fills(s.frame) {
+        let own = if hyphenated is .Some(_) { cut } else { words }
+        let shrunk = largest_fit(1.0 / CEILING, { scale => overflows(s, room, own, scale * floor) }, { scale => place(s, room, own, scale * floor) })
+        return (own, shrunk)
+    }
+    // Nothing fits: the text runs past its room, centred, into its margin first, and hyphenated when that keeps it
+    // nearer the room, as a word too long for a narrow balloon reads better broken than running over art.
+    if hyphenated is .Some(broken) && past(s, cut, broken) < past(s, words, placed) { return (cut, broken.clone()) }
+    (words, placed)
+}
+
+/// How far lines run past their room, along them or across.
+priv fn past(s: Styled, segments: Vec<Segment>, placed: Placed) -> f32 {
+    let frame = logical(s.vertical).map_rect(placed.frame)
+    let most: f32 = 0.0
+    for l in placed.lines {
+        let across = (frame.y0.to_f32() - l.top).max(l.top + l.pitch - frame.y1.to_f32())
+        most = most.max((length(segments, l.segments, placed.scale) - l.room).max(across))
+    }
+    most
+}
+
+priv fn largest_size(segments: Vec<Segment>) -> f32 {
+    let size: f32 = 0.0
+    for g in segments { size = size.max(g.size) }
+    size
+}
+
+/// `set`, or when its columns sit more than `DRIFT` off the middle of their room, the largest scale down to 0.85 at
+/// which `segments` fit in it.
+priv fn centred(s: Styled, room: Room, segments: Vec<Segment>, move set: Placed) -> Placed {
+    let size = largest_size(segments)
+    if set.off / (size * set.scale).max(0.00000011920929) <= DRIFT { return set }
+    for step in 1..6 {
+        let scale = 1.0 - 0.03 * step.to_f32()
+        let placed = place(s, room, segments, scale)
+        if !placed.overflowed && placed.off / (size * scale).max(0.00000011920929) <= DRIFT { return placed }
+    }
+    set
+}
+
+/// The largest scale above 1 at which `segments`, which fit at 1 as `set`, still fit, breaking between words only: the
+/// scale doubles until they don't, then the gap is halved as shrinking halves it. A word that outgrows its line ends the
+/// growth rather than being hyphenated, a drawn-out sound too, which breaks only where its set size needs it, and so
+/// does a curve sinking the edge its lines share `SUNK` further, or a path's shape moving its columns `DRIFT` further
+/// off the middle of their room.
+priv fn grown(s: Styled, room: Room, segments: Vec<Segment>, move set: Placed) -> Placed {
+    let size = largest_size(segments)
+    let hyphens = hyphens(segments, set)
+    let em = (size * set.scale).max(0.00000011920929)
+    let (sunk, off) = (set.sunk / em + SUNK, set.off / em + DRIFT)
+    let low: f32 = 1.0
+    let best = set
+    while low < CEILING {
+        let high = low * 2.0
+        if !overflows(s, room, segments, high) {
+            let placed = steady(s, room, segments, high, size, hyphens, sunk, off)
+            if !placed.overflowed {
+                low = high
+                best = placed
+                continue
+            }
+        }
+        return halved(low, high, move best, { scale => overflows(s, room, segments, scale) }, { scale => steady(s, room, segments, scale, size, hyphens, sunk, off) })
+    }
+    best
+}
+
+/// `segments` placed at `scale`, counted as overflowing with more hyphens, or further sunk or off, than given.
+priv fn steady(s: Styled, room: Room, segments: Vec<Segment>, scale: f32, size: f32, most: u64, sunk: f32, off: f32) -> Placed {
+    let placed = place(s, room, segments, scale)
+    let em = (size * scale).max(0.00000011920929)
+    placed.overflowed = placed.overflowed || hyphens(segments, placed) > most || placed.sunk / em > sunk || placed.off / em > off
+    placed
+}
+
+/// `placed`, counted as overflowing with more than one hyphen.
+priv fn at_most_one(segments: Vec<Segment>, move placed: Placed) -> Placed {
+    placed.overflowed = placed.overflowed || hyphens(segments, placed) > 1
+    placed
+}
+
+/// How many of `placed`'s lines of `segments` end in a hyphen.
+priv fn hyphens(segments: Vec<Segment>, placed: Placed) -> u64 {
+    let n: u64 = 0
+    for l in placed.lines { if !l.last && l.segments.to > l.segments.from && segments[l.segments.to - 1].after is .Hyphen { n += 1 } }
+    n
+}
+
+/// The largest scale from 1 down to `floor` at which `at` fits the text, else the text at `floor`. It probes down from
+/// the top in eighths, because a path's room changes with the line count, so a smaller size can fail where a larger one
+/// fits; then halves the step eight times. Above the floor only whether the text fits matters, so a scale `overflows` is
+/// sure of isn't laid out.
+priv fn largest_fit(floor: f32, overflows: f32 -> bool, at: f32 -> Placed) -> Placed {
+    if floor >= 1.0 || !overflows(1.0) {
+        let set = at(1.0)
+        if !set.overflowed || floor >= 1.0 { return set }
+    }
+    let step = (1.0 - floor) / 8.0
+    let above: f32 = 1.0
+    for probe in 1..8 {
+        let scale = 1.0 - step * probe.to_f32()
+        if !overflows(scale) {
+            let placed = at(scale)
+            if !placed.overflowed { return halved(scale, above, move placed, overflows, at) }
+        }
+        above = scale
+    }
+    let scale = 1.0 - step * 8.0
+    let placed = at(scale)
+    if placed.overflowed { return placed }
+    halved(scale, above, move placed, overflows, at)
+}
+
+/// The largest scale between `low`, where the text fits as `best`, and `high`, where it doesn't, found by halving the
+/// gap eight times.
+priv fn halved(from: f32, to: f32, move best: Placed, overflows: f32 -> bool, at: f32 -> Placed) -> Placed {
+    let (low, high) = (from, to)
+    for _ in 0..8 {
+        let middle = (low + high) * 0.5
+        if overflows(middle) {
+            high = middle
+            continue
+        }
+        let placed = at(middle)
+        if placed.overflowed { high = middle } else {
+            low = middle
+            best = placed
+        }
+    }
+    best
+}
+
+/// Whether `segments` are sure to overflow `room` at `scale`, short of placing them: when a path holds fewer lines than
+/// the text needs.
+priv fn overflows(s: Styled, room: Room, segments: Vec<Segment>, scale: f32) -> bool {
+    let .Path { outline, anchor, inset } = room else { return false }
+    let (fewest, most) = counts(in_path(s, segments, scale, outline, anchor, inset), outline, segments)
+    fewest > most
+}
+
+/// `segments` broken into lines and placed in `room` at `scale`.
+priv fn place(s: Styled, room: Room, segments: Vec<Segment>, scale: f32) -> Placed {
+    match room {
+        .Point => point(s, segments, scale)
+        .Box { bounds, anchor, grows } => boxed(s, segments, scale, bounds, anchor, grows)
+        .Path { outline, anchor, inset } => fit_path(in_path(s, segments, scale, outline, anchor, inset), outline, segments)
+    }
+}
+
+/// A line's pitch, and how much of it is leading its ruby and emphasis marks added before and after its letters.
+@derive(Copy) priv struct Pitch { all: f32, lead: f32, trail: f32 }
+
+/// The pitch of a line of `segments[on]`: its largest size, scaled, times the line height, and as CSS adds leading to a
+/// line with ruby, and so with emphasis marks, enough that what reaches past its letters would clear those of a line of
+/// the same beside it.
+priv fn pitch_of(segments: Vec<Segment>, on: Span, scale: f32, line_height: f32) -> Pitch {
+    let (size, rise, sink): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for i in on.from..on.to {
+        size = size.max(segments[i].size)
+        rise = rise.max(segments[i].rise)
+        sink = sink.max(segments[i].sink)
+    }
+    let set = size * line_height
+    let lead: f32 = if rise == 0.0 { 0.0 } else { (rise + size * 0.5 - set).max(0.0) }
+    let trail: f32 = if sink == 0.0 { 0.0 } else { (sink + size * 0.5 - set).max(0.0) }
+    Pitch { all: (set + lead + trail) * scale, lead: lead * scale, trail: trail * scale }
+}
+
+/// Point text: each paragraph on one line, as long as the longest, lines going down from y = 0 and columns left from
+/// x = 0.
+priv fn point(s: Styled, segments: Vec<Segment>, scale: f32) -> Placed {
+    let lines = if broken(segments, scale, .Unbounded, .None, []) is .Some(l) { l.lines.clone() } else { [] }
+    let room: f32 = 0.0
+    for l in lines { room = room.max(length(segments, l, scale)) }
+    let (placed, total) = stacked(s, segments, scale, lines, 0.0, room, 0.0)
+    Placed { scale, lines: placed, frame: physical(s.vertical, 0.0, 0.0, room.to_f64(), total.to_f64()), overflowed: false }
+}
+
+/// Box text: lines as wide as the box, anchored across them in the box, or in what it grows to.
+priv fn boxed(s: Styled, segments: Vec<Segment>, scale: f32, bounds: geom.Rect, anchor: scene.Anchor, grows: bool) -> Placed {
+    let room = bounds.width().to_f32()
+    let set = broken(segments, scale, if s.align is .Center { .Even } else { Balance.Ragged }, .None, [room]) ?? Lines { lines: [], overflowed: false }
+    let total: f32 = 0.0
+    for l in set.lines { total += pitch_of(segments, l, scale, s.line_height).all }
+    let (v0, v1) = (bounds.y0.to_f32(), bounds.y1.to_f32())
+    if grows {
+        match anchor {
+            .Start => v1 = v0 + total
+            .Center => {
+                let middle = (v0 + v1) * 0.5
+                v0 = middle - total * 0.5
+                v1 = middle + total * 0.5
+            }
+            .End => v0 = v1 - total
+        }
+    }
+    let top = match anchor {
+        .Start => v0
+        .Center => v0 + (v1 - v0 - total) * 0.5
+        .End => v1 - total
+    }
+    let (placed, _) = stacked(s, segments, scale, set.lines, bounds.x0.to_f32(), room, top)
+    Placed {
+        scale, lines: placed, frame: physical(s.vertical, bounds.x0, v0.to_f64(), bounds.x1, v1.to_f64())
+        overflowed: set.overflowed || (!grows && total > bounds.height().to_f32() + 0.01)
+    }
+}
+
+/// `lines` stacked from `top`, each starting at `start` with `room`, and their total pitch.
+priv fn stacked(s: Styled, segments: Vec<Segment>, scale: f32, lines: Vec<Span>, start: f32, room: f32, top: f32) -> (Vec<PlacedLine>, f32) {
+    let out: Vec<PlacedLine> = []
+    let at = top
+    let total: f32 = 0.0
+    for on in lines {
+        let pitch = pitch_of(segments, on, scale, s.line_height)
+        out.push(placed_line(segments, on, start, room, at, pitch))
+        at += pitch.all
+        total += pitch.all
+    }
+    (out, total)
+}
+
+priv fn placed_line(segments: Vec<Segment>, on: Span, start: f32, room: f32, top: f32, pitch: Pitch) -> PlacedLine {
+    let last = on.to > 0 && segments[on.to - 1].after is .Mandatory | .End
+    PlacedLine { segments: on, start, room, top, pitch: pitch.all, lead: pitch.lead, trail: pitch.trail, last }
+}
+
+/// A side of the lines along them: where `Low` lines start or `High` ones end.
+@derive(Copy, Eq) priv enum Side { Low, High }
+
+/// Lines in a closed path at one scale, `pitch` apart, kept `air` inside the outline: the outline eroded by the inset,
+/// band by band.
+@derive(Copy) priv struct InPath {
+    scale: f32
+    anchor: scene.Anchor
+    /// The side along them the lines share, unless they're centred.
+    edge: Option<Side>
+    /// Whether the lines are columns, which slide across their room off a curve holding down the edge they share.
+    vertical: bool
+    pitch: f32
+    lead: f32
+    trail: f32
+    /// The letters' em across a line, which keeps the air from the outline: with the pitch's leading too, a column kept
+    /// a sixth of an em more.
+    em: f32
+    air: f32
+    frame: geom.Rect
+}
+
+priv fn in_path(s: Styled, segments: Vec<Segment>, scale: f32, outline: Inside, anchor: scene.Anchor, inset: f32) -> InPath {
+    let size = largest_size(segments)
+    // A right-to-left text starts its lines on the right, as arranging them does by its first paragraph's direction.
+    let rtl = rtl_at(s, 0)
+    let pitch = pitch_of(segments, Span { from: 0, to: segments.len() }, scale, s.line_height)
+    let b = outline.bounds
+    InPath {
+        scale, anchor, vertical: s.vertical
+        edge: match s.align {
+            .Center => .None
+            .Start => .Some(if rtl { .High } else { .Low })
+            .Justify => .Some(if rtl { .High } else { .Low })
+            .End => .Some(if rtl { .Low } else { .High })
+        }
+        pitch: pitch.all.max(0.01), lead: pitch.lead, trail: pitch.trail
+        em: size * scale, air: size * scale * inset, frame: physical(s.vertical, b.x0, b.y0, b.x1, b.y1)
+    }
+}
+
+/// Every line count the path's extent across them holds is tried, and the cheapest count that fits wins, the first on a
+/// tie; when none fits, the text runs past the outline across its lines, as a box's text runs past its foot, rather than
+/// along them past its sides, where a narrow balloon's lines had stuck out on both.
+priv fn fit_path(p: InPath, outline: Inside, segments: Vec<Segment>) -> Placed {
+    let (fewest, most) = counts(p, outline, segments)
+    let best: Option<Placed> = .None
+    let least: f32 = 0.0
+    for count in fewest..most + 1 {
+        let .Some((cost, placed)) = in_lines(p, outline, segments, count) else { continue }
+        if placed.overflowed || (best is .Some(_) && cost >= least) { continue }
+        best = .Some(placed)
+        least = cost
+    }
+    best ?? overflowing(p, outline, segments)
+}
+
+/// The fewest lines that might hold the text, and the most the outline's extent across them holds. Lines together are at
+/// least as long as the text without its trailing white space, and none has more room than the outline is wide, less the
+/// air; a ten-thousandth spares rounding.
+priv fn counts(p: InPath, outline: Inside, segments: Vec<Segment>) -> (u64, u64) {
+    let extent = outline.bounds.height().to_f32()
+    let most = std.num.min(((extent - 2.0 * p.air) / p.pitch).floor().max(1.0).min(64.0).to_u64(), std.num.max(segments.len(), 1))
+    let sum: f32 = 0.0
+    for g in segments { sum += g.advance - g.trailing }
+    let room = (outline.bounds.width().to_f32() - 2.0 * p.air).max(0.0) + 0.01
+    ((sum * p.scale * 0.9999 / room).ceil().max(1.0).to_u64(), most)
+}
+
+/// The edge every one of `spans` reaches on `side`, which lines aligned to it share.
+priv fn shared(side: Side, spans: Vec<(f32, f32)>) -> f32 {
+    let edge = if side is .Low { std.f32.NEG_INFINITY } else { std.f32.INFINITY }
+    for (a, b) in spans { edge = if side is .Low { edge.max(a) } else { edge.min(b) } }
+    edge
+}
+
+/// Where a block of lines sharing `side`'s `edge`, each `used` long in its one of `spans`, starts along them: centred on
+/// `centre`, unless that takes it past the shared edge or a line past its span's far end.
+priv fn block(side: Side, edge: f32, centre: f32, spans: Vec<(f32, f32)>, used: Vec<f32>) -> f32 {
+    let longest: f32 = 0.0
+    for l in used { longest = longest.max(l) }
+    let at = centre - longest * 0.5
+    if side is .Low {
+        let latest = std.f32.INFINITY
+        for i in 0..spans.len() { latest = latest.min(spans[i].1 - used[i]) }
+        return at.min(latest).max(edge)
+    }
+    let earliest = std.f32.NEG_INFINITY
+    for i in 0..spans.len() { earliest = earliest.max(spans[i].0 + used[i]) }
+    (at + longest).max(earliest).min(edge) - longest
+}
+
+/// The text in `count` lines about one axis, and what they cost. Each line's span is where its band holds the axis and
+/// keeps the air from the outline on every side. A centred line takes as much of it on both sides of the axis. Lines
+/// aligned to an edge start together, or end together, where Photoshop starts each where the shape does: they share the
+/// edge every span reaches, each runs from it to its own span's far end, so a lopsided balloon's longer side holds longer
+/// lines, and the block, as long as its longest line, is centred on the axis, or columns on the outline's middle along
+/// them, as far as that allows. `None` when `count` lines can't hold it.
+priv fn in_lines(p: InPath, outline: Inside, segments: Vec<Segment>, count: u64) -> Option<(f32, Placed)> {
+    let b = outline.bounds
+    let total = p.pitch * count.to_f32()
+    let top = match p.anchor {
+        .Start => b.y0.to_f32() + p.air
+        .Center => (b.y0 + b.y1).to_f32() * 0.5 - total * 0.5
+        .End => b.y1.to_f32() - p.air - total
+    }
+    if p.vertical && p.edge is .Some(side) { top = slid(p, outline, segments, top, count, side) }
+    let (axis, spans) = bands(p, outline, top, count)
+    let rooms: Vec<f32> = []
+    let edge: f32 = if p.edge is .Some(side) { shared(side, spans) } else { 0.0 }
+    for (from, to) in spans { rooms.push(if p.edge is .Some(side) { if side is .Low { (to - edge).max(0.0) } else { (edge - from).max(0.0) } } else { to - from }) }
+    let set = broken(segments, p.scale, .Even, .Some(count), rooms)?
+    let used: Vec<f32> = [length(segments, l, p.scale) for l in set.lines]
+    // The lines' unfilled shares squared, and far more for one longer than its room, to compare line counts; and what the
+    // breaks inside words cost, each half a line left empty, as `line_cost` weighs one, so a count that keeps its words
+    // whole can win over one that splits them.
+    let (cost, longest, split): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for i in 0..used.len() {
+        let room = rooms[i]
+        if used[i] > room { cost += 1000000.0 * (1.0 + used[i] - room) } else if room > 0.0 {
+            let slack = (room - used[i]) / room
+            cost += slack * slack
+        }
+        longest = longest.max(used[i])
+        if segments[set.lines[i].to - 1].inside_word { split += 1.0 }
+    }
+    cost += split * 0.25
+    // Where a block sharing an edge starts: centred, unless that takes it past the shared edge or a line past its span's
+    // far end.
+    let middle: Option<f32> = if p.vertical { middle_of(p, outline, top, count, axis) } else { .None }
+    let (sunk, off, start): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    if p.edge is .Some(side) {
+        start = block(side, edge, middle ?? axis.to_f32(), spans, used)
+        let (first, last) = (std.f32.INFINITY, std.f32.NEG_INFINITY)
+        for (from, to) in spans {
+            if to <= from { continue }
+            first = first.min(from)
+            last = last.max(to)
+        }
+        sunk = (if side is .Low { edge - first } else { last - edge }).max(0.0)
+        if middle is .Some(m) { off = (start + longest * 0.5 - m).abs() }
+    }
+    let lines: Vec<PlacedLine> = []
+    for i in 0..set.lines.len() {
+        let (from, room) = if p.edge is .None { (spans[i].0, spans[i].1 - spans[i].0) } else { (start, longest) }
+        lines.push(placed_line(segments, set.lines[i], from, room, top + p.pitch * i.to_f32(), Pitch { all: p.pitch, lead: p.lead, trail: p.trail }))
+    }
+    .Some((cost, Placed { scale: p.scale, lines, frame: p.frame, overflowed: set.overflowed, sunk, off }))
+}
+
+/// The axis `count` lines from `top` are on, and each line's span from start to end. A band with no room on the axis
+/// holds a line of none there, so a word forced into it overflows about the axis.
+priv fn bands(p: InPath, outline: Inside, top: f32, count: u64) -> (f64, Vec<(f32, f32)>) {
+    let rows: Vec<Vec<(f64, f64)>> = []
+    for line in 0..count {
+        // The letters' em, in the middle of the line's box between its ruby's and emphasis marks' leading.
+        let middle = top + p.pitch * line.to_f32() + (p.lead - p.trail + p.pitch) * 0.5
+        rows.push(padded(outline, (middle - p.em * 0.5).to_f64(), (middle + p.em * 0.5).to_f64(), p.air.to_f64()))
+    }
+    let axis = axis(rows) ?? outline.bounds.center().x
+    let out: Vec<(f32, f32)> = []
+    for row in rows {
+        let (from, to) = (if p.edge is .None { reach(row, axis) } else { holding(row, axis) }) ?? (axis, axis)
+        out.push((from.to_f32(), to.to_f32()))
+    }
+    (axis, out)
+}
+
+/// The middle along them of the outline on `axis`, an em wide across the middle of `count` columns from `top`. Their
+/// spans aren't the measure: the air leaves only the wide end of a tapering room, and a room's rounded foot ended a
+/// column's span sooner than the air its head kept.
+priv fn middle_of(p: InPath, outline: Inside, top: f32, count: u64, axis: f64) -> Option<f32> {
+    let across = top + (p.pitch * count.to_f32() + p.lead - p.trail) * 0.5
+    let (from, to) = holding(band(outline, (across - p.em * 0.5).to_f64(), (across + p.em * 0.5).to_f64()), axis)?
+    .Some(((from + to) * 0.5).to_f32())
+}
+
+/// The places across their room columns sharing an edge are tried at, past the one they're anchored at.
+const SLIDES: u64 = 8
+
+/// Where `count` columns sharing `side` start across their room, from `anchored`: slid to where their block, each column
+/// an even share of the text, sits nearest the middle of the outline along them with as much room, the nearest to
+/// `anchored` of those within half a pixel, when it sits a quarter of a column off it there. A short column in a share
+/// tapering away from the balloon's side sat at the wide end until it moved over to that side. Sliding for centring alone
+/// cost a page's texts a tenth of their size. Centred across, a column beside a balloon's tail, which rounds the room's
+/// corner, held every head 40 pixels down, and a short column cut off by the line splitting a balloon between two texts
+/// held a block 70 pixels up; a letterer sets the block off both.
+priv fn slid(p: InPath, outline: Inside, segments: Vec<Segment>, anchored: f32, count: u64, side: Side) -> f32 {
+    let sum: f32 = 0.0
+    for g in segments { sum += g.advance - g.trailing }
+    let used: Vec<f32> = Vec.filled(count, sum * p.scale / count.to_f32())
+    let (here, room) = seat(p, outline, anchored, side, used)
+    if here <= p.pitch * 0.25 { return anchored }
+    // The air is kept from the letters' em, short of their boxes' ends.
+    let shift = p.lead - p.trail
+    let low = outline.bounds.y0.to_f32() + p.air - (shift + p.pitch - p.em) * 0.5
+    let high = outline.bounds.y1.to_f32() - p.air - p.pitch * count.to_f32() + (p.pitch - shift - p.em) * 0.5
+    if high <= low { return anchored }
+    // Of the places that leave the lines as much room, so sliding doesn't cost the text its size.
+    let tops: Vec<(f32, f32)> = []
+    for step in 0..SLIDES + 1 {
+        let top = low + (high - low) * step.to_f32() / SLIDES.to_f32()
+        let (off, more) = seat(p, outline, top, side, used)
+        if more >= room { tops.push((off, top)) }
+    }
+    tops.push((here, anchored))
+    let best = here
+    for (off, _) in tops { best = best.min(off) }
+    let out: Option<f32> = .None
+    for (off, top) in tops {
+        if off > best + 0.5 { continue }
+        if out is .Some(near) && (top - anchored).abs() >= (near - anchored).abs() { continue }
+        out = .Some(top)
+    }
+    out ?? anchored
+}
+
+/// How far off centre a block of columns `used` long sits from `top`, and the room they have from the edge they share.
+priv fn seat(p: InPath, outline: Inside, top: f32, side: Side, used: Vec<f32>) -> (f32, f32) {
+    let (axis, spans) = bands(p, outline, top, used.len())
+    let edge = shared(side, spans)
+    let room: f32 = 0.0
+    for (from, to) in spans { room += if side is .Low { (to - edge).max(0.0) } else { (edge - from).max(0.0) } }
+    let centre = middle_of(p, outline, top, used.len(), axis) ?? axis.to_f32()
+    ((block(side, edge, centre, spans, used) + used[0] * 0.5 - centre).abs(), room)
+}
+
+/// The text when no line count holds it: in the widest span a line's band across the outline reaches, less the air at its
+/// ends, or the bounds, running past the outline as overflowing box text does. The middle line's span, narrower in a
+/// balloon pinched there, had kept a word whole past its sides that its widest held in two lines.
+priv fn overflowing(p: InPath, outline: Inside, segments: Vec<Segment>) -> Placed {
+    let b = outline.bounds
+    let pitch = p.pitch.to_f64()
+    let step = pitch * 0.5
+    let (from, to): (f64, f64) = (0.0, std.f64.NEG_INFINITY)
+    for at in 0..((b.height() - pitch) / step).floor().max(0.0).to_u64() + 1 {
+        let v0 = b.y0 + step * at.to_f64()
+        let row = band(outline, v0, v0 + pitch)
+        let .Some(axis) = axis([row.clone()]) else { continue }
+        let .Some((a, z)) = reach(row, axis) else { continue }
+        if z - a >= to - from {
+            from = a
+            to = z
+        }
+    }
+    from += p.air.to_f64()
+    to -= p.air.to_f64()
+    if !(to > from) {
+        from = b.x0
+        to = b.x1
+    }
+    let room = (to - from).to_f32()
+    let set = broken(segments, p.scale, .Even, .None, [room]) ?? Lines { lines: [], overflowed: true }
+    let total = p.pitch * set.lines.len().to_f32()
+    let top = match p.anchor {
+        .Start => b.y0.to_f32() + p.air
+        .Center => ((b.y0 + b.y1) * 0.5).to_f32() - total * 0.5
+        .End => b.y1.to_f32() - p.air - total
+    }
+    // Lines aligned to an edge start or end together in a block as long as the longest, centred in the span as `in_lines`
+    // centres one: from the span's start, a balloon's columns stood at its top.
+    let longest: f32 = 0.0
+    for l in set.lines { longest = longest.max(length(segments, l, p.scale)) }
+    let start = from.to_f32()
+    if p.edge is .Some(_) && longest < room {
+        start += (room - longest) * 0.5
+        room = longest
+    }
+    let lines: Vec<PlacedLine> = []
+    for i in 0..set.lines.len() { lines.push(placed_line(segments, set.lines[i], start, room, top + p.pitch * i.to_f32(), Pitch { all: p.pitch, lead: p.lead, trail: p.trail })) }
+    Placed { scale: p.scale, lines, frame: p.frame, overflowed: true }
+}
