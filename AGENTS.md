@@ -85,4 +85,5 @@ Koharu is a local-first manga translator: a Rust workspace with a TypeScript int
 - Compare language models with the reference one at a time: with the card's memory short, part of a model runs on the CPU and its words change.
 - Keys and sign-ins are tested on a D-Bus session and keyring of their own, with an `xdg-open` that only logs the page ahead of the real one on the `PATH`, and an `agy` that answers like Antigravity's: the user's accounts stay out of tests.
 - `out/compare hosted CASES OUTCOMES KEYS` checks requests to every provider against what the reference's `hosted` example recorded.
+- The edit models draw the same pixels as the reference for the same seed, card, and window: `out/compare edits` with the reference's drawings, one model at a time.
 - A new capability of a package has to be granted in every package that depends on it, `compare` among them. Threads get no `Env`: read it before they start.

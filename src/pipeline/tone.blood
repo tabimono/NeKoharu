@@ -1,0 +1,285 @@
+/// A drawing's colours matched to the window it redrew. FLUX.3 and Qwen-Image redraw the whole window and drift its tone,
+/// lifting or crushing its blacks and whites by more than its middle, so the drawing is mapped onto the original where both
+/// should agree, away from the mask: a curve taking the drawing's luminance to the original's, moving each pixel's channels
+/// together as Photoshop's Curves in Luminosity mode does, and the original's local differences from that in each channel,
+/// taken where the two differ in tone rather than in what's drawn and spread across the mask, each fitted in turn on what the
+/// other leaves. Without it a fill pasted under a mask showed its seam; one affine colour map for the window met the middle
+/// tones and left paper a dozen levels off, and a curve for each channel let the channels disagree where the drawing changed
+/// what's there, and tinted a grey page.
+namespace pipeline
+
+/// How far a pixel's channels may stand from the original, as drawn or as fitted, for the curve to read a level from it. Past
+/// it the drawing changed what's there, as it erases lettering the mask leaves out.
+priv const DRIFT: f32 = 32.0
+/// Rounds of fitting the curves and the local differences in turn.
+priv const ROUNDS: u64 = 12
+/// How far the local differences spread, as a Gaussian's sigma.
+priv const SPREAD: f32 = 24.0
+/// How many levels on either side a curve is averaged over, so a level few pixels hold doesn't bend it.
+priv const SMOOTH: u64 = 3
+/// The blur, as a Gaussian's sigma, past which a screentone's dots read as their tone, and the wider one a tone is compared
+/// against: a difference that changes across the narrower one more than `STRUCTURE` is something the drawing drew differently,
+/// as lettering it erased or a line it moved, and one past `TONE` more than a drifted tone.
+priv const FINE: f32 = 3.0
+priv const COARSE: f32 = 12.0
+priv const STRUCTURE: f32 = 16.0
+priv const TONE: f32 = 96.0
+/// How far around what the drawing drew differently is left out with it, and how far from the mask a pixel must be to count as
+/// one the drawing should have kept.
+priv const AROUND: u8 = 6
+priv const APART: u8 = 8
+
+/// Red, green, and blue, each a pixel after another.
+priv struct Planes { r: Vec<f32>, g: Vec<f32>, b: Vec<f32> }
+priv fn planes(g: pix.Grid<pix.Rgb>) -> Planes { Planes { r: [c.r.to_f32() for c in g.data], g: [c.g.to_f32() for c in g.data], b: [c.b.to_f32() for c in g.data] } }
+priv fn Planes.luma(p: Planes, at: u64) -> f32 { luma(p.r[at], p.g[at], p.b[at]) }
+
+/// `edited` with its colours matched to `original` outside `mask`, and carried under it from there. The original under the mask
+/// isn't compared: it holds what the model was asked to change, lettering with its outlines, glows and shadows, which no test of
+/// the difference tells from a drifted tone; read as one, an erased title's colour came back blurred.
+pub fn matched(original: pix.Grid<pix.Rgb>, edited: pix.Grid<pix.Rgb>, mask: pix.Grid<u8>) -> pix.Grid<pix.Rgb> {
+    let (w, h) = (edited.w, edited.h)
+    let near = pix.dilate(mask, .LInf, APART)
+    let away: Vec<bool> = [v == 0 for v in near.data]
+    if near.count() == away.len() { return edited.clone() }
+    let n = away.len()
+    let (source, drawn) = (planes(original), planes(edited))
+    let target: Vec<f32> = [source.luma(i) for i in 0..n]
+    let light: Vec<f32> = [drawn.luma(i) for i in 0..n]
+    let levels: Vec<u8> = [pix.whole_level(l) for l in light]
+    // Where the drawing's tone, not what it drew, stands apart from the original: the difference seen past screentone dots
+    // changes smoothly and stays within a drifted tone. A pixel compared alone took a screentone's white dots for kept and its
+    // black ones for changed, and carried a lighter tone into the mask than the screentone around it.
+    let difference = pix.Grid<f32> { w, h, data: [if away[i] { target[i] - levels[i].to_f32() } else { 0.0 } for i in 0..n] }
+    let presence = pix.Grid<f32> { w, h, data: [if a { 1.0 } else { 0.0 } for a in away] }
+    let (fine, coarse) = (seen_past(difference, presence, FINE), seen_past(difference, presence, COARSE))
+    let changed = pix.dilate(pix.Grid { w, h, data: [pix.on((fine[i] - coarse[i]).abs() > STRUCTURE || fine[i].abs() > TONE) for i in 0..n] }, .LInf, AROUND)
+    let tonal: Vec<bool> = [away[i] && changed.data[i] == 0 for i in 0..n]
+    // The curve and the local differences explain each other's leftovers, so each is fitted in turn on what the other leaves: a
+    // shift every pixel at a level shares goes into the curve, and one that differs across the window, or in colour, into the
+    // local differences. The curve is fitted on the pixels the drawing kept, those close to the original as drawn or as fitted so
+    // far; past both it changed what's there, as where it erased lettering the mask left out or redrew a gradient, which at
+    // levels few kept pixels hold outnumbered them and bent the curve.
+    let global = planes(edited)
+    let local = Planes { r: Vec.filled(n, 0.0), g: Vec.filled(n, 0.0), b: Vec.filled(n, 0.0) }
+    for _ in 0..ROUNDS {
+        let counts: Vec<u32> = Vec.filled(65536, 0)
+        let colours = Colours {}
+        for i in 0..n {
+            if !away[i] { continue }
+            let (r, g, b) = (source.r[i], source.g[i], source.b[i])
+            let as_drawn = (r - drawn.r[i]).abs() <= DRIFT && (g - drawn.g[i]).abs() <= DRIFT && (b - drawn.b[i]).abs() <= DRIFT
+            let as_fitted = (r - global.r[i] - local.r[i]).abs() <= DRIFT && (g - global.g[i] - local.g[i]).abs() <= DRIFT && (b - global.b[i] - local.b[i]).abs() <= DRIFT
+            if !(as_drawn || as_fitted) { continue }
+            let shift = local.luma(i)
+            counts[levels[i].to_u64() * 256 + pix.whole_level(target[i] - shift).to_u64()] += 1
+            colours.add(drawn.b[i] - light[i], drawn.r[i] - light[i], (b - target[i]) - (local.b[i] - shift), (r - target[i]) - (local.r[i] - shift))
+        }
+        let curve = curve_of(counts)
+        let (blues, reds) = colours.solved()
+        // The luminance through the curve, so every channel of a pixel moves as its luminance does, as Curves in Luminosity
+        // mode moves them, and the colour, a pixel's blue and red less its luminance, through the tint's map.
+        for i in 0..n {
+            let level = light[i] + curve[levels[i].to_u64()] - levels[i].to_f32()
+            let (tint_blue, tint_red) = (drawn.b[i] - light[i], drawn.r[i] - light[i])
+            let red = level + (reds[0] * tint_blue + reds[1] * tint_red + reds[2])
+            let blue = level + (blues[0] * tint_blue + blues[1] * tint_red + blues[2])
+            global.r[i] = red
+            global.g[i] = (level - 0.299 * red - 0.114 * blue) / 0.587
+            global.b[i] = blue
+        }
+        local.r = spread(w, h, source.r, global.r, tonal)
+        local.g = spread(w, h, source.g, global.g, tonal)
+        local.b = spread(w, h, source.b, global.b, tonal)
+    }
+    pix.Grid { w, h, data: [pix.Rgb { r: pix.whole_level(global.r[i] + local.r[i]), g: pix.whole_level(global.g[i] + local.g[i]), b: pix.whole_level(global.b[i] + local.b[i]) } for i in 0..n] }
+}
+
+/// The curve taking each drawn level to those it stood at in the original, `counts` holding how many pixels of each drawn level
+/// stood at each: each level's median, made to rise with the level by pooling adjacent levels that don't, joined linearly across
+/// levels no pixel holds and continued at one level for one past the ends.
+priv fn curve_of(counts: Vec<u32>) -> Vec<f32> {
+    // Blocks of levels, each at its pixels' mean, merged while one stands above the next.
+    let blocks: Vec<(f32, f32, Vec<u64>)> = []
+    for level in 0..256u64 {
+        let total: u32 = 0
+        for to in 0..256u64 { total += counts[level * 256 + to] }
+        if total == 0 { continue }
+        let (seen, median): (u32, u64) = (0, 0)
+        for to in 0..256u64 {
+            seen += counts[level * 256 + to]
+            if seen >= (total + 1) / 2 {
+                median = to
+                break
+            }
+        }
+        blocks.push((median.to_f32(), total.to_f32(), [level]))
+        while blocks.len() > 1 && blocks[blocks.len() - 2].0 > blocks[blocks.len() - 1].0 {
+            let .Some((value, weight, levels)) = blocks.try_pop() else { break }
+            let last = blocks.len() - 1
+            blocks[last].0 = (blocks[last].0 * blocks[last].1 + value * weight) / (blocks[last].1 + weight)
+            blocks[last].1 += weight
+            for l in levels { blocks[last].2.push(l) }
+        }
+    }
+    let known: Vec<(u64, f32)> = []
+    for (value, _, levels) in blocks { for l in levels { known.push((l, value)) } }
+    if known.len() == 0 { return [l.to_f32() for l in 0..256u64] }
+    let (first, last) = (known[0], known[known.len() - 1])
+    let raw: Vec<f32> = []
+    let after: u64 = 0
+    for level in 0..256u64 {
+        while after < known.len() && known[after].0 < level { after += 1 }
+        raw.push(if level <= first.0 { first.1 - (first.0 - level).to_f32() } else if level >= last.0 { last.1 + (level - last.0).to_f32() } else {
+            let (low, high) = (known[after - 1], known[after])
+            if high.0 == level { high.1 } else { low.1 + (high.1 - low.1) * (level - low.0).to_f32() / (high.0 - low.0).to_f32() }
+        })
+    }
+    let out: Vec<f32> = []
+    for level in 0..256u64 {
+        let (from, to) = (if level > SMOOTH { level - SMOOTH } else { 0 }, std.num.min(level + SMOOTH + 1, 256))
+        let sum: f32 = 0.0
+        for i in from..to { sum += raw[i] }
+        out.push(sum / (to - from).to_f32())
+    }
+    out
+}
+
+/// Least squares for the map taking a drawn colour, its blue and red less its luminance, to the original's, each as
+/// `[from blue, from red, offset]`, pulled toward leaving colours as they are by as much as half a level of noise in every pixel:
+/// pixels with too little colour to judge leave it alone, and a grey page whose drawing strayed a level or two into colour comes
+/// back grey.
+priv struct Colours { normal: [f64; 9] = [0.0; 9], blue: [f64; 3] = [0.0; 3], red: [f64; 3] = [0.0; 3], count: f64 = 0.0 }
+priv fn Colours.add(mut c: Colours, blue: f32, red: f32, to_blue: f32, to_red: f32) {
+    let input = [blue.to_f64(), red.to_f64(), 1.0f64]
+    for row in 0..3u64 {
+        for column in 0..3u64 { c.normal[row * 3 + column] += input[row] * input[column] }
+        c.blue[row] += input[row] * to_blue.to_f64()
+        c.red[row] += input[row] * to_red.to_f64()
+    }
+    c.count += 1.0
+}
+priv fn Colours.solved(c: Colours) -> ([f32; 3], [f32; 3]) {
+    let (normal, blue, red) = (c.normal, c.blue, c.red)
+    let pull = 0.25 * c.count
+    normal[0] += pull
+    normal[4] += pull
+    blue[0] += pull
+    red[1] += pull
+    normal[8] += 0.000000001
+    (divided(normal, blue), divided(normal, red))
+}
+priv fn divided(normal: [f64; 9], target: [f64; 3]) -> [f32; 3] {
+    let whole = determinant(normal)
+    let out = [0.0f32, 0.0f32, 0.0f32]
+    for column in 0..3u64 {
+        let swapped = normal
+        for row in 0..3u64 { swapped[row * 3 + column] = target[row] }
+        out[column] = (determinant(swapped) / whole).to_f32()
+    }
+    out
+}
+priv fn determinant(m: [f64; 9]) -> f64 { m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]) }
+
+/// How far `source` stands from `global` where `held`, a `w` × `h` field, averaged over a Gaussian of `SPREAD` and carried
+/// smoothly across where few pixels hold it, worked at a quarter of its size, which the blur leaves nothing finer than. Divided
+/// by the blurred presence held to a floor, the average stayed whole to the Gaussian's reach and fell away within a few pixels
+/// there, an edge across a large fill.
+priv fn spread(w: u64, h: u64, source: Vec<f32>, global: Vec<f32>, held: Vec<bool>) -> Vec<f32> {
+    let (across, down) = ((w + 3) / 4, (h + 3) / 4)
+    let sums: Vec<f32> = Vec.filled(across * down, 0.0)
+    let shares = sums.clone()
+    let counts = sums.clone()
+    for y in 0..h {
+        let (row, line) = (y / 4 * across, y * w)
+        for x in 0..w {
+            let cell = row + x / 4
+            if held[line + x] {
+                sums[cell] += source[line + x] - global[line + x]
+                shares[cell] += 1.0
+            }
+            counts[cell] += 1.0
+        }
+    }
+    for i in 0..counts.len() {
+        sums[i] = sums[i] / counts[i]
+        shares[i] = shares[i] / counts[i]
+    }
+    let sum = pix.blurred_field(pix.Grid { w: across, h: down, data: sums }, SPREAD / 4.0)
+    let share = pix.blurred_field(pix.Grid { w: across, h: down, data: shares }, SPREAD / 4.0)
+    // A cell a quarter held by kept pixels is held whole; less, and the cells around carry it.
+    let small = carried(across, down, [if share.data[i] > 0.0 { sum.data[i] / share.data[i] } else { 0.0 } for i in 0..sum.data.len()], [4.0 * s for s in share.data])
+    let (columns, rows) = (between(w, across), between(h, down))
+    let out: Vec<f32> = Vec.with_capacity(w * h)
+    for (top, bottom, fy) in rows { for (left, right, fx) in columns {
+        let (a, b) = (small[top * across + left], small[bottom * across + left])
+        let upper = a + (small[top * across + right] - a) * fx
+        let lower = b + (small[bottom * across + right] - b) * fx
+        out.push(upper + (lower - upper) * fy)
+    } }
+    out
+}
+/// Each pixel's two cells of four pixels and its weight between them, along one axis.
+priv fn between(n: u64, cells: u64) -> Vec<(u64, u64, f32)> {
+    let out: Vec<(u64, u64, f32)> = []
+    for at in 0..n {
+        let place = ((at.to_f32() + 0.5) / 4.0 - 0.5).max(0.0).min((cells - 1).to_f32())
+        let low = place.floor()
+        out.push((low.to_u64(), std.num.min(low.to_u64() + 1, cells - 1), place - low))
+    }
+    out
+}
+
+/// `values` where `presence` holds them, blurred by `sigma` over those alone.
+priv fn seen_past(values: pix.Grid<f32>, presence: pix.Grid<f32>, sigma: f32) -> Vec<f32> {
+    let (total, weight) = (pix.blurred_field(values, sigma), pix.blurred_field(presence, sigma))
+    [total.data[i] / weight.data[i].max(0.001) for i in 0..total.data.len()]
+}
+
+/// `values` where `weights` hold them, a `w` × `h` field, carried smoothly across the rest: weighted means pulled down a pyramid
+/// of halvings, then pushed back up wherever a level holds too little, as pull-push interpolation fills a sparse field.
+priv fn carried(w: u64, h: u64, values: Vec<f32>, weights: Vec<f32>) -> Vec<f32> {
+    let sums: Vec<pix.Grid<f32>> = [pix.Grid<f32> { w, h, data: [values[i] * weights[i] for i in 0..values.len()] }]
+    let holds: Vec<pix.Grid<f32>> = [pix.Grid<f32> { w, h, data: weights.clone() }]
+    while true {
+        let last = sums.len() - 1
+        let (w, h) = (sums[last].w, sums[last].h)
+        if w <= 1 && h <= 1 { break }
+        let (across, down) = ((w + 1) / 2, (h + 1) / 2)
+        let sum = pix.Grid.filled<f32>(across, down, 0.0)
+        let hold = sum.clone()
+        for y in 0..h { for x in 0..w {
+            let (at, cell) = (y * w + x, y / 2 * across + x / 2)
+            sum.data[cell] += sums[last].data[at]
+            hold.data[cell] += holds[last].data[at]
+        } }
+        sums.push(sum)
+        holds.push(hold)
+    }
+    let last = sums.len() - 1
+    let coarser = pix.Grid.filled<f32>(1, 1, mean(sums[last].data[0], holds[last].data[0]))
+    for up in 0..last {
+        let at = last - 1 - up
+        let (w, h) = (sums[at].w, sums[at].h)
+        let finer: Vec<f32> = Vec.with_capacity(w * h)
+        for y in 0..h { for x in 0..w {
+            let i = y * w + x
+            let hold = holds[at].data[i].min(1.0)
+            finer.push(hold * mean(sums[at].data[i], holds[at].data[i]) + (1.0 - hold) * halfway(coarser, x, y))
+        } }
+        coarser = pix.Grid { w, h, data: finer }
+    }
+    coarser.data
+}
+priv fn mean(sum: f32, weight: f32) -> f32 { if weight > 0.0 { sum / weight } else { 0.0 } }
+/// `g` where the pixel at `x`, `y` of a level twice its size sits.
+priv fn halfway(g: pix.Grid<f32>, x: u64, y: u64) -> f32 {
+    let px = ((x.to_f32() + 0.5) / 2.0 - 0.5).max(0.0).min((g.w - 1).to_f32())
+    let py = ((y.to_f32() + 0.5) / 2.0 - 0.5).max(0.0).min((g.h - 1).to_f32())
+    let (x0, y0) = (px.floor().to_u64(), py.floor().to_u64())
+    let (x1, y1) = (std.num.min(x0 + 1, g.w - 1), std.num.min(y0 + 1, g.h - 1))
+    let (fx, fy) = (px - x0.to_f32(), py - y0.to_f32())
+    let top = g.at(x0, y0) * (1.0 - fx) + g.at(x1, y0) * fx
+    let bottom = g.at(x0, y1) * (1.0 - fx) + g.at(x1, y1) * fx
+    top * (1.0 - fy) + bottom * fy
+}

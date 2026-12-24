@@ -7,6 +7,10 @@ namespace runtime
 priv const LIBTORCH: Release = Release { repository: "koharu-rs/torch", package: "torch", tag: "2.16.0+libtorch.1" }
 priv const SHIM: Release = Release { repository: "koharu-rs/torch", package: "koharu-torch", tag: "2.16.0+koharu.1" }
 priv const LLAMA: Release = Release { repository: "koharu-rs/llama", package: "llama", tag: "b13569" }
+/// Its header, `src/native/c/stable-diffusion.h`, comes with it.
+priv const DIFFUSION: Release = Release { repository: "koharu-rs/diffusion", package: "diffusion", tag: "master-1278-f5917dd.1" }
+/// The GPU by its ggml name.
+pub const GPU: str = "Vulkan0"
 
 /// Loads libtorch for the life of the process, downloading it first.
 pub fn Store.torch(mut s: Store, tell: Transfer -> bool) needs { native.Torch, native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
@@ -24,8 +28,13 @@ pub fn Store.llama(mut s: Store, tell: Transfer -> bool) -> Device needs { nativ
     // A Vulkan loader on disk without a Vulkan device doesn't count.
     let index: i32 = 0
     for d in native.ggml_devices()? {
-        if d.name == "Vulkan0" { return Device { index, name: d.name.clone(), description: d.description.clone(), free: d.free.to_u64(), total: d.total.to_u64() } }
+        if d.name == GPU { return Device { index, name: d.name.clone(), description: d.description.clone(), free: d.free.to_u64(), total: d.total.to_u64() } }
         index += 1
     }
     fail native.Failed { code: 1, message: "GPU is not available" }
+}
+
+/// Loads stable-diffusion.cpp for the life of the process, downloading it first.
+pub fn Store.diffusion(mut s: Store, tell: Transfer -> bool) needs { native.Sd, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
+    native.diffusion_open("${s.release(DIFFUSION, "vulkan", ["libstable-diffusion.so"], tell)?}/libstable-diffusion.so", GPU)?
 }

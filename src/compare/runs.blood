@@ -2,7 +2,7 @@
 /// CONFIG the settings' `[pipeline]` as JSON. What it writes is compared with the reference's by the other modes.
 namespace compare
 
-pub fn run(path: str, config: str, stages: str) needs { native.Torch, native.Llama, native.C, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+pub fn run(path: str, config: str, stages: str) needs { native.Torch, native.Sd, native.Llama, native.C, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let config = std.json.decode<pipeline.PipelineConfig>(config) ?? pipeline.PipelineConfig {}
     let wanted = [s for s in pipeline.STAGES if stages.split(",").contains(s.name())]
     let s = try { scene.Session.open(path, scene.Meta {})? } catch { e => {

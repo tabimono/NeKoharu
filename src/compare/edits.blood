@@ -1,0 +1,29 @@
+/// The edit models against the reference: `compare edits DIR MODEL`, with DIR holding the windows of the `fits` example and
+/// what the reference's `edits` example of koharu-ml drew of them with the seed 7.
+namespace compare
+
+pub fn edits_match(dir: str, id: str, seed: i64) needs { native.Sd, native.Llama, native.C, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
+    let model = std.json.decode<pipeline.Inpainter>("\"$id\"") ?? pipeline.Inpainter.Lama
+    let .Some(editor) = model.editor() else { return }
+    let store = runtime.Store.at(runtime.store_folder(), 0)
+    try {
+        store.diffusion({ _ => true })?
+        let paths: Vec<str> = []
+        for from in editor.sources() {
+            let at = store.files(runtime.Repository { id: from.repository.clone(), commit: from.commit.clone() }, from.files, { _ => true })?
+            for file in from.files { paths.push("$at/$file") }
+        }
+        let start = std.sys.Clock.now()
+        let edits = editor.load(paths, runtime.GPU)?
+        for i in 0..100u64 {
+            let .Some(want) = shot("$dir/$i.$id.rgb") else { continue }
+            let .Some(window) = shot("$dir/$i.window.rgb") else { continue }
+            let said = match edits.run(window, pipeline.CLEANING_PROMPT, seed)? { .Some(have) => strayed(have, want), .None => "stopped" }
+            std.sys.Stdio.eprintln("$i: $said, ${(std.sys.Clock.now() - start) / 1000000} ms")
+        }
+        edits.drop()
+    } catch {
+        native.Failed { message, .. } => std.sys.Stdio.eprintln(message)
+        _ => std.sys.Stdio.eprintln("a file can't be read")
+    }
+}

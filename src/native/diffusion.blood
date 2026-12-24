@@ -1,0 +1,41 @@
+/// Edit models on stable-diffusion.cpp, which runs one generation at a time.
+namespace native
+
+pub shareable extern service Sd {
+    fn open(path: std.ffi.CStr, device: std.ffi.CStr) -> i64 = "kh_sd_open";
+    fn begin() -> () = "kh_sd_begin";
+    fn stop() -> () = "kh_sd_stop";
+    fn load(denoiser: std.ffi.CStr, llm: std.ffi.CStr, vision: std.ffi.CStr, vae: std.ffi.CStr, format: std.ffi.CStr, device: std.ffi.CStr) -> i64 = "kh_sd_load";
+    fn close(m: i64) -> () = "kh_sd_close";
+    fn edit(m: i64, prompt: std.ffi.CStr, picture: [u8], w: u32, h: u32, steps: i32, shift: f32, sigmas: [f32], lora: std.ffi.CStr, tile: i32, seed: i64) -> i64 = "kh_sd_edit";
+}
+
+/// Loads the library, once for the life of the process, and makes sure it finds the `device`.
+pub fn diffusion_open(path: str, device: str) needs { Sd, C } fails { Failed } {
+    provide { std.mem.Arena } { answered(Sd.open(c_text(path), c_text(device)))? }
+}
+/// Forgets a stop that came before. A stop after it ends the edits that follow, the one under way too.
+pub fn diffusion_begin() needs { Sd } { Sd.begin() }
+pub fn diffusion_stop() needs { Sd } { Sd.stop() }
+
+@derive(Copy) pub struct Diffusion { priv handle: i64 }
+/// An edit model's files; one it doesn't take is empty, and so is the VAE's format when the model tells it.
+pub struct DiffusionFiles { pub denoiser: str, pub llm: str, pub vision: str = "", pub vae: str, pub format: str = "" }
+pub fn diffusion_load(files: DiffusionFiles, device: str) -> Diffusion needs { Sd, C } fails { Failed } {
+    let res = provide { std.mem.Arena } { Sd.load(c_text(files.denoiser), c_text(files.llm), c_text(files.vision), c_text(files.vae), c_text(files.format), c_text(device)) }
+    let r = taken(res)?
+    Diffusion { handle: r.i64() }
+}
+pub fn Diffusion.close(d: Diffusion) needs { Sd } { Sd.close(d.handle) }
+
+/// How an edit is drawn; what's left out keeps the model's own.
+pub struct Drawing { pub steps: i32, pub shift: Option<f32> = .None, pub sigmas: Vec<f32> = [], pub lora: str = "", pub tile: i32, pub seed: i64 }
+/// An edit of `picture`, `w` × `h` RGB pixels, after `prompt`: its size and RGB pixels, or `None` when it was stopped.
+pub fn Diffusion.edit(d: Diffusion, prompt: str, picture: Vec<u8>, w: u64, h: u64, how: Drawing) -> Option<(u64, u64, Vec<u8>)> needs { Sd, C } fails { Failed } {
+    if prompt.contains("\0") { fail Failed { code: 1, message: "prompt contains an interior NUL byte" } }
+    let res = provide { std.mem.Arena } { Sd.edit(d.handle, c_text(prompt), picture, w.to_u32(), h.to_u32(), how.steps, how.shift ?? -1.0, how.sigmas, c_text(how.lora), how.tile, how.seed) }
+    let r = taken(res)?
+    if !r.more() { return .None }
+    let (across, down) = (r.u32().to_u64(), r.u32().to_u64())
+    .Some((across, down, r.bytes[8..r.bytes.len()].to_vec()))
+}

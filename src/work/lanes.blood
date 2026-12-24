@@ -101,8 +101,11 @@ pub fn Lanes.heard(l: Lanes) -> Vec<News> {
     out
 }
 /// Runs up to `run` don't go on: a model that can stop midway does, and a download.
-pub fn Lanes.stop(l: Lanes, run: u64) { l.stopped.store(run, .SeqCst) }
-pub fn Lanes.close(l: Lanes) {
+pub fn Lanes.stop(l: Lanes, run: u64) needs { native.Sd } {
+    l.stopped.store(run, .SeqCst)
+    native.diffusion_stop()
+}
+pub fn Lanes.close(l: Lanes) needs { native.Sd } {
     l.stop(std.u64.MAX)
     for lane in [Lane.Networks, Lane.Words, Lane.Files, Lane.Pages, Lane.Providers, Lane.SignIn] { l.way(lane).close() }
 }
@@ -143,7 +146,7 @@ fn Lanes.hand(l: Lanes, lane: Lane, job: Job, mut s: scene.Session, make: scene.
 }
 
 /// Runs `lane` until the lanes close.
-pub fn Lanes.run(l: Lanes, lane: Lane) needs { native.Torch, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
+pub fn Lanes.run(l: Lanes, lane: Lane) needs { native.Torch, native.Sd, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
     let store = runtime.Store.at(l.store, match lane { .Networks => 1_000_000, .Words => 2_000_000, .Files => 3_000_000, .Pages => 4_000_000, _ => 5_000_000 })
     let (networks, words) = (Networks {}, Words {})
     loop {
@@ -208,7 +211,7 @@ fn Lanes.moved(l: Lanes, t: runtime.Transfer, run: u64) -> bool {
 }
 
 /// Does `job`, and says why it failed, or nothing, and whether that's the page's alone.
-priv fn Lanes.worked(l: Lanes, lane: Lane, mut store: runtime.Store, mut networks: Networks, mut words: Words, job: Job, mut s: scene.Session) -> (str, bool) needs { native.Torch, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+priv fn Lanes.worked(l: Lanes, lane: Lane, mut store: runtime.Store, mut networks: Networks, mut words: Words, job: Job, mut s: scene.Session) -> (str, bool) needs { native.Torch, native.Sd, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
     let why = try {
         match job.stage {
             .Detect => networks.detect(l, mut store, job, mut s)?

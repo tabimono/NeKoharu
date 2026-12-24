@@ -11,18 +11,7 @@ pub fn pictures_match(dir: str, files: str) needs { native.C, std.sys.Fs, std.sy
             let start = std.sys.Clock.now()
             let have = pipeline.pictured(bytes)?
             let took = (std.sys.Clock.now() - start) / 1000000
-            if have.w != want.w || have.h != want.h {
-                std.sys.Stdio.eprintln("${entry.name}: ${have.w} x ${have.h}, not ${want.w} x ${want.h}")
-                continue
-            }
-            let (off, most): (u64, u8) = (0, 0)
-            for i in 0..want.data.len() {
-                let (a, b) = (want.data[i], have.data[i])
-                let far = std.num.max(std.num.max(pix.apart(a.r, b.r), pix.apart(a.g, b.g)), pix.apart(a.b, b.b))
-                if far > 0 { off += 1 }
-                most = std.num.max(most, far)
-            }
-            std.sys.Stdio.eprintln("${entry.name}: $off of ${want.data.len()} pixels differ, by $most at most, $took ms")
+            std.sys.Stdio.eprintln("${entry.name}: ${strayed(have, want)}, $took ms")
         }
     } catch { _ => std.sys.Stdio.eprintln("a file can't be read") }
 }

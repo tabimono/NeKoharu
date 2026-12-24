@@ -36,7 +36,7 @@ fn State.start(mut s: State, lanes: work.Lanes, target: work.Target, stages: Vec
 }
 
 /// Ends every run. What's done stays.
-fn State.stop(mut s: State, lanes: work.Lanes) {
+fn State.stop(mut s: State, lanes: work.Lanes) needs { native.Sd } {
     s.runs.stop()
     lanes.stop(s.runs.last)
 }

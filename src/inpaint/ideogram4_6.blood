@@ -1,0 +1,38 @@
+/// Ideogram 4.6 dev's editing, as Ideogram's `Ideogram4_6Pipeline.__call__` does it with its one sampler preset, `V4_6_TURBO_12`:
+/// 12 Euler steps on the resolution-aware logit-normal schedule, whose `mu`, `std`, and `alpha` are stable-diffusion.cpp's own for
+/// this model, without guidance.
+/// https://github.com/ideogram-oss/ideogram4.6/blob/8d4685de27e2ba222dee8c757842c923f4cbb67d/src/ideogram4/pipeline_ideogram4_6.py
+///
+/// Divergences from `__call__`: no snapback, which restores the pixels an edit left alone, as the redraw fits every edit back to its
+/// window and keeps it under the mask itself; and no caption verifier, magic prompt, or screening, the last two of which send the
+/// prompt and images to a service.
+namespace inpaint
+
+/// Ideogram reads only the text encoder's text, so its projector stays out. The FLUX.2 autoencoder is from FLUX.2 [klein] 4B, which
+/// isn't gated as Ideogram's own copy is.
+fn ideogram_sources() -> Vec<Source> {
+    [
+        source("leejet/Ideogram-4.6-dev-GGUF", "b04f25e3dbe125cfbcd83d4eeea372eef9ebd70b", ["ideogram_4.6-Q4_K_M.gguf"]),
+        source(QWEN_VL, QWEN_VL_COMMIT, [QWEN_VL_FILE]),
+        source("black-forest-labs/FLUX.2-klein-4B", "e7b7dc27f91deacad38e78976d1f2b499d76a294", ["vae/diffusion_pytorch_model.safetensors"]),
+    ]
+}
+priv const IDEOGRAM_STEPS: i32 = 12
+/// `Ideogram4_6PipelineConfig`'s limits.
+priv const LEAST_IDEOGRAM_SIDE: u64 = 256
+priv const MOST_ASPECT: u64 = 6
+
+/// The edit is drawn on the grid of its reference's tokens, under a megapixel rather than upstream's 16, as a window's tokens grow
+/// with its area and their attention with its square, then resized back to the picture's size.
+fn Edits.ideogram(e: Edits, picture: pix.Grid<pix.Rgb>, prompt: str, seed: i64) -> Option<pix.Grid<pix.Rgb>> needs { native.Sd, native.C } fails { native.Failed } {
+    let scale = (MEGAPIXEL.to_f64() / (picture.w.to_f64() * picture.h.to_f64())).sqrt().min(1.0)
+    let (w, h) = (snapped(picture.w, scale), snapped(picture.h, scale))
+    let (short, long) = (std.num.min(w, h), std.num.max(w, h))
+    if short < LEAST_IDEOGRAM_SIDE || long > MOST_ASPECT * short {
+        fail native.Failed { code: 1, message: "the output image is ${w}x$h (width x height), outside the sizes the model supports: each side from 256 to 8192 pixels, at most 16777216 pixels in total and an aspect ratio of at most 6:1" }
+    }
+    let .Some(edit) = e.drawn(pix.resized(picture, w, h, .CatmullRom), prompt, native.Drawing { steps: IDEOGRAM_STEPS, tile: TILE, seed })? else { return .None }
+    .Some(pix.resized(edit, picture.w, picture.h, .CatmullRom))
+}
+/// `_snap_reference_size`: a scaled side floored to a multiple of 32, and at least 32.
+priv fn snapped(side: u64, scale: f64) -> u64 { std.num.max((side.to_f64() * scale).to_u64() / 32 * 32, 32) }

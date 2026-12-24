@@ -1,0 +1,144 @@
+/// Single-precision fields and what redraws a picture through them: the `image` crate 0.25.10's `blur` and `resize`
+/// (imageops/sample.rs, filter_1d.rs) and imageproc 0.27's `warp_with`, bilinear with the edges repeated, bit for bit.
+namespace pix
+
+pub fn blurred_field(g: Grid<f32>, sigma: f32) -> Grid<f32> {
+    let size = (((sigma - 0.8) / 0.3 + 1.0) * 2.0 + 1.0).max(3.0).to_u64()
+    if size % 2 == 0 { size += 1 }
+    let half = size / 2
+    let scale = 1.0 / ((2.0 * std.f32.PI).sqrt() * sigma)
+    let kernel: Vec<f32> = Vec.with_capacity(size)
+    let sum: f32 = 0.0
+    for i in 0..size {
+        let far = (i.to_f32() - half.to_f32()) / sigma
+        let w = (-0.5 * (far * far)).exp() * scale
+        kernel.push(w)
+        sum += w
+    }
+    let whole = 1.0 / sum
+    for i in 0..size { kernel[i] = kernel[i] * whole }
+    let (w, h) = (g.w, g.h)
+    let across: Vec<f32> = Vec.with_capacity(w * h)
+    let padded: Vec<f32> = Vec.filled(w + 2 * half, 0.0)
+    for y in 0..h {
+        for i in 0..w + 2 * half { padded[i] = g.data[y * w + (if i < half { 0 } else { std.num.min(i - half, w - 1) })] }
+        for x in 0..w {
+            let sum = padded[x + half] * kernel[half]
+            for i in 0..half { sum += (padded[x + i] + padded[x + size - 1 - i]) * kernel[i] }
+            across.push(sum)
+        }
+    }
+    let out: Vec<f32> = Vec.with_capacity(w * h)
+    let line: Vec<f32> = Vec.filled(w, 0.0)
+    for y in 0..h {
+        for x in 0..w { line[x] = across[y * w + x] * kernel[half] }
+        for i in 0..half {
+            let above = (if y + i < half { 0 } else { y + i - half }) * w
+            let below = std.num.min(y + half - i, h - 1) * w
+            let k = kernel[i]
+            for x in 0..w { line[x] += (across[above + x] + across[below + x]) * k }
+        }
+        for x in 0..w { out.push(line[x]) }
+    }
+    Grid { w, h, data: out }
+}
+
+/// Four pixels a point of a warped field reads, and how far it lies past the first across and down.
+@derive(Copy) priv struct Corners { a: u64, b: u64, c: u64, d: u64, across: f32, down: f32 }
+priv fn corners_at(w: u64, h: u64, x: f32, y: f32) -> Corners {
+    let (left, top) = (x.floor(), y.floor())
+    let (l, t) = (left.to_i64(), top.to_i64())
+    let (l0, l1) = (held(l, w), held(l + 1, w))
+    let (t0, t1) = (held(t, h) * w, held(t + 1, h) * w)
+    Corners { a: t0 + l0, b: t0 + l1, c: t1 + l0, d: t1 + l1, across: x - left, down: y - top }
+}
+priv fn held(at: i64, n: u64) -> u64 { if at < 0 { 0 } else { std.num.min(at.to_u64(), n - 1) } }
+priv fn mixed(a: f32, b: f32, part: f32) -> f32 { (1.0 - part) * a + part * b }
+/// A warp of bytes cuts every step to a whole level.
+priv fn cut_mixed(a: f32, b: f32, part: f32) -> f32 { mixed(a, b, part).max(0.0).min(255.0).floor() }
+
+/// `g` read at `from` of each of its pixels.
+pub fn warped_field(g: Grid<f32>, from: (f32, f32) -> (f32, f32)) -> Grid<f32> {
+    let out: Vec<f32> = Vec.with_capacity(g.data.len())
+    for y in 0..g.h { for x in 0..g.w {
+        let (at_x, at_y) = from(x.to_f32(), y.to_f32())
+        let c = corners_at(g.w, g.h, at_x, at_y)
+        out.push(mixed(mixed(g.data[c.a], g.data[c.b], c.across), mixed(g.data[c.c], g.data[c.d], c.across), c.down))
+    } }
+    Grid { w: g.w, h: g.h, data: out }
+}
+pub fn warped(g: Grid<Rgb>, from: (f32, f32) -> (f32, f32)) -> Grid<Rgb> {
+    let out: Vec<Rgb> = Vec.with_capacity(g.data.len())
+    for y in 0..g.h { for x in 0..g.w {
+        let (at_x, at_y) = from(x.to_f32(), y.to_f32())
+        let c = corners_at(g.w, g.h, at_x, at_y)
+        let (p, q, r, s) = (g.data[c.a], g.data[c.b], g.data[c.c], g.data[c.d])
+        let one = [0.0f32, 0.0f32, 0.0f32]
+        for i in 0..3u64 {
+            let above = cut_mixed(p.channel(i).to_f32(), q.channel(i).to_f32(), c.across)
+            let below = cut_mixed(r.channel(i).to_f32(), s.channel(i).to_f32(), c.across)
+            one[i] = cut_mixed(above, below, c.down)
+        }
+        out.push(Rgb { r: one[0].to_u8(), g: one[1].to_u8(), b: one[2].to_u8() })
+    } }
+    Grid { w: g.w, h: g.h, data: out }
+}
+
+/// `g` as `w` × `h` pixels by the `image` crate's Lanczos3, which works down the picture first and rounds once.
+pub fn lanczos(g: Grid<Rgb>, w: u64, h: u64) -> Grid<Rgb> {
+    if g.w == w && g.h == h { return g.clone() }
+    let from = bytes(g)
+    let line = g.w * 3
+    let down: Vec<f32> = Vec.with_capacity(line * h)
+    let sums: Vec<f32> = Vec.filled(line, 0.0)
+    for (first, weights) in spread_of(g.h, h) {
+        for x in 0..line { sums[x] = 0.0 }
+        for i in 0..weights.len() {
+            let (at, k) = ((first + i) * line, weights[i])
+            for x in 0..line { sums[x] += from[at + x].to_f32() * k }
+        }
+        for x in 0..line { down.push(sums[x]) }
+    }
+    let columns = spread_of(g.w, w)
+    let out: Vec<Rgb> = Vec.with_capacity(w * h)
+    for y in 0..h { for (first, weights) in columns {
+        let (red, green, blue) = (0.0f32, 0.0f32, 0.0f32)
+        let at = y * line + first * 3
+        for i in 0..weights.len() {
+            red += down[at + i * 3] * weights[i]
+            green += down[at + i * 3 + 1] * weights[i]
+            blue += down[at + i * 3 + 2] * weights[i]
+        }
+        out.push(Rgb { r: whole_level(red), g: whole_level(green), b: whole_level(blue) })
+    } }
+    Grid { w, h, data: out }
+}
+/// The nearest level to `v`.
+pub fn whole_level(v: f32) -> u8 { v.round().max(0.0).min(255.0).to_u8() }
+priv fn spread_of(from: u64, to: u64) -> Vec<(u64, Vec<f32>)> {
+    let ratio = from.to_f32() / to.to_f32()
+    let widened = ratio.max(1.0)
+    let support = 3.0 * widened
+    let all: Vec<(u64, Vec<f32>)> = []
+    for i in 0..to {
+        let middle = (i.to_f32() + 0.5) * ratio
+        let left = std.num.min(std.num.max((middle - support).floor().to_i64(), 0), from.to_i64() - 1)
+        let right = std.num.min(std.num.max((middle + support).ceil().to_i64(), left + 1), from.to_i64())
+        let center = middle - 0.5
+        let weights: Vec<f32> = []
+        let sum: f32 = 0.0
+        for at in left..right {
+            let x = (at.to_f32() - center) / widened
+            let k: f32 = if x.abs() < 3.0 { sinc32(x) * sinc32(x / 3.0) } else { 0.0 }
+            weights.push(k)
+            sum += k
+        }
+        all.push((left.to_u64(), [k / sum for k in weights]))
+    }
+    all
+}
+priv fn sinc32(t: f32) -> f32 {
+    if t == 0.0 { return 1.0 }
+    let a = t * std.f32.PI
+    a.sin() / a
+}

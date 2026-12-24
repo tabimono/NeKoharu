@@ -235,7 +235,7 @@ fn canvas_id() -> ui.Id { ui.key("root").child("editor").child("middle").child("
 
 fn State.fail(mut s: State, why: str) { s.failure = why.clone() }
 
-fn on(mut s: State, lanes: work.Lanes, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+fn on(mut s: State, lanes: work.Lanes, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { native.Sd, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let cmds = move c
     // A press on a panel gives the keys back to the canvas.
     if s.open.len() > 0 && s.settings_at is .None && msg.on_panel() { cmds.focus(canvas_id()) }
@@ -258,7 +258,7 @@ fn on(mut s: State, lanes: work.Lanes, move msg: Msg, move c: ui.Cmds<Msg>) -> u
 
 priv fn Msg.on_panel(m: Msg) -> bool { m is .Act(_) || m is .Pick(_) || m is .Layer { .. } || m is .Show(_) || m is .Menu(_) }
 
-priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed, std.sys.IoError } {
+priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmds<Msg>) needs { native.Sd, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed, std.sys.IoError } {
     match move msg {
         .Named(name) => s.name = name
         .Create => {
@@ -421,7 +421,7 @@ priv fn State.go(mut s: State, id: scene.Id) {
     s.open[0].selection.clear()
 }
 
-priv fn State.show(mut s: State, lanes: work.Lanes, name: str, move session: scene.Session, mut c: ui.Cmds<Msg>) needs { native.C } {
+priv fn State.show(mut s: State, lanes: work.Lanes, name: str, move session: scene.Session, mut c: ui.Cmds<Msg>) needs { native.Sd, native.C } {
     s.leave(lanes)
     let first = first_page(session.project)
     let project = Project { name: name.clone(), session: move session, page: first }
@@ -435,7 +435,7 @@ priv fn State.show(mut s: State, lanes: work.Lanes, name: str, move session: sce
 }
 
 /// Closes the project, and ends its runs.
-priv fn State.leave(mut s: State, lanes: work.Lanes) needs { native.C } {
+priv fn State.leave(mut s: State, lanes: work.Lanes) needs { native.Sd, native.C } {
     s.stop(lanes)
     s.runs.all.clear()
     s.choice = .None
@@ -451,7 +451,7 @@ fn State.close(mut s: State) needs { native.C } {
     if move s.open.try_pop() is .Some(project) { project.session.close() }
 }
 
-priv fn State.act(mut s: State, lanes: work.Lanes, act: Act, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Fs } fails { scene.Error, native.Failed, std.sys.IoError } {
+priv fn State.act(mut s: State, lanes: work.Lanes, act: Act, mut c: ui.Cmds<Msg>) needs { native.Sd, native.C, std.sys.Fs } fails { scene.Error, native.Failed, std.sys.IoError } {
     s.finish()?
     if s.open.len() == 0 { return }
     match act {

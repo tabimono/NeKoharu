@@ -1,0 +1,60 @@
+/// FLUX.3 Image Klein's editing, as Black Forest Labs' reference implementation does it:
+/// https://github.com/black-forest-labs/flux-3-image-klein/blob/62e90b9278b73ecc52927770c6965dc6b1966498/src/flux3/pipeline.py
+/// with the reference sized as diffusers' `Flux3ImageProcessor` does:
+/// https://github.com/huggingface/diffusers/blob/86ef420b17363c28e36ebad6b58555e9aa8feda2/src/diffusers/modular_pipelines/flux3/image_processor.py
+namespace inpaint
+
+/// It encodes and decodes with the FLUX.2 autoencoder.
+fn flux_sources() -> Vec<Source> {
+    [
+        source("unsloth/flux-3-image-klein-GGUF", "12ef13ce920d53f45fe805093910c899668b9e76", ["flux-3-image-klein-UD-Q4_K_XL.gguf"]),
+        source("Qwen/Qwen3-VL-4B-Instruct-GGUF", "1cd86afb9a95c410a6038ab3b40d8b578c892266", ["Qwen3VL-4B-Instruct-Q4_K_M.gguf"]),
+        source("black-forest-labs/FLUX.2-small-decoder", "a3efc24f613ef42d9428af62fdbd6f5fd8856c4a", ["full_encoder_small_decoder.safetensors"]),
+    ]
+}
+/// The flow map's time shift, `alpha` in the reference's `Pipeline.generate`. stable-diffusion.cpp's default for this model, 6.93,
+/// is the reference's at release; it has been 16 since 62e90b9.
+priv const FLOW_SHIFT: f32 = 16.0
+/// The distilled checkpoint's steps, `MODELS["distilled"]` upstream.
+priv const FLUX_STEPS: i32 = 16
+/// The token grid: the autoencoder's 8x downsampling, then 2x2 patches.
+priv const TOKEN: u64 = 16
+priv const MOST_SIDE: u64 = 4096
+
+/// The picture is fitted under a megapixel, not upstream's 4, and padded to the token grid with its reflection, and the edit is
+/// cropped back from it.
+fn Edits.flux(e: Edits, picture: pix.Grid<pix.Rgb>, prompt: str, seed: i64) -> Option<pix.Grid<pix.Rgb>> needs { native.Sd, native.C } fails { native.Failed } {
+    let fitted = flux_fitted(picture)
+    let (w, h) = (canvas(fitted.w), canvas(fitted.h))
+    let (left, top) = ((w - fitted.w) / 2, (h - fitted.h) / 2)
+    // `np.pad`'s "reflect" leaves the edge pixel out of the mirror; an image no larger than a token is padded "symmetric", edge
+    // included.
+    let symmetric = std.num.min(fitted.w, fitted.h) <= TOKEN
+    let columns = [mirrored(x.to_i64() - left.to_i64(), fitted.w.to_i64(), symmetric) for x in 0..w]
+    let data: Vec<pix.Rgb> = Vec.with_capacity(w * h)
+    for y in 0..h {
+        let row = mirrored(y.to_i64() - top.to_i64(), fitted.h.to_i64(), symmetric)
+        for x in columns { data.push(fitted.at(x, row)) }
+    }
+    let how = native.Drawing { steps: FLUX_STEPS, shift: .Some(FLOW_SHIFT), tile: TILE, seed }
+    let .Some(edit) = e.drawn(pix.Grid { w, h, data }, prompt, how)? else { return .None }
+    .Some(edit.crop(left, top, fitted.w, fitted.h))
+}
+/// `_get_canvas_height_width`: a side rounded up to the token grid, from 64 to 4096.
+priv fn canvas(side: u64) -> u64 { std.num.min(std.num.max((side + TOKEN - 1) / TOKEN * TOKEN, 64), MOST_SIDE) }
+/// `_resize_if_canvas_exceeds_area`: downscaled, keeping the aspect ratio, until its canvas fits the area and its sides 4096.
+priv fn flux_fitted(picture: pix.Grid<pix.Rgb>) -> pix.Grid<pix.Rgb> {
+    let (area, w, h) = (MEGAPIXEL.to_f64(), picture.w.to_f64(), picture.h.to_f64())
+    let scale = 1.0f64.min((area / (w * h)).sqrt()).min(MOST_SIDE.to_f64() / w.max(h))
+    loop {
+        let (across, down) = (std.num.max((w * scale).round_ties_even().to_u64(), 1), std.num.max((h * scale).round_ties_even().to_u64(), 1))
+        if canvas(across) * canvas(down) <= MEGAPIXEL { return pix.resized(picture, across, down, .Lanczos3) }
+        scale *= 0.995
+    }
+}
+priv fn mirrored(at: i64, size: i64, symmetric: bool) -> u64 {
+    if size == 1 { return 0 }
+    let period = if symmetric { 2 * size } else { 2 * size - 2 }
+    let place = (at % period + period) % period
+    (if place < size { place } else if symmetric { period - 1 - place } else { period - place }).to_u64()
+}

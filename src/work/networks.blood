@@ -1,4 +1,5 @@
-/// libtorch's networks: the detector, three recognizers, and LaMa, each loaded when a page first needs it.
+/// libtorch's networks: the detector, three recognizers, and LaMa, and the edit models beside them, each loaded when a page first
+/// needs it.
 namespace work
 
 struct Networks {
@@ -10,12 +11,13 @@ struct Networks {
     baberu: Vec<ocr.Baberu> = []
     hayai: Vec<ocr.Hayai> = []
     lama: Vec<inpaint.Lama> = []
+    editor: Vec<(inpaint.Editor, inpaint.Edits)> = []
 }
 
 /// How many crops a recognizer reads at once, which bounds the memory a page takes.
 priv const CROPS: u64 = 8
 
-fn Networks.settle(mut n: Networks, config: Option<pipeline.PipelineConfig>) needs { native.Torch } {
+fn Networks.settle(mut n: Networks, config: Option<pipeline.PipelineConfig>) needs { native.Torch, native.Sd } {
     let recognizer: Option<pipeline.Recognizer> = if config is .Some(c) { .Some(c.recognizer.model) } else { .None }
     if config is .None { while move n.detector.try_pop() is .Some(m) { m.drop() } }
     if !(config is .Some(c) && c.detector.style) { while move n.styles.try_pop() is .Some(m) { m.drop() } }
@@ -23,6 +25,7 @@ fn Networks.settle(mut n: Networks, config: Option<pipeline.PipelineConfig>) nee
     if recognizer != .Some(.BaberuOcr) { while move n.baberu.try_pop() is .Some(m) { m.drop() } }
     if recognizer != .Some(.HayaiOcr) { while move n.hayai.try_pop() is .Some(m) { m.drop() } }
     if !(config is .Some(c) && c.inpainter.model == .Lama) { while move n.lama.try_pop() is .Some(m) { m.drop() } }
+    if n.editor.len() > 0 && !(config is .Some(c) && c.inpainter.model.editor() == .Some(n.editor[0].0)) { while move n.editor.try_pop() is .Some((_, m)) { m.drop() } }
 }
 
 /// The folder of the model's `files` once they're here, and libtorch loaded.
@@ -85,21 +88,37 @@ fn Networks.recognize(mut n: Networks, l: Lanes, mut store: runtime.Store, job: 
     l.hand(.Networks, job, mut s, { now => if now.project.page(job.page) is .Some(p) { pipeline.recognized(p, model, texts) } else { [] } })?
 }
 
-fn Networks.inpaint(mut n: Networks, l: Lanes, mut store: runtime.Store, job: Job, mut s: scene.Session) needs { native.Torch, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError, scene.Error, Stopped } {
+fn Networks.inpaint(mut n: Networks, l: Lanes, mut store: runtime.Store, job: Job, mut s: scene.Session) needs { native.Torch, native.Sd, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError, scene.Error, Stopped } {
     let config = job.config.inpainter.clone()
     let .Some(work) = pipeline.cleaning(s, job.page, job.blocks)? else { return }
     l.tell(.Started(job.clone()))
     if work.needs_model() {
-        if config.model != .Lama { fail native.Failed { code: 1, message: "${config.model.name()} doesn't run in this version yet" } }
-        if n.lama.len() == 0 {
+        if config.model.editor() is .Some(editor) { n.edits(l, mut store, job, editor)? } else if n.lama.len() == 0 {
             let at = n.files(l, mut store, job, inpaint.LAMA_REPOSITORY, inpaint.LAMA_REVISION, ["lama-manga.safetensors"])?
             n.lama.push(inpaint.Lama.load("$at/lama-manga.safetensors", native.CPU, native.FLOAT)?)
         }
         for window in work.windows(config.model) {
+            native.diffusion_begin()
             if !l.goes(job.run) { fail Stopped {} }
             let .Some((picture, mask)) = work.shown(window) else { continue }
-            work.paste(window, config.model, n.lama[0].run(picture, mask)?)
+            let drawn = if config.model == .Lama { n.lama[0].run(picture, mask)? } else {
+                let edit = try { n.editor[0].1.run(picture, config.prompt, -1)? } catch { native.Failed { message, .. } => fail native.Failed { code: 1, message: "${config.model.name()} inference failed: $message" } }
+                edit ?? fail Stopped {}
+            }
+            work.paste(window, config.model, drawn)
         }
     }
     l.hand(.Networks, job, mut s, { now => if now.project.page(job.page) is .Some(p) { work.ops(p, config.model, config.prompt) } else { [] } })?
+}
+/// Loads the edit model, in place of another.
+priv fn Networks.edits(mut n: Networks, l: Lanes, mut store: runtime.Store, job: Job, editor: inpaint.Editor) needs { native.Sd, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
+    if n.editor.len() > 0 && n.editor[0].0 == editor { return }
+    while move n.editor.try_pop() is .Some((_, m)) { m.drop() }
+    store.diffusion({ t => l.moved(t, job.run) })?
+    let paths: Vec<str> = []
+    for from in editor.sources() {
+        let at = store.files(runtime.Repository { id: from.repository.clone(), commit: from.commit.clone() }, from.files, { t => l.moved(t, job.run) })?
+        for file in from.files { paths.push("$at/$file") }
+    }
+    n.editor.push((editor, editor.load(paths, runtime.GPU)?))
 }

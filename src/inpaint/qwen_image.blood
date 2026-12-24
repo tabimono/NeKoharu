@@ -1,0 +1,61 @@
+/// Qwen-Image 2.1 Turbo's editing, and ChatR Labs' Uncensored Omni fine-tune of Qwen-Image 2.1 with their 8-step Turbo LoRA.
+/// Both follow diffusers' `QwenImage21Pipeline`, flow-matching Euler steps without guidance:
+/// https://github.com/huggingface/diffusers/blob/74fb49b5506a6960d55de0f7e6f4e0631213dc63/src/diffusers/pipelines/qwenimage21/pipeline_qwenimage21.py
+/// Turbo as its checkpoint configures it, through the 8 sigmas it saves:
+/// https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/fc13ba1986fcb905854dc8de2f52eee395f49b5b/model_index.json
+/// and the fine-tune as its card runs the LoRA, with 2.1's scheduler without its terminal stretch (`shift_terminal=None`):
+/// https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized/blob/79d823a994650dd1d9ba3222f2950a4cc088570a/README.md
+/// On a cover title over art and a manga panel, their 4-step LoRA left lettering or drew speech bubbles where this one didn't.
+namespace inpaint
+
+/// The text encoder, whose projector reads the picture, and the VAE are 2.1's for both; the earlier Qwen-Image and Wan 2.2 VAEs
+/// don't stand in for it.
+fn qwen_sources(uncensored: bool) -> Vec<Source> {
+    let all: Vec<Source> = [
+        if uncensored { source("chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized", "79d823a994650dd1d9ba3222f2950a4cc088570a", ["qwen-image-2.1-step90000-Q4_K_M.gguf"]) } else {
+            source("unsloth/Qwen-Image-2.1-Turbo-GGUF", "bd53e520a64472adaff780da0b2f2d7eb1605e30", ["qwen-image-2.1-turbo-Q4_K_M.gguf"])
+        },
+        source("Comfy-Org/Qwen-Image-2.1", "aacf31a6d48e707f352ecba714cee0680da3479b", ["vae/qwen_image_2.1_vae_bf16.safetensors"]),
+        source(QWEN_VL, QWEN_VL_COMMIT, [QWEN_VL_FILE, "mmproj-Qwen3VL-8B-Instruct-F16.gguf"]),
+    ]
+    if uncensored { all.push(source("chatrlabs/Qwen-Image-2.1-Uncensored-Omni-LoRA-v0.1", "63a5339deed64c829baef5600c8c199c64d18a58", ["chatrlabs-omni-turbo-8step-fp32.safetensors"])) }
+    all
+}
+/// Qwen's own GGUF of the Qwen3-VL 8B text encoder.
+const QWEN_VL: str = "Qwen/Qwen3-VL-8B-Instruct-GGUF"
+const QWEN_VL_COMMIT: str = "f982a07559d4a2f6c8744d840bf6fccab30eea96"
+const QWEN_VL_FILE: str = "Qwen3VL-8B-Instruct-Q4_K_M.gguf"
+
+/// Turbo's `sample_sigmas`, and the terminal zero diffusers' scheduler appends.
+priv const SIGMAS: [f32; 9] = [1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0.0]
+priv const QWEN_STEPS: u64 = 8
+
+/// The picture is drawn at its own size, at most a megapixel, on the grid of the VAE's 16× downscale by 2×2 patches. One resize
+/// feeds both the text encoder and the VAE.
+fn Edits.qwen(e: Edits, picture: pix.Grid<pix.Rgb>, prompt: str, seed: i64) -> Option<pix.Grid<pix.Rgb>> needs { native.Sd, native.C } fails { native.Failed } {
+    let side = (picture.w.to_f64() * picture.h.to_f64()).sqrt().min(1024.0).round()
+    // `calculate_dimensions`, each side rounded as Python's `round` rounds.
+    let ratio = picture.w.to_f64() / picture.h.to_f64()
+    let across = (side * side * ratio).sqrt()
+    let (w, h) = ((across / 32.0).round_ties_even().to_u64() * 32, (across / ratio / 32.0).round_ties_even().to_u64() * 32)
+    if w == 0 || h == 0 { fail native.Failed { code: 1, message: "height and width must be at least 32" } }
+    let sigmas = if e.model == .QwenImageUncensored { shifted(w, h) } else { SIGMAS.to_vec() }
+    e.drawn(pix.resized(picture, w, h, .Lanczos3), prompt, native.Drawing { steps: QWEN_STEPS.to_i32(), sigmas, lora: e.lora.clone(), tile: TILE, seed })?
+}
+/// The LoRA's schedule for a `w` × `h` output and the terminal zero: `np.linspace(1, 1 / STEPS, STEPS)` shifted by
+/// `calculate_shift` of the output's latent tokens, one per 16×16 pixels, in 2.1's scheduler. stable-diffusion.cpp's own 2.1
+/// schedule also stretches it to 2.1's `shift_terminal` of 0.02, which the LoRA wasn't distilled for.
+priv fn shifted(w: u64, h: u64) -> Vec<f32> {
+    // 2.1's `base_image_seq_len`, `max_image_seq_len`, `base_shift`, and `max_shift`.
+    let (base_tokens, max_tokens, base_shift, max_shift): (f64, f64, f64, f64) = (256.0, 8192.0, 0.5, 0.9)
+    let tokens = ((w / 16) * (h / 16)).to_f64()
+    let slope = (max_shift - base_shift) / (max_tokens - base_tokens)
+    let mu = tokens * slope + base_shift - slope * base_tokens
+    let out: Vec<f32> = []
+    for step in 0..QWEN_STEPS {
+        let t = 1.0 - step.to_f64() / QWEN_STEPS.to_f64()
+        out.push((mu.exp() / (mu.exp() + (1.0 / t - 1.0))).to_f32())
+    }
+    out.push(0.0)
+    out
+}

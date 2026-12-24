@@ -9,9 +9,10 @@ namespace pipeline
 pub fn Inpainter.name(i: Inpainter) -> str {
     match i { .Lama => "LaMa", .Flux3Klein => "FLUX.3 Klein", .QwenImage => "Qwen-Image 2.1 Turbo", .QwenImageUncensored => "Qwen-Image 2.1 Uncensored", .Ideogram46 => "Ideogram 4.6 dev" }
 }
-/// Whether it's a generative edit model, which redraws the whole image rather than only the mask, so all of what it drew is
-/// worth keeping.
-pub fn Inpainter.generative(i: Inpainter) -> bool { i != .Lama }
+/// The edit model it is, which redraws the whole image rather than only the mask, so all of what it drew is worth keeping.
+pub fn Inpainter.editor(i: Inpainter) -> Option<inpaint.Editor> {
+    match i { .Lama => .None, .Flux3Klein => .Some(.Flux3Klein), .QwenImage => .Some(.QwenImage), .QwenImageUncensored => .Some(.QwenImageUncensored), .Ideogram46 => .Some(.Ideogram46) }
+}
 /// The longest side of a window it redraws in one pass. Past it LaMa crops around each masked region and runs once for each.
 pub fn Inpainter.pass(i: Inpainter) -> i64 { if i == .Lama { inpaint.WHOLE.to_i64() } else { 4294967295 } }
 
@@ -126,12 +127,23 @@ priv fn Cleaning.own(c: Cleaning, window: Window) -> pix.Grid<u8> {
     }
     out
 }
+/// `drawn` fitted back to the window: at its size, since an edit model draws on its own grid, then moved onto the window's art and
+/// into its tones, both measured away from the mask, where the model was to leave the window as it is. A drawing that left it so,
+/// as LaMa's does, has nothing to fit.
+priv fn Cleaning.fitted(c: Cleaning, window: Window, drawn: pix.Grid<pix.Rgb>) -> pix.Grid<pix.Rgb> {
+    let (picture, mask) = (cut(c.picture, window.rect), cut(c.mask, window.rect))
+    let sized = pix.lanczos(drawn, picture.w, picture.h)
+    let kept = true
+    for i in 0..mask.data.len() { kept = kept && (mask.data[i] != 0 || sized.data[i] == picture.data[i]) }
+    if kept { sized } else { matched(picture, aligned(picture, sized, mask), mask) }
+}
 /// Pastes what the model made of the window under its letterings' masks; an edit model's is kept whole besides.
-pub fn Cleaning.paste(mut c: Cleaning, window: Window, model: Inpainter, move redrawn: pix.Grid<pix.Rgb>) {
+pub fn Cleaning.paste(mut c: Cleaning, window: Window, model: Inpainter, drawn: pix.Grid<pix.Rgb>) {
+    let redrawn = c.fitted(window, drawn)
     let own = c.own(window)
     let (x, y) = (window.rect.x.to_u64(), window.rect.y.to_u64())
     for i in 0..own.data.len() { if own.data[i] != 0 { c.picture.put(x + i % own.w, y + i / own.w, redrawn.data[i]) } }
-    if model.generative() { c.drawn.push((window.clone(), redrawn)) }
+    if model.editor() is .Some(_) { c.drawn.push((window.clone(), redrawn)) }
 }
 
 /// The ops replacing each block's clean-up and recording what made it. A block detected again since holds another clean-up,

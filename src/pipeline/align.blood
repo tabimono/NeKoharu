@@ -1,0 +1,189 @@
+/// A model's drawing moved onto the window it redrew. Qwen-Image redraws the whole window a little scaled and shifted, a few
+/// pixels by the window's edge, so its fill met the scan's lines with a step at the mask's contour. The motion is measured
+/// where the drawing should match the window, away from the mask, as one affine map for the window, and the drawing is warped
+/// by it. A drawing that already sits on the window, as FLUX.3's does, comes back as it was.
+///
+/// The map is fitted by Gauss-Newton steps, coarse to fine, on images normalised to their local contrast so an edit's tone
+/// shift doesn't read as motion, with each pixel weighted down by how badly it matches, so what the model changed rather than
+/// moved doesn't pull the fit.
+namespace pipeline
+
+/// How far from the mask a pixel must be to count as one the drawing should match.
+priv const CLEAR: u8 = 8
+/// The reach of the local contrast the images are normalised to, as a Gaussian's sigma.
+priv const CONTRAST: f32 = 4.0
+/// The grey levels of spread below which a patch counts as flat, so paper's noise doesn't read as detail.
+priv const EVEN: f32 = 16.0
+/// The shorter side below which no coarser level is made.
+priv const COARSEST: u64 = 32
+/// Gauss-Newton steps at each level, at most.
+priv const STEPS: u64 = 12
+/// The share of the mismatch away from the mask a warp must remove to be worth making.
+priv const GAIN: f32 = 0.05
+/// The most a warp may move a pixel, past which the fit has locked onto something else.
+priv const FARTHEST: f64 = 24.0
+
+/// One size of the window, the drawing, and where they should match.
+priv struct Level { window: pix.Grid<f32>, drawn: pix.Grid<f32>, kept: pix.Grid<f32> }
+
+/// Where a level's pixels sit in the window's own: its centre, half its longer side, and how many of the window's pixels each
+/// of the level's spans. A motion `[a, b, c, d, e, f]` moves a pixel at `x`, `y` by `a x + b y + c` across and `d x + e y + f`
+/// down, in the window's pixels, with `x` and `y` measured from its centre in half its longer side.
+@derive(Copy) priv struct Frame { x: f32, y: f32, half: f32, scale: f32 }
+priv fn frame(w: u64, h: u64, scale: f32) -> Frame { Frame { x: (w.to_f32() - 1.0) / 2.0, y: (h.to_f32() - 1.0) / 2.0, half: std.num.max(w, h).to_f32() / 2.0, scale } }
+priv fn Frame.across(f: Frame, x: f32) -> f64 { ((((x + 0.5) * f.scale - 0.5) - f.x) / f.half).to_f64() }
+priv fn Frame.down(f: Frame, y: f32) -> f64 { ((((y + 0.5) * f.scale - 0.5) - f.y) / f.half).to_f64() }
+/// Where `motion` moves the level's pixel at `x`, `y`.
+priv fn Frame.moved(f: Frame, m: Vec<f64>, x: f32, y: f32) -> (f32, f32) {
+    let (px, py, scale) = (f.across(x), f.down(y), f.scale.to_f64())
+    (x + ((m[0] * px + m[1] * py + m[2]) / scale).to_f32(), y + ((m[3] * px + m[4] * py + m[5]) / scale).to_f32())
+}
+
+/// `drawn` warped onto `window`, as measured away from `mask`, or as it came when it already sits there.
+pub fn aligned(window: pix.Grid<pix.Rgb>, drawn: pix.Grid<pix.Rgb>, mask: pix.Grid<u8>) -> pix.Grid<pix.Rgb> {
+    let .Some(motion) = measured(window, drawn, mask) else { return drawn.clone() }
+    let f = frame(window.w, window.h, 1.0)
+    pix.warped(drawn, { x, y => f.moved(motion, x, y) })
+}
+
+/// The motion taking `window`'s pixels to `drawn`'s, or `None` when moving `drawn` by it wouldn't bring it closer.
+priv fn measured(window: pix.Grid<pix.Rgb>, drawn: pix.Grid<pix.Rgb>, mask: pix.Grid<u8>) -> Option<Vec<f64>> {
+    let (w, h) = (window.w, window.h)
+    if std.num.min(w, h) < 4 * COARSEST { return .None }
+    let near = pix.dilate(mask, .LInf, CLEAR)
+    let away: Vec<f32> = [if v == 0 { 1.0 } else { 0.0 } for v in near.data]
+    // From half size down: one map for the window is held as well by a quarter of its pixels.
+    let levels: Vec<Level> = [Level { window: halved(normalized(window)), drawn: halved(normalized(drawn)), kept: halved(pix.Grid { w, h, data: away }) }]
+    while true {
+        let last = levels.len() - 1
+        if std.num.min(levels[last].window.w, levels[last].window.h) < 2 * COARSEST { break }
+        levels.push(Level { window: halved(levels[last].window), drawn: halved(levels[last].drawn), kept: halved(levels[last].kept) })
+    }
+    let still: Vec<f64> = Vec.filled(6, 0.0)
+    let motion = still.clone()
+    for i in 0..levels.len() {
+        let level = levels.len() - 1 - i
+        refine(frame(w, h, (2u64 << level).to_f32()), levels[level], mut motion)
+    }
+    let half = frame(w, h, 2.0)
+    let (before, after) = (mismatch(half, levels[0], still), mismatch(half, levels[0], motion))
+    let whole = frame(w, h, 1.0)
+    let farthest: f64 = 0.0
+    for (x, y) in [(0.0f32, 0.0f32), ((w - 1).to_f32(), 0.0f32), (0.0f32, (h - 1).to_f32()), ((w - 1).to_f32(), (h - 1).to_f32())] {
+        let (px, py) = (whole.across(x), whole.down(y))
+        let (across, down) = (motion[0] * px + motion[1] * py + motion[2], motion[3] * px + motion[4] * py + motion[5])
+        farthest = farthest.max((across * across + down * down).sqrt())
+    }
+    if before > 0.0 && after <= before * (1.0 - GAIN) && farthest <= FARTHEST { .Some(motion) } else { .None }
+}
+
+/// `motion` refined by Gauss-Newton steps on one level's pixels.
+priv fn refine(f: Frame, level: Level, mut motion: Vec<f64>) {
+    let (w, h, scale) = (level.window.w, level.window.h, f.scale.to_f64())
+    let now = motion.clone()
+    for _ in 0..STEPS {
+        let moved = pix.warped_field(level.drawn, { x, y => f.moved(now, x, y) })
+        let normal: Vec<f64> = Vec.filled(36, 0.0)
+        let target: Vec<f64> = Vec.filled(6, 0.0)
+        for y in 0..h { for x in 0..w {
+            let at = y * w + x
+            let weight = level.kept.data[at]
+            if weight == 0.0 { continue }
+            let error = moved.data[at] - level.window.data[at]
+            // The gradient both images share once aligned.
+            let (ox, oy) = gradient(level.window, x, y)
+            let (wx, wy) = gradient(moved, x, y)
+            let (gx, gy) = (0.5 * (ox + wx).to_f64(), 0.5 * (oy + wy).to_f64())
+            let (px, py) = (f.across(x.to_f32()), f.down(y.to_f32()))
+            let slope = [gx * px / scale, gx * py / scale, gx / scale, gy * px / scale, gy * py / scale, gy / scale]
+            let share = (weight / (1.0 + error * error)).to_f64()
+            for row in 0..6u64 {
+                for column in 0..6u64 { normal[row * 6 + column] += share * slope[row] * slope[column] }
+                target[row] -= share * slope[row] * error.to_f64()
+            }
+        } }
+        // Damped toward no step, so a level with little to hold a parameter leaves it as the coarser level had it.
+        for row in 0..6u64 { normal[row * 7] = normal[row * 7] * 1.01 + 0.000000001 }
+        let .Some(step) = solved(normal, target) else { break }
+        let small = true
+        for i in 0..6u64 {
+            now[i] += step[i]
+            small = small && step[i].abs() < 0.01
+        }
+        if small { break }
+    }
+    motion = now
+}
+
+/// The mean mismatch between the window and the drawing moved by `motion`, on the pixels kept, each bounded so a changed pixel
+/// counts once.
+priv fn mismatch(f: Frame, level: Level, motion: Vec<f64>) -> f32 {
+    let moved = pix.warped_field(level.drawn, { x, y => f.moved(motion, x, y) })
+    let (total, weight) = (0.0f32, 0.0f32)
+    for i in 0..moved.data.len() {
+        let (error, kept) = (moved.data[i] - level.window.data[i], level.kept.data[i])
+        total += kept * error * error / (1.0 + error * error)
+        weight += kept
+    }
+    if weight > 0.0 { total / weight } else { 0.0 }
+}
+
+/// `a x = b` for a 6 × 6 `a`, by Gaussian elimination with partial pivoting, or `None` when it's singular.
+priv fn solved(a: Vec<f64>, b: Vec<f64>) -> Option<Vec<f64>> {
+    let (a, b) = (a.clone(), b.clone())
+    for column in 0..6u64 {
+        let pivot = column
+        for row in column..6 { if a[row * 6 + column].abs() >= a[pivot * 6 + column].abs() { pivot = row } }
+        if a[pivot * 6 + column].abs() < 0.000000000001 { return .None }
+        if pivot != column {
+            for k in 0..6u64 {
+                let held = a[column * 6 + k]
+                a[column * 6 + k] = a[pivot * 6 + k]
+                a[pivot * 6 + k] = held
+            }
+            let held = b[column]
+            b[column] = b[pivot]
+            b[pivot] = held
+        }
+        for row in column + 1..6 {
+            let factor = a[row * 6 + column] / a[column * 6 + column]
+            for k in column..6 { a[row * 6 + k] -= factor * a[column * 6 + k] }
+            b[row] -= factor * b[column]
+        }
+    }
+    let x: Vec<f64> = Vec.filled(6, 0.0)
+    for up in 0..6u64 {
+        let row = 5 - up
+        let rest: f64 = 0.0
+        for k in row + 1..6 { rest += a[row * 6 + k] * x[k] }
+        x[row] = (b[row] - rest) / a[row * 7]
+    }
+    .Some(x)
+}
+
+/// The central difference at `x`, `y`, one-sided at the edges.
+priv fn gradient(g: pix.Grid<f32>, x: u64, y: u64) -> (f32, f32) {
+    let (left, right) = (if x > 0 { x - 1 } else { 0 }, std.num.min(x + 1, g.w - 1))
+    let (up, below) = (if y > 0 { y - 1 } else { 0 }, std.num.min(y + 1, g.h - 1))
+    let (wide, tall) = (std.num.max(right - left, 1).to_f32(), std.num.max(below - up, 1).to_f32())
+    ((g.at(right, y) - g.at(left, y)) / wide, (g.at(x, below) - g.at(x, up)) / tall)
+}
+
+/// The grey levels less their local mean, over their local spread, so a tone or contrast shift leaves the result as it was.
+priv fn normalized(picture: pix.Grid<pix.Rgb>) -> pix.Grid<f32> {
+    let (w, h) = (picture.w, picture.h)
+    let grey: Vec<f32> = [luma(c.r.to_f32(), c.g.to_f32(), c.b.to_f32()) for c in picture.data]
+    let mean = pix.blurred_field(pix.Grid { w, h, data: grey.clone() }, CONTRAST)
+    let away: Vec<f32> = [grey[i] - mean.data[i] for i in 0..grey.len()]
+    let spread = pix.blurred_field(pix.Grid { w, h, data: [d * d for d in away] }, CONTRAST)
+    pix.Grid { w, h, data: [away[i] / spread.data[i].sqrt().max(EVEN) for i in 0..away.len()] }
+}
+fn luma(r: f32, g: f32, b: f32) -> f32 { 0.299 * r + 0.587 * g + 0.114 * b }
+
+/// `g` at half its size, each pixel the mean of the four it covers.
+priv fn halved(g: pix.Grid<f32>) -> pix.Grid<f32> {
+    let (w, h) = (g.w / 2, g.h / 2)
+    let data: Vec<f32> = Vec.with_capacity(w * h)
+    for y in 0..h { for x in 0..w { data.push(0.25 * (g.at(2 * x, 2 * y) + g.at(2 * x + 1, 2 * y) + g.at(2 * x, 2 * y + 1) + g.at(2 * x + 1, 2 * y + 1))) } }
+    pix.Grid { w, h, data }
+}

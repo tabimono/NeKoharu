@@ -1,0 +1,31 @@
+/// Drawings fitted back to their windows against the reference: `compare fits DIR`, with DIR written by its `fits` example.
+namespace compare
+
+pub fn fits_match(dir: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    for i in 0..100u64 {
+        let .Some(window) = shot("$dir/$i.window.rgb") else { break }
+        let (.Some(drawn), .Some(shown), .Some(fitted)) = (shot("$dir/$i.drawn.rgb"), shot("$dir/$i.mask.rgb"), shot("$dir/$i.fitted.rgb")) else { break }
+        let (.Some(moved), .Some(out)) = (shot("$dir/$i.aligned.rgb"), shot("$dir/$i.out.rgb")) else { break }
+        let mask = pix.Grid<u8> { w: shown.w, h: shown.h, data: [c.r for c in shown.data] }
+        let start = std.sys.Clock.now()
+        let resized = pix.lanczos(drawn, window.w, window.h)
+        let aligned = pipeline.aligned(window, fitted, mask)
+        let mid = std.sys.Clock.now()
+        let matched = pipeline.matched(window, moved, mask)
+        let end = std.sys.Clock.now()
+        std.sys.Stdio.eprintln("$i: resized ${strayed(resized, fitted)}, aligned ${strayed(aligned, moved)}, ${(mid - start) / 1000000} ms, matched ${strayed(matched, out)}, ${(end - mid) / 1000000} ms")
+    }
+}
+fn shot(path: str) -> Option<pix.Grid<pix.Rgb>> needs { std.sys.Fs } { (try picture(path)).ok() }
+/// How many pixels of two pictures differ, and by how much at most.
+fn strayed(have: pix.Grid<pix.Rgb>, want: pix.Grid<pix.Rgb>) -> str {
+    if have.w != want.w || have.h != want.h { return "${have.w} x ${have.h}, not ${want.w} x ${want.h}" }
+    let (off, most): (u64, u8) = (0, 0)
+    for i in 0..want.data.len() {
+        let (a, b) = (want.data[i], have.data[i])
+        let far = std.num.max(std.num.max(pix.apart(a.r, b.r), pix.apart(a.g, b.g)), pix.apart(a.b, b.b))
+        if far > 0 { off += 1 }
+        most = std.num.max(most, far)
+    }
+    if off == 0 { "same" } else { "$off of ${want.data.len()} off by $most at most" }
+}

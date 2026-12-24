@@ -2,7 +2,7 @@ namespace compare
 
 pub fn main() needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random } {
     let args = std.os.args()
-    provide { native.C, native.Torch, native.Llama, std.tasks.PoolTasks } {
+    provide { native.C, native.Torch, native.Sd, native.Llama, std.tasks.PoolTasks } {
     if args[0] == "ask" {
         asks_match(args[1], args[2], args[3] == "1", args[4], args[5], args[6])
         return
@@ -45,6 +45,14 @@ pub fn main() needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Stdio, s
     }
     if args[0] == "pictures" {
         pictures_match(args[1], args[2])
+        return
+    }
+    if args[0] == "fits" {
+        fits_match(args[1])
+        return
+    }
+    if args[0] == "edits" {
+        edits_match(args[1], args[2], 7)
         return
     }
     if args[0] == "stages" {
