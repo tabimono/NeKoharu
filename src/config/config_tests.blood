@@ -1,0 +1,31 @@
+namespace config
+
+@derive(Eq, Show, Default, std.Json) priv struct Inner { low: Option<f32> = .None, high: Option<f32> = .None }
+@derive(Eq, Show, Default, std.Json) priv struct Section { name: str = "a", count: i64 = 3, on: bool = false, inner: Inner = Inner {} }
+
+priv fn of(text: str) -> File { File { path: "", text: text.clone() } }
+
+test "a value that doesn't read is its default, and the rest are kept" {
+    let f = of("[other]\nname = \"z\"\n\n[part]\nname = \"b\"\ncount = \"many\"\nold = 1\n[part.inner]\nlow = 0.5\nhigh = 2.0\n")
+    let own = f.section("part", Section {}, { s => s.inner.high is .None })
+    assert own == Section { name: "b", inner: Inner { low: .Some(0.5) } }
+    assert f.section("none", Section {}, { _ => true }) == Section {}
+}
+
+test "only what changed is written, and a default leaves the file" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/s")?
+        std.sys.write_text("/s/config.toml", "# mine\n[part]\ncount = 4 # four\n")?
+        let f = File.open("/s")?
+        let was = f.section("part", Section {}, { _ => true })
+        let now = was.clone()
+        now.name = "say \"hi\"\nthere"
+        now.inner.low = .Some(0.25)
+        now.count = 3
+        f.update("part", Section {}, was, now)?
+        assert !f.text.contains("count") && f.text.contains("# mine") && !f.text.contains("on")
+        assert File.open("/s")?.section("part", Section {}, { _ => true }) == now
+        f.update("part", Section {}, now, Section {})?
+        assert File.open("/s")?.section("part", Section {}, { _ => true }) == Section {}
+    }
+}

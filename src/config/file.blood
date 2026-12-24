@@ -1,0 +1,104 @@
+/// The settings file. A key nobody changed stays out of it, so a default can change, and its comments and the keys this
+/// version doesn't know stay as they are.
+namespace config
+
+pub struct File { path: str, text: str = "" }
+
+/// Why the settings can't be read or written.
+@derive(Eq, Show) pub struct Bad { pub message: str }
+
+/// The settings in `folder`, such as `~/.koharu`; none before anything is set.
+pub fn File.open(folder: str) -> File needs { std.sys.Fs } fails { Bad } {
+    let f = File { path: "$folder/config.toml" }
+    f.read()?
+    f
+}
+priv fn File.read(mut f: File) needs { std.sys.Fs } fails { Bad } {
+    f.text = try { if std.sys.Fs.exists(f.path)? { std.sys.Fs.read_text(f.path)? } else { "" } } catch { _ => fail Bad { message: "${f.path} can't be read" } }
+    if (try toml.parse(f.text)) is .Err(e) { fail Bad { message: "${f.path}: ${e.msg} at line ${e.line}" } }
+}
+
+/// The table `name` as a `T`, whose defaults are `base`. A value that doesn't read as one, such as a removed model's id, or
+/// that `fits` refuses, reads as its default.
+pub fn File.section<T: std.Json + std.Clone>(f: File, name: str, base: T, fits: T -> bool) -> T {
+    let .Ok(root) = try toml.parse(f.text) else { return base.clone() }
+    let .Some(table) = root.get_table(name) else { return base.clone() }
+    let kept: Vec<(Vec<str>, str)> = []
+    let all: Vec<(Vec<str>, str)> = []
+    leaves(table, [], mut all)
+    for leaf in all { if (try std.json.decode<T>(tree([leaf.clone()], []))) is .Ok(own) && fits(own) { kept.push(leaf.clone()) } }
+    std.json.decode<T>(tree(kept, [])) ?? base.clone()
+}
+
+/// Every value under `at` that isn't a table, with the keys that lead to it, as JSON.
+priv fn leaves(at: toml.Value, path: Vec<str>, mut out: Vec<(Vec<str>, str)>) {
+    let .Table { entries } = at else {
+        out.push((path.clone(), toml.encode_json(at, false)))
+        return
+    }
+    for e in entries {
+        let own = path.clone()
+        own.push(e.key.clone())
+        leaves(e.value, own, mut out)
+    }
+}
+/// The JSON object the leaves under `path` make.
+priv fn tree(all: Vec<(Vec<str>, str)>, path: Vec<str>) -> str {
+    let (parts, seen): (Vec<str>, Vec<str>) = ([], [])
+    for (keys, value) in all {
+        if keys.len() <= path.len() || [keys[i].clone() for i in 0..path.len()] != path { continue }
+        let key = keys[path.len()].clone()
+        if seen.contains(key) { continue }
+        seen.push(key.clone())
+        let own = path.clone()
+        own.push(key.clone())
+        parts.push("${std.json.encode(key)}:${if keys.len() == own.len() { value.clone() } else { tree(all, own) }}")
+    }
+    "{${std.text.join(parts, ",")}}"
+}
+
+/// Writes what differs between `before` and `after` into the table `name` as the file holds it now. A key set back to its
+/// default in `base` leaves the file.
+pub fn File.update<T: std.Json>(mut f: File, name: str, base: T, before: T, after: T) needs { std.sys.Fs } fails { Bad } {
+    let (was, now, own): (Vec<(Vec<str>, str)>, Vec<(Vec<str>, str)>, Vec<(Vec<str>, str)>) = ([], [], [])
+    spread(std.json.encode(before), mut was)
+    spread(std.json.encode(after), mut now)
+    spread(std.json.encode(base), mut own)
+    let folder = f.path[..f.path.len() - "/config.toml".len()].clone()
+    let done: Option<str> = .None
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.with_lock("$folder/.config.toml.lock", .Exclusive) { =>
+            f.read()?
+            let text = f.text.clone()
+            for i in 0..now.len() {
+                if was[i].1 == now[i].1 { continue }
+                let path = "$name.${std.text.join(now[i].0, ".")}"
+                text = if now[i].1 == own[i].1 { toml.delete_path_with(text, path, true, .V1_1)? } else { toml.set_value(text, path, literal(now[i].1))? }
+            }
+            let stage = "$folder/.config.toml.new"
+            let bytes: [u8] = text
+            std.sys.Fs.write(stage, bytes.to_vec())?
+            std.sys.Fs.rename(stage, f.path)?
+            f.text = text
+        }?
+    } catch {
+        Bad { message } => fail Bad { message: message.clone() }
+        _ => fail Bad { message: "${f.path} can't be written" }
+    }
+}
+/// The values of a JSON object as `leaves` gives them, each key of it there, so two of the same type line up.
+priv fn spread(json: str, mut out: Vec<(Vec<str>, str)>) { if (try std.json.Value.parse_bytes(json)) is .Ok(v) { walk(v, [], mut out) } }
+priv fn walk(at: std.json.Value, path: Vec<str>, mut out: Vec<(Vec<str>, str)>) {
+    let .Object { keys, values } = at else {
+        out.push((path.clone(), std.json.encode(at)))
+        return
+    }
+    for i in 0..keys.len() {
+        let own = path.clone()
+        own.push(keys[i].clone())
+        walk(values[i], own, mut out)
+    }
+}
+/// A JSON value that isn't an object as TOML writes it, which is the same but for a string's escapes.
+priv fn literal(json: str) -> str { if (try std.json.decode<str>(json)) is .Ok(text) { toml.format_toml_string(text) } else { json.clone() } }

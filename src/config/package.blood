@@ -1,0 +1,6 @@
+/// Koharu's settings: `config.toml` in the user's folder, a table for each part of the app that has any.
+Package {
+    name: "config"
+    caps: [.Fs]
+    deps: [Dep { name: "toml", source: .Blood }]
+}
