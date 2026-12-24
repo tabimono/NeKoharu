@@ -1,0 +1,4 @@
+Workspace {
+    members: ["src/*", "vendor/ui", "vendor/ui/*"]
+    toolchain: "0.0.21"
+}

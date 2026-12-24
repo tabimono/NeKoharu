@@ -1,0 +1,11 @@
+/// The C functions, and results copied out of them. A result is one block of bytes, so each call
+/// crosses into C a fixed number of times however much it returns.
+namespace native
+
+pub shareable extern service C {
+    fn probe(host: u64, slot: u64, w: u32, h: u32) -> u64 = "kh_probe";
+    fn res_code(res: i64) -> i32 = "kh_res_code";
+    fn res_len(res: i64) -> i64 = "kh_res_len";
+    fn res_copy(res: i64, mut out: [u8]) -> () = "kh_res_copy";
+    fn res_free(res: i64) -> () = "kh_res_free";
+}

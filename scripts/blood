@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# The pinned Blood toolchain inside the build image.
+# Usage: scripts/blood check | test [NAME] | build app.main -o out/koharu
+#        scripts/blood --in COMMAND...    runs a command in that image
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=localhost/koharu-blood:1
+version=0.0.21
+home="$HOME/.blood" cache="${XDG_CACHE_HOME:-$HOME/.cache}/koharu-build"
+store="$PWD/.blood"
+podman image exists "$image" || podman build --platform linux/amd64 -t "$image" - < ci/blood.Dockerfile >&2
+mkdir -p "$cache" "$store"
+[ -x "$home/toolchains/v$version/blood" ] || "$home/bin/blood" toolchain install "$version" >&2
+gpu=(); [ -d /dev/dri ] && gpu=(--device /dev/dri)
+run() {
+  podman run --rm --init "${gpu[@]}" --network host --shm-size 1g -v "$home:/root/.blood" -v "$cache:/root/.cache" -v "$PWD:/work" -w /work \
+    -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e 'GIT_CONFIG_VALUE_0=*' "$image" "$@"
+}
+if [ -f package.lock ] && ! cmp -s package.lock "$store/fetched.lock"; then
+  run "/root/.blood/toolchains/v$version/blood" pkg fetch >&2
+  cp package.lock "$store/fetched.lock"
+fi
+if [ "${1:-}" = --in ]; then shift; else set -- "/root/.blood/toolchains/v$version/blood" "$@"; fi
+run "$@"
