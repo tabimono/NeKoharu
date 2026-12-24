@@ -1,0 +1,229 @@
+/// LaMa inpainting, run as IOPaint runs it: Big-LaMa's FFC ResNet generator, fine-tuned on manga, given the masked regions of a
+/// page.
+///
+/// The network follows `saicinpainting/training/modules/ffc.py#L49-L369` and `configs/training/big-lama.yaml` of
+/// https://github.com/advimman/lama/tree/786f5936b27fb3dacd2b1ad799e4de968ea697e7, what runs around it
+/// `iopaint/model/base.py#L57-L192` and `iopaint/helper.py#L187-L267` of
+/// https://github.com/Sanster/IOPaint/tree/61a759fb3f332bacdce8b2813f4837495c9b86e0.
+namespace inpaint
+
+pub const LAMA_REPOSITORY: str = "mayocream/lama-manga";
+pub const LAMA_REVISION: str = "f91c85b26913b3e83f9877867b4c336da3675238";
+/// The longest side LaMa redraws whole; a larger image goes a crop around each masked region at a time, as IOPaint's
+/// `InpaintModel` does.
+pub const WHOLE: u64 = 800;
+/// The crop's margin around a masked region.
+priv const MARGIN: i64 = 128;
+
+pub struct Lama {
+    place: native.Place
+    kind: native.Kind
+    initial: Block
+    down: Vec<Block>
+    blocks: Vec<(Block, Block)>
+    up: Vec<(native.Tensor, native.Tensor, nn.BatchNorm)>
+    last: nn.Conv
+    owned: Vec<native.Tensor>
+}
+
+pub fn Lama.load(weights: str, place: native.Place, kind: native.Kind) -> Lama needs { native.Torch, native.C } fails { native.Failed } {
+    let w = nn.Weights.open(weights, place, kind)?
+    let initial = block(mut w, "model.1", 4, 0, 64, 0, 7, 1, 0)
+    let down = [block(mut w, "model.2", 64, 0, 128, 0, 3, 2, 1), block(mut w, "model.3", 128, 0, 256, 0, 3, 2, 1), block(mut w, "model.4", 256, 0, 512, 384, 3, 2, 1)]
+    let blocks = [(block(mut w, "model.$i.conv1", 512, 384, 512, 384, 3, 1, 1), block(mut w, "model.$i.conv2", 512, 384, 512, 384, 3, 1, 1)) for i in 5..23]
+    let up: Vec<(native.Tensor, native.Tensor, nn.BatchNorm)> = []
+    for i in 0..3i64 {
+        let inputs: i64 = if i == 0 { 512 } else if i == 1 { 256 } else { 128 }
+        let (at, next) = (24 + i * 3, 25 + i * 3)
+        up.push((w.take("model.$at.weight", [inputs, inputs / 2, 3, 3]), w.take("model.$at.bias", [inputs / 2]), w.batch_norm("model.$next", inputs / 2, 0.00001)))
+    }
+    let last = w.conv("model.34", 64, 3, 7, nn.Moves {})
+    let owned = w.finish()?
+    Lama { place, kind, initial, down: down.to_vec(), blocks, up, last, owned }
+}
+pub fn Lama.drop(move l: Lama) needs { native.Torch } { for t in l.owned { t.drop() } }
+
+/// `picture` repainted where `mask`, as large, is white, IOPaint's `InpaintModel.__call__` at its defaults: a page over
+/// `WHOLE` pixels on its long side goes a crop at a time.
+pub fn Lama.run(l: Lama, picture: pix.Grid<pix.Rgb>, mask: pix.Grid<u8>) -> pix.Grid<pix.Rgb> needs { native.Torch, native.C } fails { native.Failed } {
+    if picture.w != mask.w || picture.h != mask.h || picture.data.len() == 0 { fail native.Failed { code: 1, message: "LaMa's image and mask differ in size" } }
+    native.torch_begin()
+    let out = picture.clone()
+    if std.num.max(picture.w, picture.h) <= WHOLE { out = l.pad_forward(picture, mask) } else {
+        let done: Vec<(Crop, pix.Grid<pix.Rgb>)> = []
+        for b in boxes_of(mask) {
+            if native.torch_failed() { break }
+            let c = widened(picture.w.to_i64(), picture.h.to_i64(), b)
+            done.push((c, l.pad_forward(picture.crop(c.x, c.y, c.w, c.h), mask.crop(c.x, c.y, c.w, c.h))))
+        }
+        for (c, painted) in done { for y in 0..painted.h { for x in 0..painted.w { out.put(c.x + x, c.y + y, painted.at(x, y)) } } }
+    }
+    native.torch_end()?
+    out
+}
+
+/// IOPaint's `_pad_forward`: the image and mask padded, through the network, cropped back, and blended over the image by the
+/// mask, its default `sd_keep_unmasked_area`.
+priv fn Lama.pad_forward(l: Lama, picture: pix.Grid<pix.Rgb>, mask: pix.Grid<u8>) -> pix.Grid<pix.Rgb> needs { native.Torch, native.C } {
+    let mark = native.torch_mark()
+    let (w, h) = (picture.w.to_i64(), picture.h.to_i64())
+    let image = native.tensor_of(pix.bytes(picture).view_of(), [h, w, 3], native.BYTE, l.place, native.BYTE).permute([2, 0, 1]).unsqueeze(0).contiguous().as_kind(native.FLOAT)
+    let cover = native.tensor_of(mask.data.view_of(), [1, 1, h, w], native.BYTE, l.place, native.BYTE)
+    // Upstream pads to a multiple of 8. libtorch's MPS backend compiles a graph for each operator at each input shape, about 27
+    // for a run here, and keeps them all, so windows of any size ran Koharu out of memory after some 600 of them
+    // (koharu-rs/koharu#1295). A multiple of 128 leaves at most 49 shapes within `WHOLE`.
+    let modulo: u64 = if l.place.kind == native.MPS.kind { 128 } else { 8 }
+    let rows = symmetric(picture.h, modulo, l.place)
+    let columns = symmetric(picture.w, modulo, l.place)
+    let input = image.div_n(255.0).pick(2, rows).pick(3, columns)
+    let holes = cover.over_n(0.0).as_kind(native.FLOAT).pick(2, rows).pick(3, columns)
+    let painted = l.forward(input, holes).narrow(2, 0, h).narrow(3, 0, w).clamp(0.0, 1.0).mul_n(255.0).as_kind(native.BYTE).as_kind(native.FLOAT)
+    let alpha = cover.as_kind(native.FLOAT).div_n(255.0)
+    let blended = painted.mul(alpha).add(image.mul(alpha.neg().add_n(1.0))).as_kind(native.BYTE)
+    let data = blended.squeeze(0).permute([1, 2, 0]).contiguous().reshape([-1]).bytes()
+    native.keep(mark, [])
+    if native.torch_failed() { return picture.clone() }
+    pix.Grid { w: picture.w, h: picture.h, data: [pix.Rgb { r: data[3 * i], g: data[3 * i + 1], b: data[3 * i + 2] } for i in 0..picture.data.len()] }
+}
+/// The indices that pad `length` values to a multiple of `modulo`, numpy's `symmetric` mode: mirrored at each edge with the edge
+/// repeated.
+priv fn symmetric(length: u64, modulo: u64, place: native.Place) -> native.Tensor needs { native.Torch } {
+    let all = (length + modulo - 1) / modulo * modulo
+    let index: Vec<i64> = [if i % (length * 2) < length { (i % (length * 2)).to_i64() } else { (length * 2 - i % (length * 2) - 1).to_i64() } for i in 0..all]
+    native.longs_of(index, [all.to_i64()], place)
+}
+
+priv fn Lama.forward(l: Lama, image: native.Tensor, mask: native.Tensor) -> native.Tensor needs { native.Torch } {
+    let image = image.as_kind(l.kind)
+    let mask = mask.as_kind(l.kind)
+    let inverse = mask.neg().add_n(1.0)
+    let input = native.cat([image.mul(inverse), mask], 1).reflection_pad2d([3, 3, 3, 3])
+    let base = native.torch_mark()
+    let pair = l.initial.run(Pair { local: input, global: native.NONE })
+    for b in l.down {
+        pair = b.run(pair)
+        native.keep(base, [pair.local, pair.global])
+    }
+    for (first, second) in l.blocks {
+        let next = second.run(first.run(pair))
+        pair = Pair { local: next.local.add(pair.local), global: next.global.add(pair.global) }
+        native.keep(base, [pair.local, pair.global])
+    }
+    let x = native.cat([pair.local, pair.global], 1)
+    for (w, b, bn) in l.up { x = bn.run(x.conv_transpose(w, b, 2, 1, 1)).relu().only(base) }
+    let x = x.reflection_pad2d([3, 3, 3, 3])
+    // Upstream convolves the whole image at once. With libtorch's cuDNN switch off, as the runtime keeps it for ROCm on Windows,
+    // a GPU convolution is PyTorch's native one, which unfolds all of its input first: 64 × 7 × 7 values for each output pixel,
+    // 7.5 GiB in F32 for an 800-pixel window, past an 8 GB card. Bands of rows, each with the six padding rows it reads, keep
+    // that within 256 MiB; an output pixel reads only its own 7 × 7 neighbourhood, so the bands join into the same image, up to
+    // rounding.
+    let painted = if native.unfolds(x) {
+        let rows = x.size(2) - 6
+        let bytes: i64 = if l.kind == native.FLOAT { 4 } else { 2 }
+        let band = std.num.max(268435456 / (x.size(1) * 49 * (x.size(3) - 6) * bytes), 1)
+        let bands: Vec<native.Tensor> = []
+        let top: i64 = 0
+        while top < rows {
+            bands.push(l.last.run(x.narrow(2, top, std.num.min(band, rows - top) + 6)))
+            top += band
+        }
+        native.cat(bands, 2)
+    } else { l.last.run(x) }
+    painted.sigmoid().mul(mask).add(inverse.mul(image))
+}
+
+/// The channels that see nearby, and those that see the whole picture; `global` is `NONE` where there are none.
+@derive(Copy) priv struct Pair { local: native.Tensor, global: native.Tensor }
+
+/// `FFC_BN_ACT`: a fast Fourier convolution, a normalisation, and ReLU. A weight the ratio of channels leaves out is `NONE`.
+priv struct Block { l2l: nn.Conv, l2g: Option<nn.Conv>, g2l: Option<nn.Conv>, g2g: Option<Spectral>, bn_l: nn.BatchNorm, bn_g: Option<nn.BatchNorm>, padding: i64 }
+/// `inputs` and `outputs` channels, `global_in` and `global_out` of them global.
+priv fn block(mut w: nn.Weights, name: str, inputs: i64, global_in: i64, outputs: i64, global_out: i64, kernel: i64, stride: i64, padding: i64) -> Block needs { native.Torch } {
+    let moves = nn.Moves { stride, bias: false }
+    let (local_in, local_out) = (inputs - global_in, outputs - global_out)
+    let (goes_global, comes_global) = (global_out > 0, global_in > 0)
+    Block {
+        l2l: w.conv("$name.ffc.convl2l", local_in, local_out, kernel, moves)
+        l2g: if goes_global { .Some(w.conv("$name.ffc.convl2g", local_in, global_out, kernel, moves)) } else { .None }
+        g2l: if comes_global { .Some(w.conv("$name.ffc.convg2l", global_in, local_out, kernel, moves)) } else { .None }
+        g2g: if goes_global && comes_global { .Some(spectral(mut w, "$name.ffc.convg2g", global_in, global_out)) } else { .None }
+        bn_l: w.batch_norm("$name.bn_l", local_out, 0.00001)
+        bn_g: if goes_global { .Some(w.batch_norm("$name.bn_g", global_out, 0.00001)) } else { .None }
+        padding
+    }
+}
+priv fn Block.run(b: Block, x: Pair) -> Pair needs { native.Torch } {
+    let p = b.padding
+    let reflected = if p > 0 { x.local.reflection_pad2d([p, p, p, p]) } else { x.local }
+    let local = b.l2l.run(reflected)
+    if b.g2l is .Some(c) { local = local.add(c.run(x.global.reflection_pad2d([p, p, p, p]))) }
+    let global = native.NONE
+    if b.l2g is .Some(c) { global = c.run(reflected) }
+    if b.g2g is .Some(s) { global = global.add(s.run(x.global)) }
+    if b.bn_g is .Some(bn) { global = bn.run(global).relu() }
+    Pair { local: b.bn_l.run(local).relu(), global }
+}
+
+/// `SpectralTransform`, at the one stride this network gives it, 1, and its `FourierUnit`.
+@derive(Copy) priv struct Spectral { conv1: nn.Conv, bn1: nn.BatchNorm, fu: nn.Conv, fu_bn: nn.BatchNorm, conv2: nn.Conv }
+priv fn spectral(mut w: nn.Weights, name: str, inputs: i64, outputs: i64) -> Spectral needs { native.Torch } {
+    let hidden = outputs / 2
+    let plain = nn.Moves { bias: false }
+    Spectral {
+        conv1: w.conv("$name.conv1.0", inputs, hidden, 1, plain), bn1: w.batch_norm("$name.conv1.1", hidden, 0.00001)
+        fu: w.conv("$name.fu.conv_layer", hidden * 2, hidden * 2, 1, plain), fu_bn: w.batch_norm("$name.fu.bn", hidden * 2, 0.00001)
+        conv2: w.conv("$name.conv2", hidden, outputs, 1, plain)
+    }
+}
+priv fn Spectral.run(s: Spectral, input: native.Tensor) -> native.Tensor needs { native.Torch } {
+    let x = s.bn1.run(s.conv1.run(input)).relu()
+    let kind = x.kind()
+    let (batch, h, w) = (x.size(0), x.size(2), x.size(3))
+    // The FFC unit treats real and imaginary FFT components as channels for a learned 1x1 convolution, then reconstructs the
+    // complex spectrum. torch.fft does not support BF16. Keep only the FFT boundary in FP32; the learned convolution and batch
+    // normalization remain in the model's kind.
+    let spectrum = x.as_kind(native.FLOAT).rfft([-2, -1])
+    let parts = native.stack([spectrum.real(), spectrum.imag()], -1).permute([0, 1, 4, 2, 3]).contiguous().as_kind(kind)
+    let (rows, columns) = (parts.size(3), parts.size(4))
+    let mixed = s.fu_bn.run(s.fu.run(parts.view([batch, -1, rows, columns]))).relu()
+    let parts = mixed.view([batch, -1, 2, rows, columns]).permute([0, 1, 3, 4, 2]).contiguous().as_kind(native.FLOAT)
+    let unit = native.complex(parts.at(-1, 0), parts.at(-1, 1)).irfft([h, w], [-2, -1]).as_kind(kind)
+    s.conv2.run(x.add(unit))
+}
+
+/// A part of the picture.
+@derive(Copy, Eq, Show) priv struct Crop { x: u64, y: u64, w: u64, h: u64 }
+/// The boxes around `mask`'s regions, their far sides on their last pixels, as OpenCV's bounding rectangles of the contours
+/// IOPaint finds are.
+priv fn boxes_of(mask: pix.Grid<u8>) -> Vec<Crop> {
+    let padded = pix.Grid.filled<u8>(mask.w + 2, mask.h + 2, 0)
+    for y in 0..mask.h { for x in 0..mask.w { if mask.at(x, y) > 127 { padded.put(x + 1, y + 1, 255) } } }
+    let out: Vec<Crop> = []
+    for c in pix.contours(padded) {
+        if c.hole || c.parent is .Some(_) { continue }
+        let (x0, y0, x1, y1) = (c.points[0].x, c.points[0].y, c.points[0].x, c.points[0].y)
+        for p in c.points {
+            x0 = std.num.min(x0, p.x)
+            y0 = std.num.min(y0, p.y)
+            x1 = std.num.max(x1, p.x)
+            y1 = std.num.max(y1, p.y)
+        }
+        out.push(Crop { x: (x0 - 1).to_u64(), y: (y0 - 1).to_u64(), w: (x1 - x0 + 1).to_u64(), h: (y1 - y0 + 1).to_u64() })
+    }
+    out
+}
+/// `b` with `MARGIN` around it, moved into a picture of `w` × `h` pixels where it leaves it, as IOPaint's `_crop_box` moves it.
+priv fn widened(w: i64, h: i64, b: Crop) -> Crop {
+    let (x, across) = moved(b.x.to_i64(), b.w.to_i64(), w)
+    let (y, down) = moved(b.y.to_i64(), b.h.to_i64(), h)
+    Crop { x, y, w: across, h: down }
+}
+priv fn moved(at: i64, length: i64, all: i64) -> (u64, u64) {
+    let half = (length + MARGIN * 2) / 2
+    let center = (at + at + length) / 2
+    let (low, high) = (center - half, center + half)
+    let from = std.num.max(low, 0) - std.num.max(high - all, 0)
+    let to = std.num.min(high, all) + std.num.max(-low, 0)
+    let from = std.num.max(from, 0)
+    (from.to_u64(), (std.num.min(to, all) - from).to_u64())
+}

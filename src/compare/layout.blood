@@ -1,0 +1,126 @@
+/// Koharu Layout HighRes against the reference: `compare layout DIR STORE`, with DIR what the reference found on each page and
+/// STORE the folder its downloads lie in.
+namespace compare
+
+priv fn u32_at(data: Vec<u8>, at: u64) -> u32 { data[at].to_u32() + data[at + 1].to_u32() * 256 + data[at + 2].to_u32() * 65536 + data[at + 3].to_u32() * 16777216 }
+priv fn f32_at(data: Vec<u8>, at: u64) -> f32 { std.f32.from_bits(u32_at(data, at)) }
+
+/// The CPU build of libtorch in `store`, opened.
+pub fn open_torch(store: str) needs { native.Torch, native.C } fails { native.Failed } {
+    let lib = "$store/torch/2.16.0+libtorch.1/x86_64-unknown-linux-gnu-cpu"
+    let shim = "$store/koharu-torch/2.16.0+koharu.1/x86_64-unknown-linux-gnu-cpu/libkoharu-torch.so"
+    let all: Vec<(str, bool)> = [("$lib/libgomp.so.1", false), ("$lib/libc10.so", false), ("$lib/libtorch_global_deps.so", true), ("$lib/libtorch_cpu.so", false), ("$lib/libtorch.so", false)]
+    native.torch_open(all, shim, "$lib/libtorch_cpu.so", false)?
+}
+pub fn picture(path: str) -> pix.Grid<pix.Rgb> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read(path)?
+    let (w, h) = (u32_at(data, 0).to_u64(), u32_at(data, 4).to_u64())
+    pix.Grid { w, h, data: [pix.Rgb { r: data[8 + 3 * i], g: data[9 + 3 * i], b: data[10 + 3 * i] } for i in 0..w * h] }
+}
+priv fn detections(data: Vec<u8>) -> Vec<layout.Detection> {
+    let out: Vec<layout.Detection> = []
+    let at: u64 = 0
+    while at < data.len() {
+        let label: layout.Label = match data[at] { 0 => .Text, 1 => .Onomatopoeia, 2 => .Bubble, _ => .Panel }
+        let bbox = layout.Box { x0: f32_at(data, at + 5), y0: f32_at(data, at + 9), x1: f32_at(data, at + 13), y1: f32_at(data, at + 17) }
+        let (w, h) = (u32_at(data, at + 29).to_u64(), u32_at(data, at + 33).to_u64())
+        let mask = layout.Mask { x: u32_at(data, at + 21).to_u64(), y: u32_at(data, at + 25).to_u64(), g: pix.Grid { w, h, data: [data[at + 37 + i] for i in 0..w * h] } }
+        out.push(layout.Detection { label, score: f32_at(data, at + 1), bbox, mask })
+        at += 37 + w * h
+    }
+    out
+}
+
+priv fn told(m: layout.Mask) -> str { "${m.x} ${m.y} ${m.g.w} ${m.g.h} ${m.g.count()}" }
+priv fn told_box(b: layout.Box) -> str { "${b.x0} ${b.y0} ${b.x1} ${b.y1}" }
+priv fn told_at(i: Option<u64>) -> str { if i is .Some(v) { "Some $v" } else { "None" } }
+priv fn told_color(c: pix.Rgb) -> str { "${c.r} ${c.g} ${c.b}" }
+/// The page's lines as the reference writes them, without its hashes.
+priv fn lines_of(l: layout.Layout, page: pix.Grid<pix.Rgb>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in l.lettering {
+        let room = if i.room is .Some(p) { p.to_svg() } else { "" }
+        out.push("lettering ${i.text} ${i.score} ${told_box(i.bbox)} ${told(i.mask)} ${told_at(i.bubble)} ${told_at(i.panel)} $room")
+        if i.typography(page) is .Some(t) {
+            let stroke = if t.stroke_width is .Some(v) { "Some $v" } else { "None" }
+            let ink = if t.ink is .Some(c) { "Some ${told_color(c)}" } else { "None" }
+            let paper = if t.paper is .Some(c) { "Some ${told_color(c)}" } else { "None" }
+            let outline = if t.outline is .Some(o) { "Some ${told_color(o.color)} ${o.width}" } else { "None" }
+            out.push("type ${t.vertical} ${t.tilt} ${t.size} $stroke $ink $paper $outline")
+        } else { out.push("type none") }
+    }
+    for b in l.bubbles {
+        let held: Vec<str> = ["$i" for i in b.lettering]
+        out.push("bubble ${told(b.mask)} ${std.text.join(held, " ")} ${told_at(b.panel)} ${b.outline.to_svg()}")
+    }
+    for p in l.panels { out.push("panel ${told(p.mask)}") }
+    out
+}
+pub fn words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in line.replace("(", " ").replace(")", " ").replace("[", " ").replace("]", " ").replace(",", " ").split(" ") { if !w.is_empty() { out.push(w.clone()) } }
+    out
+}
+/// Whether two lines say the same, numbers `far` apart at most.
+pub fn lines_alike(a: str, b: str, far: f64) -> bool {
+    let (p, q) = (words(a), words(b))
+    if p.len() != q.len() { return false }
+    for i in 0..p.len() {
+        if p[i] == q[i] { continue }
+        let (x, y) = (try std.num.parse_f64(p[i]), try std.num.parse_f64(q[i]))
+        if !(x is .Ok(u) && y is .Ok(v) && (u - v).abs() <= far) { return false }
+    }
+    true
+}
+
+pub fn layouts_match(dir: str, store: str) needs { native.Torch, native.C, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    try {
+        open_torch(store)?
+        let folder = "$store/huggingface/models/mayocream--koharu-layout-highres/snapshots/${layout.REVISION}"
+        let detector = layout.Detector.load(std.sys.Fs.read_text("$folder/config.json")?, "$folder/model.safetensors", native.CPU, native.FLOAT)?
+        let (same, all): (u64, u64) = (0, 0)
+        for entry in std.sys.Fs.list(dir)? {
+            let name = entry.name
+            if !name.ends_with(".raw") { continue }
+            let stem = name.replace(".raw", "")
+            let page = picture("$dir/$stem.rgb")?
+            let wanted = std.sys.Fs.read_text("$dir/$stem.txt")?
+            let golden: Vec<str> = [l.clone() for l in wanted.split("\n") if !l.is_empty()]
+            let start = std.sys.Clock.now()
+            let found = lines_of(layout.laid_out(detections(std.sys.Fs.read("$dir/$name")?), page), page)
+            let took = (std.sys.Clock.now() - start) / 1000000
+            let laid: Vec<str> = [without_hash(l) for l in golden if !l.starts_with("raw")]
+            all += laid.len()
+            for i in 0..std.num.max(laid.len(), found.len()) {
+                let (a, b) = (if i < laid.len() { laid[i].clone() } else { "" }, if i < found.len() { found[i].clone() } else { "" })
+                if lines_alike(a, b, 0.006) { same += 1 } else { std.sys.Stdio.eprintln("$stem\n  want $a\n  have $b") }
+            }
+            let start = std.sys.Clock.now()
+            let raw: Vec<str> = []
+            for d in detector.run(page, detector.thresholds)? {
+                let label = match d.label { .Text => "text", .Onomatopoeia => "onomatopoeia", .Bubble => "bubble", .Panel => "panel" }
+                raw.push("raw $label ${d.score} ${told_box(d.bbox)} ${told(d.mask)}")
+            }
+            let network = (std.sys.Clock.now() - start) / 1000000
+            let wanted: Vec<str> = [without_hash(l) for l in golden if l.starts_with("raw")]
+            all += wanted.len()
+            for i in 0..std.num.max(wanted.len(), raw.len()) {
+                let (a, b) = (if i < wanted.len() { wanted[i].clone() } else { "" }, if i < raw.len() { raw[i].clone() } else { "" })
+                if lines_alike(a, b, 0.011) { same += 1 } else { std.sys.Stdio.eprintln("$stem\n  want $a\n  have $b") }
+            }
+            std.sys.Stdio.eprintln("$stem: layout $took ms, network $network ms")
+        }
+        std.sys.Stdio.eprintln("$same of $all lines alike")
+        detector.drop()
+    } catch {
+        native.Failed { message, .. } => std.sys.Stdio.eprintln(message)
+        _ => std.sys.Stdio.eprintln("a file can't be read")
+    }
+}
+/// The line without the hash that ends a mask, its sixth number.
+priv fn without_hash(line: str) -> str {
+    let w = words(line)
+    let at: u64 = if w[0] == "raw" { 12 } else if w[0] == "lettering" { 12 } else if w[0] == "type" { 1000 } else { 6 }
+    let kept: Vec<str> = [w[i].clone() for i in 0..w.len() if i != at]
+    std.text.join(kept, " ")
+}

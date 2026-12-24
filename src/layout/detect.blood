@@ -1,0 +1,180 @@
+/// RF-DETR image preprocessing and instance segmentation postprocessing, as in `src/rfdetr/detr.py` and
+/// `src/rfdetr/models/postprocess.py` of
+/// https://github.com/roboflow/rf-detr/tree/4ab7c18729de9d02ffd0495795d0831b5630f01b.
+///
+/// The checkpoint was trained on letterboxed pages instead of RF-DETR's square resize: albumentations 2.0.8's
+/// `LongestMaxSize(resolution, area_for_downscale="image")`, then `PadIfNeeded` to a square with the page top-left on white
+/// (255), then RF-DETR's `Normalize`. Predictions map back by one scale to a square of the page's long side, cropped to the
+/// page.
+namespace layout
+
+/// Each class's lowest confidence a detection keeps, between 0 and 1.
+@derive(Copy, Eq, Show, std.Json) pub struct Thresholds { pub text: f32, pub onomatopoeia: f32, pub bubble: f32, pub panel: f32 }
+@derive(std.Json) priv struct Config { resolution: i64, num_select: i64, classes: Map<str, str>, recommended_thresholds: Thresholds }
+
+/// The checkpoint, at https://huggingface.co/mayocream/koharu-layout-highres.
+pub const REPOSITORY: str = "mayocream/koharu-layout-highres";
+pub const REVISION: str = "68077eb09401a46e548190ff2786bd405113ea8b";
+
+/// The lowest confidence an onomatopoeia detection keeps by default. The checkpoint recommends 0.3, but on 212 pages of Blue
+/// Archive's comics about two in five onomatopoeia scoring under 0.4 were drawn marks, such as anger veins, sweat drops, and
+/// motion lines, or lettering a text detection already covers.
+priv const ONOMATOPOEIA_THRESHOLD: f32 = 0.4;
+/// The lowest confidence a bubble detection keeps by default. The checkpoint recommends 0.5, but on the same pages most
+/// bubbles scoring between 0.4 and 0.5 were plain speech bubbles, and inpainting fills only a detected bubble's text with
+/// its paper.
+priv const BUBBLE_THRESHOLD: f32 = 0.4;
+
+pub struct Detector { model: Model, place: native.Place, select: i64, pub thresholds: Thresholds }
+
+/// Loads the checkpoint from its `config.json`'s text and its weights file.
+pub fn Detector.load(config: str, weights: str, place: native.Place, kind: native.Kind) -> Detector needs { native.Torch, native.C } fails { native.Failed, std.json.Bad } {
+    let c = std.json.decode<Config>(config)?
+    let names: Vec<str> = ["text", "onomatopoeia", "bubble", "panel"]
+    for i in 0..names.len() { if c.classes.get_cloned("$i") != .Some(names[i].clone()) { fail native.Failed { code: 1, message: "the layout network's classes aren't text, onomatopoeia, bubble, and panel" } } }
+    if c.resolution != RESOLUTION { fail native.Failed { code: 1, message: "the layout network doesn't take 1920 pixels a side" } }
+    let model = Model.load(weights, place, kind)?
+    let t = c.recommended_thresholds
+    Detector { model, place, select: c.num_select, thresholds: Thresholds { text: t.text, onomatopoeia: ONOMATOPOEIA_THRESHOLD, bubble: BUBBLE_THRESHOLD, panel: t.panel } }
+}
+pub fn Detector.drop(move d: Detector) needs { native.Torch } { d.model.drop() }
+
+/// What the network finds on the page, one detection to an object, for `laid_out`.
+pub fn Detector.run(d: Detector, picture: pix.Grid<pix.Rgb>, thresholds: Thresholds) -> Vec<Detection> needs { native.Torch, native.C } fails { native.Failed } {
+    native.torch_begin()
+    let found = d.found(picture, thresholds)
+    native.torch_end()?
+    suppressed(found)
+}
+priv fn Detector.found(d: Detector, picture: pix.Grid<pix.Rgb>, thresholds: Thresholds) -> Vec<Detection> needs { native.Torch, native.C } {
+    let mark = native.torch_mark()
+    let pixels = d.prepared(picture).only(mark)
+    let out = d.model.run(pixels)
+    let side = RESOLUTION / 4
+    out.logits.expect([1, QUERIES, CLASSES], c"unexpected RF-DETR logits")
+    out.boxes.expect([1, QUERIES, 4], c"unexpected RF-DETR boxes")
+    out.masks.expect([1, QUERIES, side, side], c"unexpected RF-DETR masks")
+    // The letterboxed input covers a square of the page's long side.
+    let (w, h) = (picture.w.to_i64(), picture.h.to_i64())
+    let square = std.num.max(w, h)
+    // PostProcess ranks every query/class pair, including the checkpoint's fifth background logit slot, before applying the
+    // caller threshold.
+    let (scores, indexes) = out.logits.sigmoid().view([1, -1]).topk(d.select, 1)
+    let scores = scores.at(0, 0)
+    let indexes = indexes.at(0, 0)
+    let queries = indexes.floor_div(CLASSES)
+    let labels = indexes.remainder(CLASSES)
+    let least = native.floats_of([thresholds.text, thresholds.onomatopoeia, thresholds.bubble, thresholds.panel, std.f32.INFINITY], [CLASSES], d.place).pick(0, labels)
+    let selected = scores.over(least).nonzero().view([-1])
+    if selected.size(0) == 0 || native.torch_failed() { return [] }
+    let scores = scores.pick(0, selected)
+    let labels = labels.pick(0, selected)
+    let queries = queries.pick(0, selected)
+    let boxes = out.boxes.at(0, 0).pick(0, queries)
+    let center = boxes.narrow(1, 0, 2)
+    let half = boxes.narrow(1, 2, 2).div_n(2.0)
+    let boxes = native.cat([center.sub(half), center.add(half)], 1).mul_n(square.to_f64())
+    // Gathering before interpolation is output-equivalent to upstream and avoids allocating resized masks for candidates
+    // rejected by threshold.
+    let masks = out.masks.at(0, 0).pick(0, queries)
+    let floats = native.cat([scores.unsqueeze(1), boxes], 1).reshape([-1]).floats()
+    let labels = labels.longs()
+    let kept = one_label_per_query(queries.longs(), labels)
+    let detections: Vec<Detection> = []
+    for i in kept {
+        if native.torch_failed() { break }
+        let mark = native.torch_mark()
+        // RF-DETR defines masks by bilinearly projecting each native mask to the square the input covers and thresholding at
+        // zero; the page is its top-left. Resolve one mask at a time to preserve that exact contract without retaining an
+        // N-by-page tensor, then keep only its non-zero page-space extent.
+        let mask = masks.at(0, i.to_i64()).unsqueeze(0).unsqueeze(0).bilinear(square, square).narrow(2, 0, h).narrow(3, 0, w).over_n(0.0).as_kind(native.BYTE)
+        let rows = mask.nonzeros([0, 1, 3]).over_i(0).as_kind(native.LONG)
+        let columns = mask.nonzeros([0, 1, 2]).over_i(0).as_kind(native.LONG)
+        let extent = native.stack([mask.count(), columns.argmax(), rows.argmax(), columns.flip([0]).argmax().sub_i(w).neg(), rows.flip([0]).argmax().sub_i(h).neg()], 0).longs()
+        let at = i * 5
+        let bbox = Box { x0: floats[at + 1], y0: floats[at + 2], x1: floats[at + 3], y1: floats[at + 4] }
+        let label: Label = match labels[i] { 0 => .Text, 1 => .Onomatopoeia, 2 => .Bubble, _ => .Panel }
+        if !native.torch_failed() {
+            let cut = no_mask()
+            if extent[0] > 0 {
+                let (x, y) = (extent[1], extent[2])
+                let (mw, mh) = (extent[3] - x, extent[4] - y)
+                cut = Mask { x: x.to_u64(), y: y.to_u64(), g: pix.Grid { w: mw.to_u64(), h: mh.to_u64(), data: mask.narrow(2, y, mh).narrow(3, x, mw).mul_i(255).reshape([-1]).bytes() } }
+            }
+            detections.push(Detection { label, score: floats[at], bbox, mask: cut })
+        }
+        native.keep(mark, [])
+    }
+    if native.torch_failed() { return [] }
+    detections
+}
+
+priv fn Detector.prepared(d: Detector, picture: pix.Grid<pix.Rgb>) -> native.Tensor needs { native.Torch } {
+    let (w, h) = (picture.w.to_i64(), picture.h.to_i64())
+    let pixels = native.tensor_of(pix.bytes(picture).view_of(), [h, w, 3], native.BYTE, d.place, native.BYTE).permute([2, 0, 1]).as_kind(native.FLOAT)
+    // LongestMaxSize scales both sides by one factor and rounds them as Python's round() does.
+    let scale = RESOLUTION.to_f64() / std.num.max(w, h).to_f64()
+    let rows = std.num.max((h.to_f64() * scale).round_ties_even().to_i64(), 1)
+    let columns = std.num.max((w.to_f64() * scale).round_ties_even().to_i64(), 1)
+    let resized = if rows == h && columns == w { pixels } else if scale < 1.0 {
+        // cv2.INTER_AREA, which is separable.
+        area_weights(h, rows, d.place).matmul(pixels).matmul(area_weights(w, columns, d.place).transpose(0, 1))
+    } else {
+        // cv2.INTER_LINEAR. OpenCV weighs 8-bit pixels in 11-bit fixed point, so a pixel can differ from training's by one
+        // level.
+        pixels.unsqueeze(0).bilinear(rows, columns).squeeze(0)
+    }
+    // cv2.resize returns 8-bit pixels. Ties round to even here, but OpenCV's path for shrinking by exactly 2 rounds them up,
+    // so a pixel there can also differ by one level.
+    let canvas = native.full([3, RESOLUTION, RESOLUTION], 255.0, native.FLOAT, d.place)
+    canvas.narrow(1, 0, rows).narrow(2, 0, columns).put(resized.round())
+    let mean = native.floats_of([0.485, 0.456, 0.406], [3, 1, 1], d.place)
+    let std = native.floats_of([0.229, 0.224, 0.225], [3, 1, 1], d.place)
+    canvas.div_n(255.0).sub(mean).div(std).unsqueeze(0)
+}
+
+/// The selections to keep, in their order: one per query, its text if it has one, or else its best-scoring class, which the
+/// selections, sorted by score, list first.
+///
+/// RF-DETR keeps every class a query scores above its threshold, so one box can come back as both text and onomatopoeia
+/// (roboflow/rf-detr#1414). This checkpoint's classes are exclusive: in its training labels, text and onomatopoeia overlap by
+/// an IoU of 0.5 only 10 times in 172,836 boxes. On 212 pages of Blue Archive's comics, 77 boxes came back as both, and text
+/// was right for 42 of the 56 that could be told apart: the onomatopoeia class also scores asides and balloon lettering,
+/// while the higher score was right for 29.
+priv fn one_label_per_query(queries: Vec<i64>, labels: Vec<i64>) -> Vec<u64> {
+    let kept: Vec<u64> = []
+    for i in 0..queries.len() {
+        let known = false
+        for k in 0..kept.len() { if queries[kept[k]] == queries[i] {
+            known = true
+            if labels[i] == 0 { kept[k] = i }
+        } }
+        if !known { kept.push(i) }
+    }
+    kept.sort()
+    kept
+}
+
+/// cv2.resize's INTER_AREA weights for shrinking an axis of `input` pixels to `output`, as an `output` × `input` matrix.
+/// Follows `computeResizeAreaTab` in OpenCV's imgproc/src/resize.cpp, including its 1e-3 cut-offs.
+priv fn area_weights(input: i64, output: i64, place: native.Place) -> native.Tensor needs { native.Torch } {
+    let scale = 1.0 / (output.to_f64() / input.to_f64())
+    let weights: Vec<f32> = Vec.filled((output * input).to_u64(), 0.0)
+    for out in 0..output {
+        let row = out * input
+        let start = out.to_f64() * scale
+        let end = start + scale
+        let cell = scale.min(input.to_f64() - start)
+        let last = std.num.min(end.floor().to_i64(), input - 1)
+        let first = std.num.min(start.ceil().to_i64(), last)
+        if first.to_f64() - start > 0.001 { weights[(row + first - 1).to_u64()] += ((first.to_f64() - start) / cell).to_f32() }
+        for i in first..last { weights[(row + i).to_u64()] += (1.0 / cell).to_f32() }
+        if end - last.to_f64() > 0.001 { weights[(row + last).to_u64()] += ((end - last.to_f64()).min(1.0).min(cell) / cell).to_f32() }
+    }
+    native.floats_of(weights, [output, input], place)
+}
+
+test "each query keeps its text or else its best class" {
+    // Selections by score: query 3 as onomatopoeia then text, query 5 as a bubble, query 7 as a bubble then a panel.
+    assert one_label_per_query([3, 3, 5, 7, 7], [1, 0, 2, 2, 3]) == [1, 2, 3]
+}

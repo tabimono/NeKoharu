@@ -1,0 +1,6 @@
+/// The networks that read a text's crop.
+Package {
+    name: "ocr"
+    caps: []
+    deps: [Dep { name: "native" }, Dep { name: "nn" }, Dep { name: "pix" }]
+}

@@ -1,0 +1,101 @@
+/// The weights a network declares, each under its name in the checkpoint, and the layers holding them.
+namespace nn
+
+/// Where a weight lies in the file.
+priv struct Entry { kind: str, dims: Vec<i64>, from: i64, to: i64 }
+
+/// An open checkpoint. A weight it lacks, one of another shape, and one the network never took are errors, as each means the
+/// port's names don't match: the first is kept for `finish`.
+pub struct Weights {
+    pub place: native.Place
+    /// The kind the network computes in, which its weights are taken in.
+    pub kind: native.Kind
+    priv file: native.WeightFile
+    /// Where the header ends.
+    priv start: i64
+    priv entries: Map<str, Entry>
+    priv owned: Vec<native.Tensor>
+    priv wrong: str
+}
+
+/// Opens `path` in a run of its own, which `finish` ends.
+pub fn Weights.open(path: str, place: native.Place, kind: native.Kind) -> Weights needs { native.Torch, native.C } fails { native.Failed } {
+    let (file, header) = native.weight_file(path)?
+    let entries: Map<str, Entry> = Map.new()
+    let read = try std.json.decode_value_bytes(std.bytes.of_str(header).view_of(), 8)
+    if read is .Ok(.Object { keys, values }) { for i in 0..keys.len() {
+        if keys[i] == "__metadata__" { continue }
+        if entry(values[i]) is .Some(found) { entries.replace(keys[i].clone(), found) }
+    } }
+    native.torch_begin()
+    Weights { place, kind, file, start: 8 + header.len().to_i64(), entries, owned: [], wrong: "" }
+}
+priv fn entry(v: std.json.Value) -> Option<Entry> {
+    let .Object { keys, values } = v else { return .None }
+    let e = Entry { kind: "", dims: [], from: 0, to: 0 }
+    for i in 0..keys.len() {
+        match values[i] {
+            .Str { value: s } => if keys[i] == "dtype" { e.kind = s.clone() }
+            .List { items } => {
+                let numbers: Vec<i64> = [whole(items[n]) for n in 0..items.len()]
+                if keys[i] == "shape" { e.dims = numbers } else if keys[i] == "data_offsets" && numbers.len() == 2 {
+                    e.from = numbers[0]
+                    e.to = numbers[1]
+                }
+            }
+            _ => ()
+        }
+    }
+    .Some(e)
+}
+priv fn whole(v: std.json.Value) -> i64 { if v is .Number { value } { value.text.parse_i64() ?? -1 } else { -1 } }
+
+/// The weight `name`, which must have the shape `dims`, in the network's kind.
+pub fn Weights.take(mut w: Weights, name: str, dims: Vec<i64>) -> native.Tensor needs { native.Torch } {
+    let kind = w.kind
+    w.take_as(name, dims, kind)
+}
+pub fn Weights.take_as(mut w: Weights, name: str, dims: Vec<i64>, kind: native.Kind) -> native.Tensor needs { native.Torch } {
+    let .Some(e) = w.entries.get_cloned(name) else {
+        w.fault("no weight `$name`")
+        return native.NONE
+    }
+    let _ = w.entries.remove(name)
+    if e.dims != dims {
+        w.fault("the weight `$name` has another shape")
+        return native.NONE
+    }
+    let stored = match e.kind {
+        "F32" => native.FLOAT
+        "F16" => native.HALF
+        "BF16" => native.BFLOAT16
+        "F64" => native.DOUBLE
+        "I64" => native.LONG
+        "U8" => native.BYTE
+        "BOOL" => native.BOOL
+        _ => {
+            w.fault("the weight `$name` is of a kind libtorch doesn't take")
+            return native.NONE
+        }
+    }
+    let t = w.file.tensor(w.start + e.from, e.to - e.from, dims, stored, w.place, kind).own()
+    w.owned.push(t)
+    t
+}
+/// Passes over a weight inference doesn't read, whether or not the checkpoint has it.
+pub fn Weights.skip(mut w: Weights, name: str) { let _ = w.entries.remove(name) }
+priv fn Weights.fault(mut w: Weights, move message: str) { if w.wrong.is_empty() { w.wrong = message } }
+
+/// Closes the checkpoint and gives its weights, which live until `drop`ped.
+pub fn Weights.finish(move w: Weights) -> Vec<native.Tensor> needs { native.Torch, native.C } fails { native.Failed } {
+    w.file.close()
+    for name in w.entries.keys() {
+        w.fault("the network doesn't declare the weight `$name`")
+        break
+    }
+    let ended = try native.torch_end()
+    if ended is .Ok(_) && w.wrong.is_empty() { return w.owned }
+    for t in w.owned { t.drop() }
+    ended?
+    fail native.Failed { code: 1, message: w.wrong }
+}

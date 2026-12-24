@@ -20,6 +20,7 @@ pub shareable extern service C {
     fn text_bidi(text: [u8]) -> i64 = "kh_text_bidi";
     fn data(name: [u8]) -> i64 = "kh_data";
     fn text_matches(text: [u8], pattern: [u8]) -> i64 = "kh_text_matches";
+    fn text_letter_or_number(c: u32) -> u8 = "kh_text_letter_or_number";
     fn text_nfkd(c: u32) -> i64 = "kh_text_nfkd";
     fn text_language(tag: [u8]) -> i64 = "kh_text_language";
     fn fonts_installed() -> i64 = "kh_fonts_installed";

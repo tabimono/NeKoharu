@@ -1,0 +1,132 @@
+/// A page's layout: its lettering in reading order, the balloons it sits in, and the panels around both, each related by
+/// index.
+namespace layout
+
+/// A box in page pixels.
+@derive(Copy, Eq, Show) pub struct Box { pub x0: f32, pub y0: f32, pub x1: f32, pub y1: f32 }
+pub fn Box.area(b: Box) -> f32 { (b.x1 - b.x0).max(0.0) * (b.y1 - b.y0).max(0.0) }
+/// The area both cover.
+pub fn Box.shared(a: Box, b: Box) -> f32 { (a.x1.min(b.x1) - a.x0.max(b.x0)).max(0.0) * (a.y1.min(b.y1) - a.y0.max(b.y0)).max(0.0) }
+pub fn Box.rect(b: Box) -> geom.Rect { geom.Rect { x0: b.x0.to_f64(), y0: b.y0.to_f64(), x1: b.x1.to_f64(), y1: b.y1.to_f64() } }
+
+/// Pixels set to 255 on a part of the page whose first pixel is (`x`, `y`).
+@derive(Eq) pub struct Mask { pub x: u64, pub y: u64, pub g: pix.Grid<u8> }
+pub fn no_mask() -> Mask { Mask { x: 0, y: 0, g: pix.Grid.filled<u8>(0, 0, 0) } }
+pub fn Mask.contains(m: Mask, x: u64, y: u64) -> bool {
+    x >= m.x && y >= m.y && x < m.x + m.g.w && y < m.y + m.g.h && m.g.data[(y - m.y) * m.g.w + x - m.x] != 0
+}
+
+@derive(Copy, Eq, Show) pub enum Label { Text, Onomatopoeia, Bubble, Panel }
+pub fn Label.is_lettering(l: Label) -> bool { l == .Text || l == .Onomatopoeia }
+/// One query's detection, before the layout relates them.
+pub struct Detection { pub label: Label, pub score: f32, pub bbox: Box, pub mask: Mask }
+
+pub struct Layout {
+    pub width: u64
+    pub height: u64
+    /// Text and onomatopoeia in reading order.
+    pub lettering: Vec<Lettering>
+    pub bubbles: Vec<Bubble>
+    /// In reading order.
+    pub panels: Vec<Panel>
+}
+pub struct Lettering {
+    /// Text, or else onomatopoeia.
+    pub text: bool
+    pub score: f32
+    pub bbox: Box
+    /// The pixels of its glyphs.
+    pub mask: Mask
+    /// The bubble holding most of its glyphs.
+    pub bubble: Option<u64> = .None
+    /// The panel it is read in.
+    pub panel: Option<u64> = .None
+    /// A text's room in its bubble, in page pixels: the whole outline when it is the bubble's only text, else its share.
+    pub room: Option<geom.Path> = .None
+}
+pub struct Bubble {
+    pub score: f32
+    pub bbox: Box
+    pub mask: Mask
+    /// The mask's outer contour, simplified and closed, in page pixels.
+    pub outline: geom.Path
+    /// What it holds, in reading order.
+    pub lettering: Vec<u64> = []
+    pub panel: Option<u64> = .None
+}
+pub struct Panel { pub score: f32, pub bbox: Box, pub mask: Mask }
+
+/// A text's share of its glyphs a balloon must hold for the text to be in it. On Manga109's test pages, no text had a fifth
+/// of its box in a second balloon, so the balloon holding most of it is the only one.
+priv const IN_BUBBLE: f32 = 0.5;
+
+/// The layout of the network's `detections` on `picture`, the page they were made on.
+pub fn laid_out(move detections: Vec<Detection>, picture: pix.Grid<pix.Rgb>) -> Layout {
+    // RF-DETR's lettering masks hug each stroke but miss counters and parts of strokes, and its boxes can cut a line's glyphs.
+    let fitted: Vec<Detection> = []
+    for d in detections {
+        if d.label.is_lettering() {
+            let (mask, bbox) = glyph_mask(d.mask, d.bbox, picture)
+            fitted.push(Detection { label: d.label, score: d.score, bbox, mask })
+        } else { fitted.push(d.clone()) }
+    }
+    let kept = disjoint(merged(fitted))
+    build(in_reading_order(kept), picture.w, picture.h)
+}
+
+/// The layout of `detections`, whose lettering comes first in reading order.
+priv fn build(detections: Vec<Detection>, width: u64, height: u64) -> Layout {
+    let holders: Vec<u64> = [i for i in 0..detections.len() if detections[i].label == .Panel]
+    let bubbles: Vec<Bubble> = []
+    let lettering: Vec<Lettering> = []
+    let panels: Vec<Panel> = []
+    for i in 0..detections.len() {
+        let d = detections[i]
+        let panel: Option<u64> = .None
+        if holder(detections, i, holders) is .Some(found) { for at in 0..holders.len() { if holders[at] == found { panel = .Some(at) } } }
+        match d.label {
+            // A bubble with no outline has no room to give.
+            .Bubble => if outline_of(d.mask) is .Some(outline) { bubbles.push(Bubble { score: d.score, bbox: d.bbox, mask: d.mask.clone(), outline, panel }) }
+            .Panel => panels.push(Panel { score: d.score, bbox: d.bbox, mask: d.mask.clone() })
+            _ => lettering.push(Lettering { text: d.label == .Text, score: d.score, bbox: d.bbox, mask: d.mask.clone(), panel })
+        }
+    }
+    for i in 0..lettering.len() {
+        if bubble_holding(lettering[i].mask, bubbles) is .Some(at) {
+            lettering[i].bubble = .Some(at)
+            bubbles[at].lettering.push(i)
+        }
+    }
+    for b in bubbles {
+        let texts: Vec<u64> = [i for i in b.lettering if lettering[i].text]
+        let groups: Vec<Vec<geom.Rect>> = [[lettering[i].bbox.rect()] for i in texts]
+        let found = split(b.outline, groups).rooms(0.0)
+        for i in 0..texts.len() { lettering[texts[i]].room = .Some(found[i].clone()) }
+    }
+    Layout { width, height, lettering, bubbles, panels }
+}
+
+/// The bubble whose mask holds most of `glyphs`, at least `IN_BUBBLE` of them; the smaller of two holding as much. The
+/// glyphs, not the box: a lettering beside a bubble, as a side remark written over its edge, has a box that can reach well
+/// into it.
+priv fn bubble_holding(glyphs: Mask, bubbles: Vec<Bubble>) -> Option<u64> {
+    let area = glyphs.g.count()
+    if area == 0 { return .None }
+    let best: Option<u64> = .None
+    let (most, size): (f32, f32) = (0.0, 0.0)
+    for i in 0..bubbles.len() {
+        let inside: u64 = 0
+        for y in 0..glyphs.g.h { for x in 0..glyphs.g.w {
+            if glyphs.g.at(x, y) != 0 && bubbles[i].mask.contains(glyphs.x + x, glyphs.y + y) { inside += 1 }
+        } }
+        let share = inside.to_f32() / area.to_f32()
+        let b = bubbles[i].bbox
+        let own = (b.x1 - b.x0) * (b.y1 - b.y0)
+        if share >= IN_BUBBLE && (best is .None || share > most || share == most && own <= size) {
+            best = .Some(i)
+            most = share
+            size = own
+        }
+    }
+    best
+}

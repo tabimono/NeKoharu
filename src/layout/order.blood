@@ -1,0 +1,203 @@
+/// The order a reader of Japanese comics reads a page's lettering in: panel by panel, all of a panel's text and onomatopoeia
+/// before the next panel's, and among panels and among a panel's lettering alike, top to bottom and then right to left.
+namespace layout
+
+/// A panel at least this share inside a larger one is set in it.
+priv const SET_IN: f32 = 0.9;
+/// Lettering with at least this share of its box in a panel is read in it.
+priv const IN_PANEL: f32 = 0.25;
+/// Lettering mostly outside every panel but beside one, as a balloon spilling over a panel's side or a caption in the margin
+/// is, is read with the nearest panel spanning at least this share of its height.
+priv const BESIDE: f32 = 0.5;
+/// How far two boxes shrink from each side, as a share of their size, before their extents count as overlapping: none at
+/// first, then more each time they still overlap both ways, so boxes that only overlap at their edges still separate. At a
+/// half, a box is its centre.
+priv const EROSIONS: [f32; 6] = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5]
+
+/// `detections` with their panels, text, and onomatopoeia first, in reading order, each panel just before what's read in it,
+/// and the rest after them in their order.
+priv fn in_reading_order(detections: Vec<Detection>) -> Vec<Detection> {
+    let panels: Vec<u64> = [i for i in 0..detections.len() if detections[i].label == .Panel]
+    // The page's and each panel's content: the panels set in it, and the lettering read in it.
+    let page: Vec<u64> = []
+    let content: Vec<Vec<u64>> = [[] for i in 0..detections.len()]
+    for panel in panels { if parent(detections, panel, panels) is .Some(outer) { content[outer].push(panel) } else { page.push(panel) } }
+    for i in 0..detections.len() {
+        if !detections[i].label.is_lettering() { continue }
+        if holder(detections, i, panels) is .Some(panel) { content[panel].push(i) } else { page.push(i) }
+    }
+    let order: Vec<u64> = []
+    read(detections, page, content, mut order)
+    let taken: Vec<bool> = Vec.filled(detections.len(), false)
+    for i in order { taken[i] = true }
+    for i in 0..detections.len() { if !taken[i] { order.push(i) } }
+    [detections[i].clone() for i in order]
+}
+
+/// The smallest larger panel `panel` is set in.
+priv fn parent(detections: Vec<Detection>, panel: u64, panels: Vec<u64>) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least: f32 = 0.0
+    let own = detections[panel].bbox
+    for outer in panels {
+        let area = detections[outer].bbox.area()
+        if area > own.area() && share(own, detections[outer].bbox) >= SET_IN && (best is .None || area < least) {
+            best = .Some(outer)
+            least = area
+        }
+    }
+    best
+}
+
+/// The panel lettering is read in: the one holding most of it, the smallest of those holding as much, so lettering in a
+/// panel set in another is read in the inner one; or else one beside it.
+priv fn holder(detections: Vec<Detection>, lettering: u64, panels: Vec<u64>) -> Option<u64> {
+    let bbox = detections[lettering].bbox
+    let best: Option<u64> = .None
+    let (most, size): (f32, f32) = (0.0, 0.0)
+    for panel in panels {
+        let held = share(bbox, detections[panel].bbox)
+        let area = detections[panel].bbox.area()
+        if held >= IN_PANEL && (best is .None || held > most || held == most && area <= size) {
+            best = .Some(panel)
+            most = held
+            size = area
+        }
+    }
+    if best is .Some(_) { return best }
+    let (nearest, beside): (Option<u64>, Option<u64>) = (.None, .None)
+    let (near, near_beside): (f32, f32) = (0.0, 0.0)
+    for panel in panels {
+        let far = gap(bbox, detections[panel].bbox)
+        if nearest is .None || far < near {
+            nearest = .Some(panel)
+            near = far
+        }
+        if spanned(bbox, detections[panel].bbox) >= BESIDE && (beside is .None || far < near_beside) {
+            beside = .Some(panel)
+            near_beside = far
+        }
+    }
+    // Above or below its nearest panel, it sits in a gutter between rows.
+    let .Some(panel) = nearest else { return .None }
+    if spanned(bbox, detections[panel].bbox) <= 0.0 { .None } else { beside }
+}
+/// The share of `b`'s height `panel` spans.
+priv fn spanned(b: Box, panel: Box) -> f32 { (panel.y1.min(b.y1) - panel.y0.max(b.y0)) / (b.y1 - b.y0).max(0.00000011920929) }
+/// The gap between two boxes, zero where they overlap.
+priv fn gap(a: Box, b: Box) -> f32 {
+    let x = (b.x0 - a.x1).max(a.x0 - b.x1).max(0.0).to_f64()
+    let y = (b.y0 - a.y1).max(a.y0 - b.y1).max(0.0).to_f64()
+    (x * x + y * y).sqrt().to_f32()
+}
+/// The share of `inner`'s area inside `outer`.
+priv fn share(inner: Box, outer: Box) -> f32 { ratio(inner.shared(outer), inner.area()) }
+
+/// Appends `items` to `order`, a panel followed by its content.
+priv fn read(detections: Vec<Detection>, items: Vec<u64>, content: Vec<Vec<u64>>, mut order: Vec<u64>) {
+    for item in cut(detections, items) {
+        order.push(item)
+        if detections[item].label == .Panel { read(detections, content[item], content, mut order) }
+    }
+}
+/// `items` in reading order: split at gutters into rows read top to bottom, or else into columns read right to left, and each
+/// part in turn the same way. Where no gutter crosses them, as when a tall panel spans two rows beside them, they're ordered
+/// pair by pair.
+priv fn cut(detections: Vec<Detection>, items: Vec<u64>) -> Vec<u64> {
+    if items.len() < 2 { return items.clone() }
+    let out: Vec<u64> = []
+    let rows = chained(detections, items, true)
+    if rows.len() > 1 {
+        for row in rows { out.append_copy(cut(detections, row)) }
+        return out
+    }
+    let columns = chained(detections, items, false)
+    if columns.len() > 1 {
+        for i in 0..columns.len() { out.append_copy(cut(detections, columns[columns.len() - 1 - i])) }
+        return out
+    }
+    pairwise(detections, items)
+}
+/// `items` in groups whose extents down the page, or across it, chain into one, in order along the axis.
+priv fn chained(detections: Vec<Detection>, items: Vec<u64>, down: bool) -> Vec<Vec<u64>> {
+    let sorted = items.clone()
+    sorted.sort_by { a, b => pix.order(start(detections[a].bbox, down).to_f64(), start(detections[b].bbox, down).to_f64()) }
+    let groups: Vec<Vec<u64>> = []
+    let end: f32 = 0.0
+    for item in sorted {
+        let bbox = detections[item].bbox
+        let last = if down { bbox.y1 } else { bbox.x1 }
+        if groups.len() > 0 && start(bbox, down) < end {
+            groups[groups.len() - 1].push(item)
+            end = end.max(last)
+        } else {
+            end = if groups.len() > 0 { end.max(last) } else { last }
+            groups.push([item])
+        }
+    }
+    groups
+}
+priv fn start(b: Box, down: bool) -> f32 { if down { b.y0 } else { b.x0 } }
+
+/// `items` read one at a time, each the one the fewest unread items come before, so a cycle in the pairwise order still
+/// yields every item once.
+priv fn pairwise(detections: Vec<Detection>, items: Vec<u64>) -> Vec<u64> {
+    let left = items.clone()
+    let order: Vec<u64> = []
+    while left.len() > 0 {
+        let next: u64 = 0
+        let fewest: u64 = 0
+        for i in 0..left.len() {
+            let earlier: u64 = 0
+            for other in left { if other != left[i] && before(detections[other].bbox, detections[left[i]].bbox) { earlier += 1 } }
+            let (a, b) = (detections[left[i]].bbox, detections[left[next]].bbox)
+            let ((ax, ay), (bx, by)) = (((a.x0 + a.x1) / 2.0, (a.y0 + a.y1) / 2.0), ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0))
+            if i == 0 || earlier < fewest || earlier == fewest && (ay < by || ay == by && ax > bx) {
+                next = i
+                fewest = earlier
+            }
+        }
+        order.push(left[next])
+        let _ = try left.remove(next)
+    }
+    order
+}
+/// Whether `a` is read before `b`: the one above, or else the one to the right, at the smallest erosion that separates them;
+/// or else the one whose centre is higher, then further right.
+priv fn before(a: Box, b: Box) -> bool {
+    for i in 0..6u64 {
+        let (p, q) = (eroded(a, EROSIONS[i]), eroded(b, EROSIONS[i]))
+        if p.y1 <= q.y0 || q.y1 <= p.y0 { return p.y1 <= q.y0 }
+        if p.x0 >= q.x1 || q.x0 >= p.x1 { return p.x0 >= q.x1 }
+    }
+    let (ay, by) = (a.y0 + a.y1, b.y0 + b.y1)
+    if ay != by { return ay < by }
+    a.x0 + a.x1 > b.x0 + b.x1
+}
+priv fn eroded(b: Box, by: f32) -> Box {
+    let (dx, dy) = ((b.x1 - b.x0).max(0.0) * by, (b.y1 - b.y0).max(0.0) * by)
+    Box { x0: b.x0 + dx, y0: b.y0 + dy, x1: b.x1 - dx, y1: b.y1 - dy }
+}
+
+test "panels and their lettering read top to bottom then right to left" {
+    // A wide panel over a tall one on the left of two stacked on the right, with a title above, a balloon spilling over the
+    // lower right panel's side, and a credit below. Each scores its place in reading order.
+    let page: Vec<Detection> = [
+        detected(.Text, 12.0, 500.0, 960.0, 780.0, 990.0)
+        detected(.Panel, 10.0, 0.0, 310.0, 390.0, 900.0)
+        detected(.Text, 11.0, 300.0, 330.0, 380.0, 880.0)
+        detected(.Panel, 7.0, 410.0, 610.0, 800.0, 900.0)
+        detected(.Text, 9.0, 700.0, 630.0, 780.0, 880.0)
+        detected(.Text, 8.0, 790.0, 650.0, 840.0, 850.0)
+        detected(.Panel, 5.0, 410.0, 310.0, 800.0, 600.0)
+        detected(.Text, 6.0, 700.0, 330.0, 780.0, 580.0)
+        detected(.Bubble, 13.0, 680.0, 320.0, 790.0, 590.0)
+        detected(.Panel, 1.0, 0.0, 60.0, 800.0, 300.0)
+        detected(.Text, 4.0, 100.0, 80.0, 200.0, 280.0)
+        detected(.Onomatopoeia, 3.0, 350.0, 100.0, 450.0, 200.0)
+        detected(.Text, 2.0, 600.0, 80.0, 700.0, 280.0)
+        detected(.Text, 0.0, 500.0, 10.0, 700.0, 50.0)
+    ]
+    let order = in_reading_order(page)
+    for i in 0..order.len() { assert order[i].score == i.to_f32() }
+}

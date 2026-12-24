@@ -1,0 +1,382 @@
+/// JPEG files, baseline and progressive, decoded to the pixels zune-jpeg 0.5.15 gives, which the reference reads its pages
+/// with: decoders differ by a few levels in how they round the transform, the chroma's upsampling, and the colours, and a
+/// detector's boxes move with them.
+/// https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg
+namespace pix
+
+priv const JPEG_ORDER: [u8; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63
+]
+
+/// How a file's components make colours.
+@derive(Copy, Eq) priv enum Inks { Grey, Ycc, Rgb, Cmyk, Ycck }
+
+/// A component's blocks across and down, padded to whole units of the scan, and their coefficients, 64 a block in row order.
+priv struct Part { id: u8, h: u64, v: u64, table: u64, w: u64, tall: u64, held: Vec<i16>, quant: Vec<i32> = [], before: i32 = 0 }
+
+/// The bits of a scan from `at`, zeros past its end.
+priv struct Bits { at: u64, held: u64 = 0, count: u64 = 0 }
+
+priv fn Bits.need(mut b: Bits, data: [u8], n: u64) {
+    while b.count < n {
+        let next: u64 = 0
+        if b.at < data.len {
+            if data[b.at] != 0xff {
+                next = data[b.at].to_u64()
+                b.at += 1
+            } else if b.at + 1 < data.len && data[b.at + 1] == 0 {
+                next = 0xff
+                b.at += 2
+            }
+        }
+        b.held = (b.held << 8 | next) & 0xffff_ffff_ffff
+        b.count += 8
+    }
+}
+priv fn Bits.take(mut b: Bits, data: [u8], n: u64) -> i32 {
+    if n == 0 { return 0 }
+    b.need(data, n)
+    b.count -= n
+    (b.held >> b.count & (1 << n) - 1).to_i32()
+}
+/// A symbol by its table, which holds its length and itself at every 16 bits it starts.
+priv fn Bits.symbol(mut b: Bits, data: [u8], table: Vec<u16>) -> u64 {
+    if table.len() == 0 { return 0 }
+    b.need(data, 16)
+    let found = table[b.held >> b.count - 16 & 0xffff].to_u64()
+    b.count -= std.num.max(found >> 8, 1)
+    found & 0xff
+}
+/// A value of `n` bits, whose first bit is its sign.
+priv fn Bits.value(mut b: Bits, data: [u8], n: u64) -> i32 {
+    if n == 0 { return 0 }
+    let v = b.take(data, n)
+    if v < 1 << (n - 1).to_i32() { v - (1 << n.to_i32()) + 1 } else { v }
+}
+
+priv struct Scan { first: u64, last: u64, high: u64, low: u64, run: u64 = 0 }
+
+/// The pixels of a JPEG file; `None` for one this can't read.
+pub fn jpeg(data: [u8]) -> Option<Grid<Rgb>> {
+    if data.len < 4 || data[0] != 0xff || data[1] != 0xd8 { return .None }
+    let quants: Vec<Vec<i32>> = Vec.filled(4, [])
+    let direct: Vec<Vec<u16>> = Vec.filled(4, [])
+    let others: Vec<Vec<u16>> = Vec.filled(4, [])
+    let parts: Vec<Part> = []
+    let (w, h, across, down): (u64, u64, u64, u64) = (0, 0, 1, 1)
+    let (progressive, restart): (bool, u64) = (false, 0)
+    // Adobe's mark: 0 for plain colours, 1 for YCbCr, 2 for YCCK.
+    let adobe: Option<u8> = .None
+    let at: u64 = 2
+    while at + 4 <= data.len {
+        if data[at] != 0xff || data[at + 1] == 0 || data[at + 1] == 0xff {
+            at += 1
+            continue
+        }
+        let code = data[at + 1]
+        at += 2
+        if code == 0xd9 { break }
+        if code >= 0xd0 && code <= 0xd8 || code == 1 { continue }
+        let size = pair_at(data, at)
+        let end = at + size
+        if size < 2 || end > data.len { break }
+        let p = at + 2
+        at = end
+        if code == 0xdb {
+            while p < end {
+                let (wide, id) = (data[p] >> 4 != 0, (data[p] & 3).to_u64())
+                p += 1
+                if p + (if wide { 128 } else { 64 }) > end { return .None }
+                let table: Vec<i32> = Vec.filled(64, 0)
+                for i in 0..64u64 { table[JPEG_ORDER[i]] = if wide { pair_at(data, p + 2 * i).to_i32() } else { data[p + i].to_i32() } }
+                quants[id] = table
+                p += if wide { 128 } else { 64 }
+            }
+        } else if code == 0xc4 {
+            while p + 17 <= end {
+                let (second, id) = (data[p] >> 4 != 0, (data[p] & 3).to_u64())
+                let count: u64 = 0
+                for i in 1..17u64 { count += data[p + i].to_u64() }
+                if p + 17 + count > end { return .None }
+                let table: Vec<u16> = Vec.filled(65536, 0)
+                let (code, from): (u64, u64) = (0, p + 17)
+                for n in 1..17u64 {
+                    for i in 0..data[p + n].to_u64() {
+                        let start = code << 16 - n
+                        for k in start..std.num.min(start + (1 << 16 - n), 65536) { table[k] = (n << 8 | data[from].to_u64()).to_u16() }
+                        from += 1
+                        code += 1
+                    }
+                    code = code << 1
+                }
+                if second { others[id] = table } else { direct[id] = table }
+                p += 17 + count
+            }
+        } else if code == 0xdd {
+            restart = pair_at(data, p)
+        } else if code == 0xee {
+            if size >= 14 && data[p..p + 5].eq(b"Adobe") { adobe = .Some(data[p + 11]) }
+        } else if code >= 0xc0 && code <= 0xc2 {
+            if parts.len() > 0 || data[p] != 8 { return .None }
+            progressive = code == 0xc2
+            h = pair_at(data, p + 1)
+            w = pair_at(data, p + 3)
+            let n = data[p + 5].to_u64()
+            if w == 0 || h == 0 || n == 0 || n > 4 || p + 6 + 3 * n > end { return .None }
+            for i in 0..n {
+                let k = p + 6 + 3 * i
+                let (ph, pv) = ((data[k + 1] >> 4).to_u64(), (data[k + 1] & 15).to_u64())
+                if ph == 0 || ph > 4 || pv == 0 || pv > 4 { return .None }
+                across = std.num.max(across, ph)
+                down = std.num.max(down, pv)
+                parts.push(Part { id: data[k], h: ph, v: pv, table: (data[k + 2] & 3).to_u64(), w: 0, tall: 0, held: [] })
+            }
+            // A lone component's blocks aren't sampled against another's.
+            if n == 1 {
+                across = 1
+                down = 1
+                parts[0].h = 1
+                parts[0].v = 1
+            }
+            for i in 0..n {
+                parts[i].w = (w + 8 * across - 1) / (8 * across) * parts[i].h
+                parts[i].tall = (h + 8 * down - 1) / (8 * down) * parts[i].v
+                parts[i].held = Vec.filled(parts[i].w * parts[i].tall * 64, 0)
+            }
+        } else if code == 0xda {
+            let n = data[p].to_u64()
+            if parts.len() == 0 || n == 0 || p + 4 + 2 * n > end { return .None }
+            let chosen: Vec<(u64, u64, u64)> = []
+            for i in 0..n { for k in 0..parts.len() { if parts[k].id == data[p + 1 + 2 * i] && chosen.len() == i {
+                let tables = data[p + 2 + 2 * i]
+                chosen.push((k, (tables >> 4 & 3).to_u64(), (tables & 3).to_u64()))
+                if parts[k].quant.len() == 0 { parts[k].quant = quants[parts[k].table].clone() }
+            } } }
+            if chosen.len() != n { return .None }
+            let q = p + 1 + 2 * n
+            let scan = Scan { first: data[q].to_u64(), last: std.num.min(data[q + 1].to_u64(), 63), high: (data[q + 2] >> 4).to_u64(), low: (data[q + 2] & 15).to_u64() }
+            let bits = Bits { at: end }
+            for part in mut parts { part.before = 0 }
+            // One component's scan holds the blocks the picture reaches; several hold units of all of theirs.
+            let one = parts[chosen[0].0].clone_size()
+            let (wide, tall) = if n == 1 { ((w * one.0 + 8 * across - 1) / (8 * across), (h * one.1 + 8 * down - 1) / (8 * down)) } else { ((w + 8 * across - 1) / (8 * across), (h + 8 * down - 1) / (8 * down)) }
+            for unit in 0..wide * tall {
+                if restart > 0 && unit > 0 && unit % restart == 0 {
+                    // Past the marker the encoder left here.
+                    while bits.at + 1 < data.len && !(data[bits.at] == 0xff && data[bits.at + 1] != 0) { bits.at += 1 }
+                    if bits.at + 1 < data.len && data[bits.at + 1] >= 0xd0 && data[bits.at + 1] <= 0xd7 { bits.at += 2 }
+                    bits.held = 0
+                    bits.count = 0
+                    scan.run = 0
+                    for part in mut parts { part.before = 0 }
+                }
+                for (k, dc, ac) in chosen {
+                    let (ph, pv) = if n == 1 { (1u64, 1u64) } else { parts[k].clone_size() }
+                    for y in 0..pv { for x in 0..ph {
+                        let block = ((unit / wide * pv + y) * parts[k].w + unit % wide * ph + x) * 64
+                        if progressive { parts[k].refine(mut bits, data, block, direct[dc], others[ac], mut scan) } else { parts[k].block(mut bits, data, block, direct[dc], others[ac]) }
+                    } }
+                }
+            }
+            at = bits.at
+            // The bits read ahead may have passed nothing but the scan's own bytes, so the next marker lies on.
+        }
+    }
+    if parts.len() == 0 { return .None }
+    for part in parts { if part.quant.len() == 0 { return .None } }
+    let plain = parts.len() == 3 && parts[0].id == 'R' && parts[1].id == 'G' && parts[2].id == 'B'
+    let inks: Inks = if parts.len() == 1 { .Grey } else if parts.len() == 3 { if plain || adobe is .Some(0) { .Rgb } else { .Ycc } } else if parts.len() == 4 { if adobe is .Some(2) { .Ycck } else { .Cmyk } } else { return .None }
+    let planes: Vec<(Vec<i16>, u64)> = [whole(p, across, down) for p in parts]
+    let out: Vec<Rgb> = Vec.with_capacity(w * h)
+    for y in 0..h { for x in 0..w {
+        let v: [i32; 4] = [0, 0, 0, 0]
+        for i in 0..planes.len() { v[i] = planes[i].0[y * planes[i].1 + x].to_i32() }
+        out.push(match inks {
+            .Grey => Rgb { r: v[0].to_u8(), g: v[0].to_u8(), b: v[0].to_u8() }
+            .Rgb => Rgb { r: v[0].to_u8(), g: v[1].to_u8(), b: v[2].to_u8() }
+            .Ycc => ycc(v[0], v[1], v[2])
+            .Cmyk => Rgb { r: darkened(v[0], v[3]), g: darkened(v[1], v[3]), b: darkened(v[2], v[3]) }
+            .Ycck => {
+                let c = ycc(v[0], v[1], v[2])
+                Rgb { r: darkened(255 - c.r.to_i32(), v[3]), g: darkened(255 - c.g.to_i32(), v[3]), b: darkened(255 - c.b.to_i32(), v[3]) }
+            }
+        })
+    } }
+    .Some(Grid { w, h, data: out })
+}
+priv fn Part.clone_size(p: Part) -> (u64, u64) { (p.h, p.v) }
+priv fn pair_at(data: [u8], at: u64) -> u64 { data[at].to_u64() << 8 | data[at + 1].to_u64() }
+
+/// A baseline block.
+@overflow(wrap)
+priv fn Part.block(mut p: Part, mut b: Bits, data: [u8], at: u64, dc: Vec<u16>, ac: Vec<u16>) {
+    let n = b.symbol(data, dc)
+    p.before += b.value(data, std.num.min(n, 16))
+    p.held[at] = p.before.to_i16()
+    let k: u64 = 1
+    while k < 64 {
+        let found = b.symbol(data, ac)
+        let (skip, n) = (found >> 4, found & 15)
+        if n == 0 {
+            if skip != 15 { break }
+            k += 16
+            continue
+        }
+        k += skip
+        let v = b.value(data, n)
+        if k > 63 { break }
+        p.held[at + JPEG_ORDER[k].to_u64()] = v.to_i16()
+        k += 1
+    }
+}
+/// What a progressive scan adds to a block.
+@overflow(wrap)
+priv fn Part.refine(mut p: Part, mut b: Bits, data: [u8], at: u64, dc: Vec<u16>, ac: Vec<u16>, mut s: Scan) {
+    let low = s.low.to_i32()
+    if s.first == 0 {
+        if s.high == 0 {
+            let n = b.symbol(data, dc)
+            p.before += b.value(data, std.num.min(n, 16))
+            p.held[at] = (p.before << low).to_i16()
+        } else if b.take(data, 1) == 1 { p.held[at] = p.held[at] | (1i32 << low).to_i16() }
+        return
+    }
+    if s.high == 0 {
+        if s.run > 0 {
+            s.run -= 1
+            return
+        }
+        let k = s.first
+        while k <= s.last {
+            let found = b.symbol(data, ac)
+            let (skip, n) = (found >> 4, found & 15)
+            if n == 0 {
+                if skip < 15 {
+                    s.run = (1 << skip) - 1 + b.take(data, skip).to_u64()
+                    break
+                }
+                k += 16
+                continue
+            }
+            k += skip
+            let v = b.value(data, n)
+            if k > 63 { break }
+            p.held[at + JPEG_ORDER[k].to_u64()] = (v << low).to_i16()
+            k += 1
+        }
+        return
+    }
+    let one = (1i32 << low).to_i16()
+    let k = s.first
+    if s.run == 0 {
+        while k <= s.last {
+            let found = b.symbol(data, ac)
+            let (skip, n) = (found >> 4, found & 15)
+            let new: i16 = 0
+            if n == 0 {
+                if skip < 15 {
+                    s.run = (1 << skip) + b.take(data, skip).to_u64()
+                    break
+                }
+            } else { new = if b.take(data, 1) == 1 { one } else { 0 - one } }
+            // Past `skip` coefficients still zero, each set one on the way refined.
+            while k <= s.last {
+                let i = at + JPEG_ORDER[k].to_u64()
+                if p.held[i] != 0 { p.sharpen(mut b, data, i, one) } else {
+                    if skip == 0 {
+                        if new != 0 { p.held[i] = new }
+                        k += 1
+                        break
+                    }
+                    skip -= 1
+                }
+                k += 1
+            }
+        }
+    }
+    if s.run > 0 {
+        while k <= s.last {
+            let i = at + JPEG_ORDER[k].to_u64()
+            if p.held[i] != 0 { p.sharpen(mut b, data, i, one) }
+            k += 1
+        }
+        s.run -= 1
+    }
+}
+priv fn Part.sharpen(mut p: Part, mut b: Bits, data: [u8], i: u64, one: i16) {
+    if b.take(data, 1) == 1 && p.held[i] & one == 0 { p.held[i] = if p.held[i] >= 0 { p.held[i] + one } else { p.held[i] - one } }
+}
+
+/// A block's samples, by stb_image's integer transform with zune-jpeg's rounding.
+@overflow(wrap)
+priv fn transformed(coefficients: Vec<i16>, at: u64, quant: Vec<i32>, mut out: Vec<i16>, to: u64, stride: u64) {
+    let v: [i32; 64] = [0; 64]
+    for i in 0..64u64 { v[i] = coefficients[at + i].to_i32() * quant[i] }
+    for pass in 0..2u64 { for line in 0..8u64 {
+        let (from, step): (u64, u64) = if pass == 0 { (line, 8) } else { (line * 8, 1) }
+        let half = (v[from + 2 * step] + v[from + 6 * step]) * 2217
+        let (t2, t3) = (half - v[from + 6 * step] * 7567, half + v[from + 2 * step] * 3135)
+        let (t0, t1) = (v[from] + v[from + 4 * step] << 12, v[from] - v[from + 4 * step] << 12)
+        let bias: i32 = if pass == 0 { 512 } else { 512 + 65536 + (128 << 17) }
+        let even: [i32; 4] = [t0 + t3 + bias, t1 + t2 + bias, t1 - t2 + bias, t0 - t3 + bias]
+        let (a, b, c, d) = (v[from + 7 * step], v[from + 5 * step], v[from + 3 * step], v[from + step])
+        let all = (a + c + b + d) * 4816
+        let (p1, p2, p3, p4) = (all - (a + d) * 3685, all - (b + c) * 10497, (a + c) * -8034, (b + d) * -1597)
+        let odd: [i32; 4] = [d * 6149 + p1 + p4, c * 12586 + p2 + p3, b * 8410 + p2 + p4, a * 1223 + p1 + p3]
+        for i in 0..4u64 {
+            let (first, second) = (even[i] + odd[i], even[i] - odd[i])
+            if pass == 0 {
+                v[from + i * 8] = first >> 10
+                v[from + (7 - i) * 8] = second >> 10
+            } else {
+                out[to + line * stride + i] = level(first >> 17).to_i16()
+                out[to + line * stride + 7 - i] = level(second >> 17).to_i16()
+            }
+        }
+    } }
+}
+priv fn level(v: i32) -> i32 { std.num.min(std.num.max(v, 0), 255) }
+
+/// A component's samples at the picture's size, and how many a row holds: halved ones between their neighbours, a row's padding
+/// included, first down and then across, and any other share repeated.
+priv fn whole(p: Part, across: u64, down: u64) -> (Vec<i16>, u64) {
+    let (w, h) = (p.w * 8, p.tall * 8)
+    let own: Vec<i16> = Vec.filled(w * h, 0)
+    for i in 0..p.w * p.tall { transformed(p.held, i * 64, p.quant, mut own, i / p.w * 8 * w + i % p.w * 8, w) }
+    let (wide, tall) = (across / p.h, down / p.v)
+    if wide == 1 && tall == 1 { return (own, w) }
+    if wide > 2 || tall > 2 {
+        let out: Vec<i16> = Vec.with_capacity(w * wide * h * tall)
+        for y in 0..h * tall { for x in 0..w * wide { out.push(own[y / tall * w + x / wide]) } }
+        return (out, w * wide)
+    }
+    if tall == 2 {
+        let out: Vec<i16> = Vec.with_capacity(w * h * 2)
+        for y in 0..h * 2 {
+            let near = y / 2 * w
+            let far = if y % 2 == 0 { if y == 0 { near } else { near - w } } else if y / 2 + 1 == h { near } else { near + w }
+            for x in 0..w { out.push(own[near + x] * 3 + 2 + own[far + x] >> 2) }
+        }
+        own = out
+        h *= 2
+    }
+    if wide == 1 { return (own, w) }
+    let out: Vec<i16> = Vec.with_capacity(w * h * 2)
+    for y in 0..h { for x in 0..w * 2 {
+        let near = y * w + x / 2
+        let edge = x == 0 || x + 1 == w * 2
+        out.push(if edge { own[near] } else { own[near] * 3 + 2 + own[if x % 2 == 0 { near - 1 } else { near + 1 }] >> 2 })
+    } }
+    (out, w * 2)
+}
+
+/// Full-range BT.601 at 14 bits.
+priv fn ycc(y: i32, cb: i32, cr: i32) -> Rgb {
+    let (y, cb, cr) = (y * 16384 + 8191, cb - 128, cr - 128)
+    Rgb { r: level(y + cr * 22970 >> 14).to_u8(), g: level(y - cr * 11700 - cb * 5638 >> 14).to_u8(), b: level(y + cb * 29032 >> 14).to_u8() }
+}
+priv fn darkened(ink: i32, black: i32) -> u8 {
+    let t = ink * black + 128
+    (t + (t >> 8) >> 8).to_u8()
+}

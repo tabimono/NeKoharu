@@ -1,0 +1,38 @@
+/// One value for each pixel.
+namespace pix
+
+/// `data` holds the rows one after another.
+@derive(Eq) pub struct Grid<T> { pub w: u64, pub h: u64, pub data: Vec<T> }
+
+/// A colour's red, green, and blue.
+@derive(Copy, Eq, Show) pub struct Rgb { pub r: u8, pub g: u8, pub b: u8 }
+
+pub fn Rgb.channel(c: Rgb, at: u64) -> u8 { if at == 0 { c.r } else if at == 1 { c.g } else { c.b } }
+/// Whether every channel lies within `far` of `other`'s.
+pub fn Rgb.near(c: Rgb, other: Rgb, far: u8) -> bool { apart(c.r, other.r) <= far && apart(c.g, other.g) <= far && apart(c.b, other.b) <= far }
+pub fn apart(a: u8, b: u8) -> u8 { if a > b { a - b } else { b - a } }
+/// The luma the `image` crate greys by.
+pub fn Rgb.grey(c: Rgb) -> u8 { ((c.r.to_u32() * 2126 + c.g.to_u32() * 7152 + c.b.to_u32() * 722) / 10000).to_u8() }
+
+pub fn Grid.filled<T: std.Clone>(w: u64, h: u64, move value: T) -> Grid<T> { Grid { w, h, data: Vec.filled(w * h, value) } }
+pub fn Grid.at<T: std.Copy>(g: Grid<T>, x: u64, y: u64) -> T { g.data[y * g.w + x] }
+pub fn Grid.put<T: std.Copy>(mut g: Grid<T>, x: u64, y: u64, value: T) { g.data[y * g.w + x] = value }
+
+/// The `w` × `h` pixels whose first is (`x`, `y`).
+pub fn Grid.crop<T: std.Clone>(g: Grid<T>, x: u64, y: u64, w: u64, h: u64) -> Grid<T> {
+    let data: Vec<T> = Vec.with_capacity(w * h)
+    for row in y..y + h { for column in x..x + w { data.push(g.data[row * g.w + column].clone()) } }
+    Grid { w, h, data }
+}
+
+/// How many pixels aren't 0.
+pub fn Grid.count(g: Grid<u8>) -> u64 {
+    let n: u64 = 0
+    for v in g.data { if v != 0 { n += 1 } }
+    n
+}
+pub fn on(set: bool) -> u8 { if set { 255 } else { 0 } }
+pub fn grey(picture: Grid<Rgb>) -> Grid<u8> { Grid { w: picture.w, h: picture.h, data: [c.grey() for c in picture.data] } }
+
+/// Two numbers in order, for sorting.
+pub fn order(a: f64, b: f64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }

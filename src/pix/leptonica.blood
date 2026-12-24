@@ -1,0 +1,253 @@
+/// What Leptonica 1.87.0 (commit 13275a2) measures, in its own integer and float arithmetic.
+namespace pix
+
+/// `pixOtsuAdaptiveThreshold` over one tile without smoothing: the level pixels below which are foreground, the histogram's
+/// minimum among the splits scoring within `fraction` of the best (`numaSplitDistribution`, plus one).
+pub fn otsu(g: Grid<u8>, fraction: f32) -> u8 {
+    let n: u64 = 256
+    let histogram: Vec<f32> = Vec.filled(n, 0.0)
+    for v in g.data { histogram[v.to_u64()] += 1.0 }
+    let (sum, moment): (f32, f32) = (0.0, 0.0)
+    for i in 0..n {
+        sum += histogram[i]
+        moment += i.to_f32() * histogram[i]
+    }
+    let norm: f32 = 4.0 / (255.0 * 255.0)
+    let (mean_below, mean_above): (f32, f32) = (0.0, moment / sum)
+    let (below, above): (f32, f32) = (0.0, sum)
+    let scores: Vec<f32> = Vec.filled(n, 0.0)
+    let best: f32 = 0.0
+    let at = n / 2
+    for i in 0..n {
+        let (level, count) = (i.to_f32(), histogram[i])
+        let next_below = below + count
+        let next_mean_below = if next_below == 0.0 { mean_below } else { (below * mean_below + level * count) / next_below }
+        let next_above = above - count
+        let next_mean_above = if next_above == 0.0 { mean_above } else { (above * mean_above - level * count) / next_above }
+        let share = next_below / sum
+        let score = norm * (share * (1.0 - share)) * (next_mean_above - next_mean_below) * (next_mean_above - next_mean_below)
+        scores[i] = score
+        if score > best {
+            best = score
+            at = i
+        }
+        below = next_below
+        above = next_above
+        mean_below = next_mean_below
+        mean_above = next_mean_above
+    }
+    let least = (1.0 - fraction) * best
+    let (first, last) = (at, at)
+    while first > 0 && scores[first - 1] >= least { first -= 1 }
+    while last + 1 < n && scores[last + 1] >= least { last += 1 }
+    let split = first
+    for i in first + 1..last + 1 { if histogram[i] < histogram[split] { split = i } }
+    std.num.min(split + 1, 255).to_u8()
+}
+
+/// `pixFindStrokeWidth`: the average of the foreground's area over half its boundary, and of a width read from its
+/// 8-connected distances, where those holding less than `threshold` of the pixels at distance 1 are noise. `None` without
+/// foreground.
+pub fn stroke_width(g: Grid<u8>, threshold: f32) -> Option<f32> {
+    let count = g.count()
+    if count == 0 { return .None }
+    let (w, h) = (g.w, g.h)
+    // A 3 × 3 erosion with everything outside off; the boundary is what it takes.
+    let inner: u64 = 0
+    if w > 2 && h > 2 {
+        for y in 1..h - 1 { for x in 1..w - 1 {
+            let all = true
+            for ny in y - 1..y + 2 { for nx in x - 1..x + 2 { if g.data[ny * w + nx] == 0 { all = false } } }
+            if all { inner += 1 }
+        } }
+    }
+    let by_area = count.to_f32() / ((count - inner) / 2).to_f32()
+    let histogram: Vec<f32> = Vec.filled(256, 0.0)
+    for d in depths(g) { histogram[d.to_u64()] += 1.0 }
+    let last: u64 = 0
+    for i in 0..256u64 { if histogram[i] > 0.1 { last = i } }
+    let (index, ratio): (u64, f32) = (last, 0.0)
+    while index > 0 {
+        ratio = histogram[index] / histogram[1]
+        if ratio > threshold { break }
+        index -= 1
+    }
+    let extra: f32 = if index < last { histogram[index + 1] / histogram[1] } else { 0.0 }
+    let by_depth = 2.0 * (index.to_f32() - 1.0 + ratio + extra)
+    let width = (by_area + by_depth) / 2.0
+    if width.is_finite() { .Some(width) } else { .None }
+}
+/// `pixDistanceFunction`: two raster scans that leave the edge pixels as they are.
+priv fn depths(g: Grid<u8>) -> Vec<u8> {
+    let (w, h) = (g.w, g.h)
+    let out: Vec<u8> = [if v != 0 { 1 } else { 0 } for v in g.data]
+    if w < 3 || h < 3 { return out }
+    for y in 1..h - 1 { for x in 1..w - 1 {
+        let at = y * w + x
+        if out[at] == 0 { continue }
+        out[at] = std.num.min(std.num.min(std.num.min(out[at - w - 1], out[at - w]), std.num.min(out[at - w + 1], out[at - 1])), 254) + 1
+    } }
+    for back_y in 1..h - 1 { for back_x in 1..w - 1 {
+        let at = (h - 1 - back_y) * w + w - 1 - back_x
+        if out[at] == 0 { continue }
+        let near = std.num.min(std.num.min(out[at + w + 1], out[at + w]), std.num.min(out[at + w - 1], out[at + 1]))
+        if near < 255 { out[at] = std.num.min(near + 1, out[at]) }
+    } }
+    out
+}
+
+/// A picture reduced to a few colours: each pixel's index into `colors`.
+pub struct Segments { pub indices: Grid<u8>, pub colors: Vec<Rgb> }
+
+/// `pixColorSegment` with a closing of 1, which adds nothing: pixels join the first colour within `far`, up to `most`
+/// colours, the distance growing 1.3 times until they fit; each takes its octcube's nearest colour; and the colours past the
+/// `kept` most populous give theirs to the nearest that remain. `None` when 20 distances don't fit the colours.
+pub fn color_segments(picture: Grid<Rgb>, far: i32, most: u64, kept: u64) -> Option<Segments> {
+    let colors: Vec<Rgb> = []
+    let fits = false
+    let reach = far
+    for i in 0..20 {
+        if clustered(picture, reach, most) is .Some(found) {
+            colors = found
+            fits = true
+            break
+        }
+        let grown: f32 = 1.3
+        reach = (grown * reach.to_f32()).to_i32()
+    }
+    if !fits { return .None }
+    let table = octcube_table(colors)
+    let indices: Vec<u8> = [table[octcube(c)] for c in picture.data]
+    if kept < colors.len() {
+        let histogram: Vec<f32> = Vec.filled(256, 0.0)
+        for i in indices { histogram[i.to_u64()] += 1.0 }
+        let sorted = sort_decreasing(histogram)
+        let removed: Vec<bool> = Vec.filled(256, false)
+        for i in kept..colors.len() { removed[sorted[i]] = true }
+        let masked: Vec<bool> = [removed[i.to_u64()] for i in indices]
+        let any = false
+        for m in masked { if m { any = true } }
+        if any {
+            let stays = same_color(colors, colors[sorted[kept - 1]])
+            for i in 0..indices.len() { if masked[i] { indices[i] = stays } }
+        }
+        // `pixRemoveUnusedColors`, in the colours' order.
+        let used: Vec<bool> = Vec.filled(256, false)
+        for i in indices { used[i.to_u64()] = true }
+        let named: Vec<u8> = Vec.filled(256, 0)
+        let left: Vec<Rgb> = []
+        for i in 0..colors.len() { if used[i] {
+            named[i] = left.len().to_u8()
+            left.push(colors[i])
+        } }
+        if left.len() < colors.len() {
+            indices = [named[i.to_u64()] for i in indices]
+            colors = left
+        }
+        let nearest = octcube_table(colors)
+        for i in 0..indices.len() { if masked[i] { indices[i] = nearest[octcube(picture.data[i])] } }
+    }
+    .Some(Segments { indices: Grid { w: picture.w, h: picture.h, data: indices }, colors })
+}
+/// `pixColorSegmentTryCluster`: greedy, in raster order, against each colour's first pixel.
+priv fn clustered(picture: Grid<Rgb>, far: i32, most: u64) -> Option<Vec<Rgb>> {
+    let limit = std.num.min(most, 256)
+    let far2 = far * far
+    let seeds: Vec<[i32; 3]> = []
+    let sums: Vec<[i32; 3]> = []
+    let counts: Vec<i32> = []
+    for c in picture.data {
+        let rgb = [c.r.to_i32(), c.g.to_i32(), c.b.to_i32()]
+        let found = seeds.len()
+        for i in 0..seeds.len() {
+            let s = seeds[i]
+            let (r, g, b) = (rgb[0] - s[0], rgb[1] - s[1], rgb[2] - s[2])
+            if r * r + g * g + b * b <= far2 {
+                found = i
+                break
+            }
+        }
+        if found < seeds.len() {
+            counts[found] += 1
+            for i in 0..3u64 { sums[found][i] += rgb[i] }
+        } else if seeds.len() < limit {
+            seeds.push(rgb)
+            sums.push(rgb)
+            counts.push(1)
+        } else { return .None }
+    }
+    .Some([Rgb { r: (sums[i][0] / counts[i]).to_u8(), g: (sums[i][1] / counts[i]).to_u8(), b: (sums[i][2] / counts[i]).to_u8() } for i in 0..sums.len()])
+}
+/// The top four bits of each channel, interleaved red, green, blue from the most significant.
+priv fn octcube(c: Rgb) -> u64 {
+    let cube: u64 = 0
+    for bit in 0..4u8 {
+        let shift = 7 - bit
+        cube = cube << 3 | (c.r >> shift & 1).to_u64() << 2 | (c.g >> shift & 1).to_u64() << 1 | (c.b >> shift & 1).to_u64()
+    }
+    cube
+}
+/// `pixcmapToOctcubeLUT` at level 4: each octcube's nearest colour to its centre by Manhattan distance, with black and white
+/// taken by colours close enough to them.
+priv fn octcube_table(colors: Vec<Rgb>) -> Vec<u8> {
+    let table: Vec<u8> = Vec.with_capacity(4096)
+    for cube in 0..4096u64 {
+        let center: [i32; 3] = [0, 0, 0]
+        for channel in 0..3u64 {
+            let v: i32 = 0
+            for bit in 0..4u64 { v = v << 1 | (cube >> (3 * (3 - bit) + 2 - channel) & 1).to_i32() }
+            center[channel] = v << 4 | 8
+        }
+        let (least, nearest): (i32, u64) = (1000000, 0)
+        for i in 0..colors.len() {
+            let c = colors[i]
+            let d = (center[0] - c.r.to_i32()).abs() + (center[1] - c.g.to_i32()).abs() + (center[2] - c.b.to_i32()).abs()
+            if d < least {
+                least = d
+                nearest = i
+            }
+        }
+        table.push(nearest.to_u8())
+    }
+    let black = nearest_index(colors, 0)
+    if colors[black].r < 7 && colors[black].g < 7 && colors[black].b < 7 { table[0] = black.to_u8() }
+    let white = nearest_index(colors, 255)
+    if colors[white].r > 248 && colors[white].g > 248 && colors[white].b > 248 { table[4095] = white.to_u8() }
+    table
+}
+/// `pixcmapGetNearestIndex` for a grey.
+priv fn nearest_index(colors: Vec<Rgb>, level: i32) -> u64 {
+    let (nearest, least): (u64, i32) = (0, 3 * 255 * 255 + 1)
+    for i in 0..colors.len() {
+        let (r, g, b) = (colors[i].r.to_i32() - level, colors[i].g.to_i32() - level, colors[i].b.to_i32() - level)
+        let d = r * r + g * g + b * b
+        if d < least {
+            nearest = i
+            least = d
+        }
+    }
+    nearest
+}
+priv fn same_color(colors: Vec<Rgb>, color: Rgb) -> u8 {
+    for i in 0..colors.len() { if colors[i] == color { return i.to_u8() } }
+    0
+}
+/// `numaGetSortIndex`, decreasing: a shell sort that doesn't stop an insertion early, so ties land where Leptonica puts them.
+priv fn sort_decreasing(move values: Vec<f32>) -> Vec<u64> {
+    let sorted: Vec<u64> = [i for i in 0..values.len()]
+    let gap = values.len() / 2
+    while gap > 0 {
+        for i in gap..values.len() {
+            let j = i
+            while j >= gap {
+                j -= gap
+                if values[j] < values[j + gap] {
+                    values.swap(j, j + gap)
+                    sorted.swap(j, j + gap)
+                }
+            }
+        }
+        gap /= 2
+    }
+    sorted
+}

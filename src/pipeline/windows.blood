@@ -1,0 +1,68 @@
+/// The windows the inpainting model redraws, at the page's own scale. A whole page fitted to a megapixel left lettering
+/// untouched, and a larger window shrunk left glyph-shaped patches, so each window is about a megapixel at most, and no
+/// longer on a side than the model redraws in one pass. Each holds its lettering whole with context around it, and never
+/// spans two panels. Each lettering is redrawn in one window only: windows overlap, and an edit model keeps what its
+/// reference shows, so a lettering an earlier window already filled would come back as that fill, flaws and all.
+namespace pipeline
+
+/// The context around a lettering the model sees.
+priv const CONTEXT: i64 = 256
+/// The most pixels windows merge into.
+priv const MOST: i64 = 1048576
+
+/// A lettering the model redraws, and the panel it's in, in page pixels.
+pub struct Region { rect: scene.Rect, panel: Option<scene.Rect> }
+/// A window the model redraws, and the regions it redraws in it, each in exactly one window.
+pub struct Window { rect: scene.Rect, regions: Vec<u64> }
+
+/// A rectangle by its edges, the right and bottom ones exclusive.
+@derive(Copy, Eq) struct Edges { left: i64, top: i64, right: i64, bottom: i64 }
+fn edges(r: scene.Rect) -> Edges { Edges { left: r.x.to_i64(), top: r.y.to_i64(), right: r.x.to_i64() + r.width.to_i64(), bottom: r.y.to_i64() + r.height.to_i64() } }
+fn Edges.rect(e: Edges) -> scene.Rect { scene.Rect { x: e.left.to_i32(), y: e.top.to_i32(), width: (e.right - e.left).to_u32(), height: (e.bottom - e.top).to_u32() } }
+fn Edges.grow(e: Edges, across: i64, down: i64) -> Edges { Edges { left: e.left - across, top: e.top - down, right: e.right + across, bottom: e.bottom + down } }
+/// The part inside `o`, empty when there's none.
+fn Edges.meet(e: Edges, o: Edges) -> Edges {
+    let (left, top) = (std.num.max(e.left, o.left), std.num.max(e.top, o.top))
+    Edges { left, top, right: std.num.max(std.num.min(e.right, o.right), left), bottom: std.num.max(std.num.min(e.bottom, o.bottom), top) }
+}
+priv fn Edges.join(e: Edges, o: Edges) -> Edges {
+    Edges { left: std.num.min(e.left, o.left), top: std.num.min(e.top, o.top), right: std.num.max(e.right, o.right), bottom: std.num.max(e.bottom, o.bottom) }
+}
+priv fn Edges.overlaps(e: Edges, o: Edges) -> bool { e.left < o.right && o.left < e.right && e.top < o.bottom && o.top < e.bottom }
+priv fn Edges.area(e: Edges) -> i64 { (e.right - e.left) * (e.bottom - e.top) }
+
+priv struct Plan { limit: Edges, window: Edges, regions: Vec<u64> }
+/// Each region's window, grown by the context within its panel and `side`, merged with the windows it overlaps in the same
+/// panel while the merge stays within a megapixel and `side`.
+fn planned(regions: Vec<Region>, w: u64, h: u64, side: i64) -> Vec<Window> {
+    let page = Edges { left: 0, top: 0, right: w.to_i64(), bottom: h.to_i64() }
+    let plans: Vec<Plan> = []
+    for i in 0..regions.len() {
+        let limit = if regions[i].panel is .Some(p) { edges(p).meet(page) } else { page }
+        let lettering = edges(regions[i].rect).meet(page)
+        // The context shrinks to keep the window within `side`.
+        let across = std.num.min(CONTEXT, std.num.max((side - (lettering.right - lettering.left)) / 2, 0))
+        let down = std.num.min(CONTEXT, std.num.max((side - (lettering.bottom - lettering.top)) / 2, 0))
+        // A lettering past its panel's edge stays whole.
+        plans.push(Plan { limit, window: lettering.grow(across, down).meet(limit).join(lettering), regions: [i] })
+    }
+    while merge_one(mut plans, side) {}
+    [Window { rect: p.window.rect(), regions: p.regions.clone() } for p in plans if p.window.area() > 0]
+}
+priv fn merge_one(mut plans: Vec<Plan>, side: i64) -> bool {
+    for a in 0..plans.len() { for b in a + 1..plans.len() {
+        let joined = plans[a].window.join(plans[b].window)
+        let fits = joined.area() <= MOST && joined.right - joined.left <= side && joined.bottom - joined.top <= side
+        if !(plans[a].limit == plans[b].limit && plans[a].window.overlaps(plans[b].window) && fits) { continue }
+        plans[a].window = joined
+        for r in plans[b].regions.clone() { plans[a].regions.push(r) }
+        let last = plans.len() - 1
+        plans[b] = Plan { limit: plans[last].limit, window: plans[last].window, regions: plans[last].regions.clone() }
+        plans.truncate(last)
+        return true
+    } }
+    false
+}
+/// The part of `window` within the context of `lettering`: what a lettering's clean-up keeps of an edit model's window, apart
+/// from its neighbours'.
+fn around(lettering: scene.Rect, window: scene.Rect) -> scene.Rect { edges(lettering).grow(CONTEXT, CONTEXT).meet(edges(window)).rect() }

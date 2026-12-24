@@ -1,0 +1,6 @@
+/// Pictures in memory and what's measured on them, each step to the pixel as the crates the original was built with.
+Package {
+    name: "pix"
+    caps: []
+    deps: [Dep { name: "geom" }]
+}

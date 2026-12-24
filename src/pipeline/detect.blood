@@ -1,0 +1,309 @@
+/// Detection: the page's panels, balloons, and blocks in reading order, in place of the ones there, whoever made them. A
+/// block gets its source's frame, tilt, and direction, and its mask.
+namespace pipeline
+
+/// The detectors, by id in the settings.
+@derive(Copy, Eq, std.Hash, std.Json) @std.Json(rename_all: "kebab-case") pub enum Detector { KoharuLayoutHighres }
+pub fn Detector.name(d: Detector) -> str { match d { .KoharuLayoutHighres => "Koharu Layout HighRes" } }
+
+/// Each lettering class's lowest confidence a detection keeps, from 0 to 1, or the model's own.
+@derive(Eq, Default, std.Json) pub struct LetteringThresholds { pub text: Option<f32> = .None, pub onomatopoeia: Option<f32> = .None }
+
+@derive(Eq, Default, std.Json)
+pub struct DetectorConfig {
+    pub model: Detector = .KoharuLayoutHighres
+    /// Whether onomatopoeia get blocks, as text does.
+    pub onomatopoeia: bool = false
+    /// Whether YuzuMarker.FontDetection reads each lettering's style, which placement letters its translation in; antique
+    /// without it.
+    pub style: bool = false
+    /// How far a block's mask reaches past its glyphs, in pixels, or a few.
+    pub dilation: Option<u8> = .None
+    pub thresholds: LetteringThresholds = LetteringThresholds {}
+}
+/// The thresholds a detection takes: the config's over `own`, the model's, which balloons and panels keep.
+pub fn DetectorConfig.over(c: DetectorConfig, move own: layout.Thresholds) -> layout.Thresholds {
+    if c.thresholds.text is .Some(t) { own.text = t }
+    // The model keeps scores above a threshold, and none is above 1.
+    if !c.onomatopoeia { own.onomatopoeia = 1.0 } else if c.thresholds.onomatopoeia is .Some(t) { own.onomatopoeia = t }
+    own
+}
+
+/// A page's layout with what's measured of its letterings, each by its index.
+pub struct Detected { layout: layout.Layout, typography: Vec<Option<layout.Typography>>, masks: Vec<Option<(scene.Rect, Vec<u8>)>> }
+
+pub fn detected(move detections: Vec<layout.Detection>, picture: pix.Grid<pix.Rgb>, config: DetectorConfig) -> Detected {
+    let found = layout.laid_out(move detections, picture)
+    let typography: Vec<Option<layout.Typography>> = [l.typography(picture) for l in found.lettering]
+    let masks = lettering_masks(found, typography, config.dilation)
+    Detected { layout: found, typography, masks }
+}
+
+/// The margins a lettering's font is read under, as shares of its box on each side: YuzuMarker's training crops take 7%, and
+/// its reading moves with the margin, so the readings under these are averaged. On Manga109, moving a single crop's 7% to 3%
+/// or 12% changed the style placed for 8% of balloon texts, 17% of free texts, and 18% of sound effects, and for 1%, 4%, and
+/// 2% with the five averaged.
+/// https://github.com/JeffersonQin/YuzuMarker.FontDetection/blob/0a94e165fe2b08d2800b723290eabd120b2d3d58/detector/data.py#L313-L332
+priv const MARGINS: [f32; 5] = [0.0, 0.03, 0.07, 0.12, 0.2]
+
+/// Each lettering's crops, by its index, for reading its font: its box with each of the `MARGINS` more on each side.
+pub fn Detected.crops(d: Detected, picture: pix.Grid<pix.Rgb>) -> Vec<(u64, pix.Grid<pix.Rgb>)> {
+    let out: Vec<(u64, pix.Grid<pix.Rgb>)> = []
+    for at in 0..d.layout.lettering.len() {
+        let b = d.layout.lettering[at].bbox
+        for margin in MARGINS {
+            let (across, down) = ((b.x1 - b.x0) * margin, (b.y1 - b.y0) * margin)
+            let (left, top) = ((b.x0 - across).max(0.0).to_u64(), (b.y0 - down).max(0.0).to_u64())
+            let right = std.num.min((b.x1 + across).max(0.0).to_u64(), picture.w)
+            let bottom = std.num.min((b.y1 + down).max(0.0).to_u64(), picture.h)
+            if right > left && bottom > top { out.push((at, picture.crop(left, top, right - left, bottom - top))) }
+        }
+    }
+    out
+}
+/// Each lettering's readings, one for each of its crops, averaged by kernel; none for a lettering without crops.
+pub fn Detected.averaged(d: Detected, crops: Vec<(u64, pix.Grid<pix.Rgb>)>, read: Vec<Vec<f32>>) -> Vec<Vec<f32>> {
+    let sums: Vec<Vec<f32>> = Vec.filled(d.layout.lettering.len(), [])
+    let counts: Vec<f32> = Vec.filled(sums.len(), 0.0)
+    for i in 0..crops.len() {
+        let at = crops[i].0
+        if sums[at].len() == 0 { sums[at] = Vec.filled(ocr.KERNELS.len, 0.0) }
+        for k in 0..ocr.KERNELS.len { sums[at][k] += read[i][k] }
+        counts[at] += 1.0
+    }
+    [[v / counts[at] for v in sums[at]] for at in 0..sums.len()]
+}
+
+/// How far a block's mask reaches past its glyph mask unless the settings give a dilation: the clean-up shows only inside the
+/// mask, and slivers of letter outlines lie just outside the glyphs.
+priv const GROW: u8 = 3
+
+/// Each of the layout's letterings' masks, grown; `None` for an empty one.
+priv fn lettering_masks(found: layout.Layout, typography: Vec<Option<layout.Typography>>, dilation: Option<u8>) -> Vec<Option<(scene.Rect, Vec<u8>)>> {
+    let out: Vec<Option<(scene.Rect, Vec<u8>)>> = []
+    for at in 0..found.lettering.len() {
+        let others: Vec<layout.Box> = [found.lettering[i].bbox for i in 0..found.lettering.len() if i != at]
+        // Along its lines: a glyph's size, past either end.
+        let reach: (f32, f32) = if typography[at] is .Some(t) { if t.vertical { (0.0, t.size) } else { (t.size, 0.0) } } else { (0.0, 0.0) }
+        out.push(grown_mask(found.lettering[at], reach, dilation ?? GROW, others, found.width, found.height))
+    }
+    out
+}
+priv fn holds(b: layout.Box, across: f32, down: f32, x: f32, y: f32) -> bool { x >= b.x0 - across && x <= b.x1 + across && y >= b.y0 - down && y <= b.y1 + down }
+
+/// The lettering's mask inside its box, or within `reach` of it across and down but in none of `others`, grown by `grow`
+/// pixels on a `w` by `h` page, and the rectangle it covers; `None` when it's empty. RF-DETR's mask can spill onto a
+/// neighbouring lettering, whose translation this block's clean-up would then paint over: on Manga109 pages masks reached 70
+/// pixels into a neighbour's box, and one three glyphs past its own. The checkpoint learned masks cut to their boxes, but a
+/// box can stop short of its lines' ends, as one ended inside a trailing ellipsis, whose rest the inpainter then drew back
+/// in; so a mask reaches a glyph past the ends, though not past the sides, where a neighbour's lines stand, nor into another
+/// box.
+priv fn grown_mask(l: layout.Lettering, reach: (f32, f32), grow: u8, others: Vec<layout.Box>, w: u64, h: u64) -> Option<(scene.Rect, Vec<u8>)> {
+    let m = l.mask.g
+    if m.w == 0 || m.h == 0 { return .None }
+    let by = grow.to_u64()
+    let canvas = pix.Grid.filled<u8>(m.w + 2 * by, m.h + 2 * by, 0)
+    for i in 0..m.data.len() {
+        if m.data[i] == 0 { continue }
+        let (cx, cy) = (i % m.w, i / m.w)
+        let (x, y) = ((l.mask.x + cx).to_f32() + 0.5, (l.mask.y + cy).to_f32() + 0.5)
+        let kept = holds(l.bbox, 0.0, 0.0, x, y)
+        if !kept && holds(l.bbox, reach.0, reach.1, x, y) {
+            kept = true
+            for other in others { if holds(other, 0.0, 0.0, x, y) { kept = false } }
+        }
+        if kept { canvas.put(cx + by, cy + by, m.data[i]) }
+    }
+    canvas = pix.dilate(canvas, .LInf, grow)
+    // The canvas's corner on the page, and the part of it on the page.
+    let (left, top) = (l.mask.x.to_i64() - by.to_i64(), l.mask.y.to_i64() - by.to_i64())
+    let (x0, y0) = (std.num.max(left, 0), std.num.max(top, 0))
+    let (x1, y1) = (std.num.min(left + canvas.w.to_i64(), w.to_i64()), std.num.min(top + canvas.h.to_i64(), h.to_i64()))
+    if x1 <= x0 || y1 <= y0 { return .None }
+    let part = canvas.crop((x0 - left).to_u64(), (y0 - top).to_u64(), (x1 - x0).to_u64(), (y1 - y0).to_u64())
+    .Some((scene.Rect { x: x0.to_i32(), y: y0.to_i32(), width: (x1 - x0).to_u32(), height: (y1 - y0).to_u32() }, part.data))
+}
+
+/// The ops putting the layout's parts in place of the page's, but the blocks kept, whose lettering takes no second one. They
+/// go where the page's first part is, over what lay under its texts, or on a page with none, over its bottom raster, which
+/// repairs to the scan are painted on. `kernels` holds each lettering's, or nothing when no font was read.
+pub fn Detected.ops(d: Detected, page: scene.Page, kernels: Vec<Vec<f32>>, model: str) -> Vec<scene.Op> {
+    let ops: Vec<scene.Op> = []
+    removals(page.layers, mut ops)
+    let kept: Vec<geom.Rect> = []
+    for (id, block) in page.blocks() { if page.locked_at(id) is .Some(_) && block.source.bounds() is .Some(r) { kept.push(r) } }
+    let first: u64 = if page.bottom_raster() is .Some(_) { 1 } else { 0 }
+    for i in 0..page.layers.len() { if is_part(page.layers[i]) {
+        first = i
+        break
+    } }
+    let tree = tree_of(d.layout, kept)
+    let labels: u64 = 0
+    d.add(tree, tree.top, page.id.text(), "", first, kernels, model, mut labels, mut ops)
+    ops
+}
+/// Removes the page's panels, balloons, and blocks, each with what's inside it, but a locked one, which the user keeps. One
+/// holding a locked layer stays, as the scene removes no layer with a lock inside, and the parts in it go.
+priv fn removals(layers: Vec<scene.Layer>, mut ops: Vec<scene.Op>) {
+    for layer in layers {
+        if layer.head.locked { continue }
+        if is_part(layer) && layer.locked_inside() is .None { ops.push(scene.Op.RemoveLayer { layer: layer.head.id.text() }) } else { removals(layer.children, mut ops) }
+    }
+}
+/// Whether `layer` is a part of the page as detection finds them.
+priv fn is_part(layer: scene.Layer) -> bool { layer.content is .Panel(_) | .Balloon(_) | .Block(_) }
+
+/// Adds the nodes `nodes` inside `parent`, or to the page, from index `first` on.
+priv fn Detected.add(d: Detected, tree: Tree, nodes: Vec<u64>, page: str, parent: str, first: u64, kernels: Vec<Vec<f32>>, model: str, mut labels: u64, mut ops: Vec<scene.Op>) {
+    for i in 0..nodes.len() {
+        let node = tree.nodes[nodes[i]].clone()
+        let label = "$$d$labels"
+        labels += 1
+        let read: Vec<f32> = []
+        let score: f32 = 0.0
+        let stroke: Option<f64> = .None
+        let layer = match node.part {
+            .Panel(at) => {
+                let p = d.layout.panels[at]
+                score = p.score
+                scene.Layer.of(scene.Content.Panel(scene.Region { outline: scene.Outline.of(geom.Path.rect(p.bbox.rect())) }))
+            }
+            .Bubble(at) => {
+                score = d.layout.bubbles[at].score
+                scene.Layer.of(scene.Content.Balloon(scene.Region { outline: scene.Outline.of(d.layout.bubbles[at].outline) }))
+            }
+            .Lettering(at) => {
+                score = d.layout.lettering[at].score
+                if at < kernels.len() { read = kernels[at].clone() }
+                if d.typography[at] is .Some(t) && t.stroke_width is .Some(w) && t.size > 0.0 { stroke = .Some(thousandths((w / t.size).to_f64())) }
+                scene.Layer.of(block_of(d.layout.lettering[at], d.typography[at]))
+            }
+        }
+        layer.head.attributes = recorded_detection(score, read, stroke, model)
+        ops.push(scene.Op.AddLayer { id: label.clone(), page: page.clone(), parent: parent.clone(), index: first + i, layer })
+        if node.part is .Lettering(at) && d.masks[at] is .Some((rect, pixels)) { ops.push(scene.Op.WritePixels { layer: "${label}.mask", rect, pixels: pixels.clone() }) }
+        d.add(tree, node.children, page, label, 0, kernels, model, mut labels, mut ops)
+    }
+}
+priv fn thousandths(value: f64) -> f64 { (value * 1000.0).round() / 1000.0 }
+/// What detection records of a layer: which models found it, its score, and of a lettering, how likely each kernel is to be
+/// its face, to three places and without those under a hundredth, which no choice of lettering reads, and its glyph stroke
+/// over its size, which placement picks its style by.
+priv fn recorded_detection(score: f32, kernels: Vec<f32>, stroke: Option<f64>, model: str) -> std.json.Value {
+    let kept = std.json.object()
+    let any = false
+    for k in 0..kernels.len() { if kernels[k] >= 0.01 {
+        kept.push(ocr.KERNELS[k], number(thousandths(kernels[k].to_f64())))
+        any = true
+    } }
+    let own = std.json.object()
+    own.push("score", number(score.to_f64()))
+    if any { own.push("kernels", kept.finish()) }
+    if stroke is .Some(s) { own.push("stroke", number(s)) }
+    // The font model read the kernels beside the detector.
+    let made = action("c2pa.created", model, if any { .Some(pair("fonts", text("YuzuMarker.FontDetection"))) } else { .None })
+    let out = std.json.object()
+    out.push("c2pa", pair("detection", made))
+    out.push("koharu", pair("detection", own.finish()))
+    out.finish()
+}
+
+priv fn opaque(c: pix.Rgb) -> scene.Rgba { scene.Rgba { r: c.r.to_f32() / 255.0, g: c.g.to_f32() / 255.0, b: c.b.to_f32() / 255.0 } }
+/// A block whose source is the lettering: its box turned back by its tilt, and the turn, in its direction, at its size, its
+/// ink as its fill and its outline as its stroke.
+priv fn block_of(l: layout.Lettering, typography: Option<layout.Typography>) -> scene.Content {
+    let b = l.bbox
+    let vertical = b.y1 - b.y0 > b.x1 - b.x0
+    let tilt: f32 = 0.0
+    let chars = scene.CharStyle {}
+    if typography is .Some(t) {
+        vertical = t.vertical
+        tilt = t.tilt
+        chars.size = .Some(t.size.to_f64())
+        if t.ink is .Some(c) { chars.fill = .Some(opaque(c)) }
+        if t.outline is .Some(o) {
+            chars.stroke = .Some(opaque(o.color))
+            chars.stroke_width = .Some(o.width.to_f64())
+        }
+    }
+    let (bounds, turn) = turned_back(b.rect(), tilt)
+    let source = scene.Text {
+        style: scene.TextStyle { chars }
+        frame: scene.Frame.Box { bounds }
+        direction: if vertical { .Vertical } else { .Horizontal }
+        transform: scene.Projection.of(turn)
+    }
+    scene.Content.Block(Box.new(scene.Block { role: if l.text { .Text } else { .Sfx }, source, mask: scene.Part.empty(.Some(.Add)), cleanup: scene.Part.empty(.None) }))
+}
+/// The box that, turned by `tilt` degrees clockwise about its centre, `r` bounds, and that turn; `r` itself, unturned, when no
+/// box does.
+priv fn turned_back(r: geom.Rect, tilt: f32) -> (scene.Bounds, geom.Affine) {
+    let (w, h) = (r.width(), r.height())
+    let angle = tilt.to_f64() * (std.f64.PI / 180.0)
+    let (sin, cos) = (angle.sin(), angle.cos())
+    // Tilts are within ±45°, where cos² − sin² is positive.
+    let turn = cos * cos - sin * sin
+    let (inner_w, inner_h) = ((w * cos.abs() - h * sin.abs()) / turn, (h * cos.abs() - w * sin.abs()) / turn)
+    if tilt == 0.0 || turn <= 2.220446049250313e-16 || inner_w < 1.0 || inner_h < 1.0 { return (scene.Bounds { x: r.x0, y: r.y0, width: w, height: h }, geom.Affine {}) }
+    let c = r.center()
+    // Clockwise on the page, whose y runs down.
+    let about = geom.Affine.translate(c.x, c.y).after(geom.Affine.rotate(angle).after(geom.Affine.translate(0.0 - c.x, 0.0 - c.y)))
+    (scene.Bounds { x: c.x - inner_w / 2.0, y: c.y - inner_h / 2.0, width: inner_w, height: inner_h }, about)
+}
+
+/// A detected part of the page, by its index in the layout.
+@derive(Copy, Eq) priv enum Piece { Panel(u64), Bubble(u64), Lettering(u64) }
+priv struct Node { part: Piece, children: Vec<u64> = [] }
+/// The layout in reading order: panels in their order, each balloon in the panel it's read in, and each lettering in its
+/// balloon, else free in the panel it's read in, though it reaches past the panel's border. The layout reads a panel's
+/// lettering together, so the tree keeps its order.
+priv struct Tree {
+    nodes: Vec<Node> = []
+    top: Vec<u64> = []
+    /// Each panel's and balloon's node.
+    panels: Vec<Option<u64>>
+    bubbles: Vec<Option<u64>>
+}
+/// A lettering with more than this share of its box in a kept block's is that block's: found again, its box is the one the
+/// block got, unless the user resized the block's.
+priv const HELD: f64 = 0.5
+
+/// `found` without the letterings the blocks `kept` on the page hold.
+priv fn tree_of(found: layout.Layout, kept: Vec<geom.Rect>) -> Tree {
+    let t = Tree { panels: Vec.filled(found.panels.len(), .None), bubbles: Vec.filled(found.bubbles.len(), .None) }
+    for at in 0..found.lettering.len() {
+        let l = found.lettering[at]
+        let own = l.bbox.rect()
+        let taken = false
+        for k in kept {
+            let both = own.intersect(k)
+            if both.width() * both.height() > HELD * (own.width() * own.height()) { taken = true }
+        }
+        if taken { continue }
+        let holder: Option<u64> = if l.bubble is .Some(b) { .Some(t.bubble(found, b)) } else { t.panel(l.panel) }
+        let _ = t.node(.Lettering(at), holder)
+    }
+    // Panels and balloons holding no lettering.
+    if found.panels.len() > 0 { let _ = t.panel(.Some(found.panels.len() - 1)) }
+    for b in 0..found.bubbles.len() { let _ = t.bubble(found, b) }
+    t
+}
+priv fn Tree.node(mut t: Tree, part: Piece, holder: Option<u64>) -> u64 {
+    let id = t.nodes.len()
+    t.nodes.push(Node { part })
+    if holder is .Some(h) { t.nodes[h].children.push(id) } else { t.top.push(id) }
+    id
+}
+/// Panel `at`'s node, the panels before it placed first; `None` for the page itself.
+priv fn Tree.panel(mut t: Tree, at: Option<u64>) -> Option<u64> {
+    let .Some(at) = at else { return .None }
+    for p in 0..at + 1 { if t.panels[p] is .None { t.panels[p] = .Some(t.node(.Panel(p), .None)) } }
+    t.panels[at]
+}
+priv fn Tree.bubble(mut t: Tree, found: layout.Layout, at: u64) -> u64 {
+    if t.bubbles[at] is .Some(node) { return node }
+    let holder = t.panel(found.bubbles[at].panel)
+    let node = t.node(.Bubble(at), holder)
+    t.bubbles[at] = .Some(node)
+    node
+}

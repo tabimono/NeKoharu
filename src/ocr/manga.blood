@@ -1,0 +1,396 @@
+/// manga-ocr-ar-experimental: crop-level OCR for Japanese manga. A 12-layer MonkeyOCRv2-B vision tower's states at every depth
+/// are fused into one memory, which a single-block autoregressive decoder reads, its output weights tied to the token
+/// embedding. The checkpoint is licensed CC BY-NC-SA 4.0.
+///
+/// The network, preprocessing and decoding follow
+/// https://huggingface.co/muscgab/manga-ocr-ar-experimental/blob/20208154a8d34dc6e5fc13ba81bc35f0a2f1a26e/infer.py and the
+/// settings its `config.json`. Upstream decodes through `_GraphStep`, a CUDA graph of `Model.step`, where it can; this port
+/// follows `greedy_cached`, which upstream says matches it up to floating-point noise.
+///
+/// Upstream runs F32 weights under `torch.autocast`, so linears and attention compute in BF16 while residuals, norms, and RoPE
+/// stay F32. This port has no autocast: `dense`, `attend`, and the depth fusion's product cast their inputs to the kind of the
+/// network's weights, and every weight used outside them is F32, which is the same arithmetic.
+namespace ocr
+
+pub const MANGA_REPOSITORY: str = "muscgab/manga-ocr-ar-experimental";
+pub const MANGA_REVISION: str = "20208154a8d34dc6e5fc13ba81bc35f0a2f1a26e";
+
+/// Upstream `MangaOCR.__call__`'s default.
+priv const MANGA_BATCH: u64 = 64;
+priv const BUDGET: i64 = 324;
+/// The decoder's positions, `max_length` and the start token's.
+priv const SLOTS: i64 = 129;
+priv const MANGA_PATCH: i64 = 14;
+/// Both towers' width, heads, and depth, and their feed-forward widths.
+priv const DIM: i64 = 768;
+priv const HEADS: i64 = 12;
+priv const HEAD_DIM: i64 = 64;
+priv const DEPTH: i64 = 12;
+priv const ENCODER_FFN: i64 = 3072;
+priv const DECODER_FFN: i64 = 2048;
+priv const BLOCKS: i64 = 1;
+priv const BRIDGE: i64 = 1024;
+priv const ENCODER_EPS: f64 = 0.00001;
+/// Upstream `Memory.fourier`'s octaves over both axes, sine and cosine.
+priv const OCTAVES: i64 = 8;
+priv const MANGA_MEAN: [f32; 3] = [0.48145466, 0.4578275, 0.40821073];
+priv const MANGA_STD: [f32; 3] = [0.26862954, 0.26130258, 0.27577711];
+
+@derive(std.Json) priv struct MangaVocabulary { characters: Vec<str> }
+
+pub struct Manga {
+    place: native.Place
+    kind: native.Kind
+    characters: Vec<str>
+    encoder: Tower
+    memory: Memory
+    blocks: Vec<ArBlock>
+    tok: native.Tensor
+    final_norm: ManyNorm
+    owned: Vec<native.Tensor>
+}
+
+/// Loads the checkpoint from the text of its `vocab.json` and its weights file.
+pub fn Manga.load(vocabulary: str, weights: str, place: native.Place, kind: native.Kind) -> Manga needs { native.Torch, native.C } fails { native.Failed, std.json.Bad } {
+    let characters = std.json.decode<MangaVocabulary>(vocabulary)?.characters
+    let w = nn.Weights.open(weights, place, kind)?
+    let encoder = tower(mut w)
+    let memory = memory(mut w)
+    let blocks = [ar_block(mut w, "blocks.$i") for i in 0..BLOCKS]
+    let tok = w.take_as("tok.weight", [characters.len().to_i64() + 2, DIM], native.FLOAT)
+    let final_norm = many_norm(mut w, "final_norm", DIM)
+    let owned = w.finish()?
+    Manga { place, kind, characters, encoder, memory, blocks, tok, final_norm, owned }
+}
+pub fn Manga.drop(move m: Manga) needs { native.Torch } { for t in m.owned { t.drop() } }
+
+/// The text of each crop.
+pub fn Manga.read(m: Manga, crops: Vec<pix.Grid<pix.Rgb>>) -> Vec<str> needs { native.Torch, native.C } fails { native.Failed } {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    while from < crops.len() {
+        let to = std.num.min(from + MANGA_BATCH, crops.len())
+        native.torch_begin()
+        let rows = m.generate([crops[i].clone() for i in from..to])
+        native.torch_end()?
+        for ids in rows {
+            // Ids past the characters are the end token and, input only, the start token.
+            let text: Vec<str> = []
+            for id in ids {
+                if id >= m.characters.len().to_i64() { break }
+                text.push(m.characters[id.to_u64()].clone())
+            }
+            out.push(std.text.join(text, ""))
+        }
+        from = to
+    }
+    out
+}
+
+/// A batch of crops on the device.
+priv struct Batch {
+    /// Each crop's patches in order of row and column, and in each patch channel, pixel row, pixel column.
+    patches: native.Tensor
+    valid: native.Tensor
+    rows: native.Tensor
+    cols: native.Tensor
+    heights: native.Tensor
+    widths: native.Tensor
+    /// The longest grid side, upstream's `max(rows.max(), cols.max()) + 1`, read without a sync from the device.
+    side: i64
+}
+priv fn batch(crops: Vec<pix.Grid<pix.Rgb>>, place: native.Place) -> Batch needs { native.Torch } {
+    let patches: Vec<native.Tensor> = []
+    let valid: Vec<u8> = []
+    let (rows, cols, heights, widths): (Vec<i64>, Vec<i64>, Vec<i64>, Vec<i64>) = ([], [], [], [])
+    let side: i64 = 0
+    let mean = native.floats_of(MANGA_MEAN.to_vec(), [3], place)
+    let deviation = native.floats_of(MANGA_STD.to_vec(), [3], place)
+    for crop in crops {
+        let (canvas, h, w) = canvas(crop)
+        let cells = h * w
+        patches.push(native.tensor_of(pix.bytes(canvas).view_of(), [h, MANGA_PATCH, w, MANGA_PATCH, 3], native.BYTE, place, native.BYTE)
+            .as_kind(native.FLOAT).div_n(255.0).sub(mean).div(deviation).permute([0, 2, 4, 1, 3]).reshape([cells, 3 * MANGA_PATCH * MANGA_PATCH])
+            .pad_with([0, 0, 0, BUDGET - cells], 0.0))
+        for i in 0..BUDGET {
+            valid.push(if i < cells { 1 } else { 0 })
+            rows.push(if i < cells { i / w } else { 0 })
+            cols.push(if i < cells { i % w } else { 0 })
+        }
+        heights.push(h)
+        widths.push(w)
+        side = std.num.max(side, std.num.max(h, w))
+    }
+    let n = crops.len().to_i64()
+    Batch {
+        patches: native.stack(patches, 0), valid: native.tensor_of(valid.view_of(), [n, BUDGET], native.BOOL, place, native.BOOL)
+        rows: native.longs_of(rows, [n, BUDGET], place), cols: native.longs_of(cols, [n, BUDGET], place)
+        heights: native.longs_of(heights, [n], place), widths: native.longs_of(widths, [n], place), side
+    }
+}
+
+/// The largest uniform scale whose patch grid fits `BUDGET`, and that grid's rows and columns.
+priv fn pad_grid(h: i64, w: i64) -> (f64, i64, i64) {
+    let (low, high): (f64, f64) = (0.0001, 1000.0)
+    for _ in 0..60 {
+        let mid = (low + high) / 2.0
+        if cells(h, mid) * cells(w, mid) <= BUDGET { low = mid } else { high = mid }
+    }
+    (low, cells(h, low), cells(w, low))
+}
+priv fn cells(size: i64, scale: f64) -> i64 { (size.to_f64() * scale / MANGA_PATCH.to_f64()).ceil().to_i64() }
+
+/// Upstream `preprocess`: the aspect-kept image at the top left of its patch grid, the rest filled with its border's median
+/// color, and the grid's rows and columns.
+priv fn canvas(crop: pix.Grid<pix.Rgb>) -> (pix.Grid<pix.Rgb>, i64, i64) {
+    let (scale, rows, columns) = pad_grid(crop.h.to_i64(), crop.w.to_i64())
+    // Python's `round` takes ties to even.
+    let w = std.num.max(std.num.min((crop.w.to_f64() * scale).round_ties_even().to_i64(), columns * MANGA_PATCH), 1)
+    let h = std.num.max(std.num.min((crop.h.to_f64() * scale).round_ties_even().to_i64(), rows * MANGA_PATCH), 1)
+    // Pillow's bicubic filter, whose `a = -0.5` is Catmull-Rom, as convolution.
+    let small = pix.resized(crop, w.to_u64(), h.to_u64(), .CatmullRom)
+    let out = pix.Grid.filled((columns * MANGA_PATCH).to_u64(), (rows * MANGA_PATCH).to_u64(), border_median(small))
+    for y in 0..small.h { for x in 0..small.w { out.put(x, y, small.at(x, y)) } }
+    (out, rows, columns)
+}
+/// Each channel's median over the edge rows and columns, corners counted twice as upstream's concatenation does. The count is
+/// always even, and numpy's midpoint truncates to `u8`.
+priv fn border_median(g: pix.Grid<pix.Rgb>) -> pix.Rgb {
+    let edge: Vec<pix.Rgb> = []
+    for x in 0..g.w {
+        edge.push(g.at(x, 0))
+        edge.push(g.at(x, g.h - 1))
+    }
+    for y in 0..g.h {
+        edge.push(g.at(0, y))
+        edge.push(g.at(g.w - 1, y))
+    }
+    pix.Rgb { r: middle([c.r for c in edge]), g: middle([c.g for c in edge]), b: middle([c.b for c in edge]) }
+}
+priv fn middle(move values: Vec<u8>) -> u8 {
+    values.sort()
+    let half = values.len() / 2
+    ((values[half - 1].to_u32() + values[half].to_u32()) / 2).to_u8()
+}
+
+/// Greedy decoding of a batch, each row ending at its first end token or running to the last slot. Upstream `greedy_cached`.
+priv fn Manga.generate(m: Manga, crops: Vec<pix.Grid<pix.Rgb>>) -> Vec<Vec<i64>> needs { native.Torch, native.C } {
+    let rows = crops.len().to_i64()
+    let b = batch(crops, m.place)
+    let states = m.encoder.run(b)
+    let (memories, key_mask) = m.memory.run(states, b)
+    let contexts = [m.blocks[i].context(memories[i], rows, m.kind) for i in 0..m.blocks.len()]
+    // Outputs are the characters and the end token; the start token is input only.
+    let end = m.characters.len().to_i64()
+    let output = m.tok.narrow(0, 0, end + 1).as_kind(m.kind)
+    let angles = native.arange(0, SLOTS, native.FLOAT, m.place).outer(inverse_frequencies(HEAD_DIM, m.place))
+    let (cos, sin) = (angles.cos(), angles.sin())
+    let cos = native.cat([cos, cos], -1).unsqueeze(0).unsqueeze(2)
+    let sin = native.cat([sin, sin], -1).unsqueeze(0).unsqueeze(2)
+    let slots = native.arange(0, SLOTS, native.LONG, m.place)
+
+    let token = native.full([rows], (end + 1).to_f64(), native.LONG, m.place)
+    let done = native.zeros([rows], native.BOOL, m.place)
+    let steps: Vec<native.Tensor> = []
+    let base = native.torch_mark()
+    for t in 0..SLOTS {
+        let at = slots.narrow(0, t, 1)
+        let position = Position { t: at, cos: cos.pick(1, at), sin: sin.pick(1, at), mask: slots.up_to(at).view([1, 1, 1, -1]) }
+        let x = token.embedded(m.tok).unsqueeze(1)
+        for i in 0..m.blocks.len() { x = m.blocks[i].step(x, contexts[i], key_mask, position) }
+        let next = m.final_norm.run(x.squeeze(1)).as_kind(m.kind).linear(output, native.NONE).argmax_over(-1, false)
+        let next = next.filled(done, end.to_f64())
+        done = done.either(next.is_i(end))
+        steps.push(next)
+        let kept = steps.clone()
+        kept.push(done)
+        native.keep(base, kept)
+        if native.torch_failed() { return [] }
+        // Upstream checks every 8 steps, for fewer syncs from the device.
+        if t % 8 == 7 && done.count().longs()[0] == rows { break }
+        token = next
+    }
+    let ids = native.stack(steps, 1).reshape([-1]).longs()
+    if ids.len() == 0 { return [] }
+    [[ids[row * steps.len() + i] for i in 0..steps.len()] for row in 0..crops.len()]
+}
+
+/// A linear layer as autocast runs it: on an input of its weights' kind.
+priv fn dense(l: nn.Linear, x: native.Tensor) -> native.Tensor needs { native.Torch } { l.run(x.as_kind(l.w.kind())) }
+/// Attention as autocast runs it, where values are already in the network's kind and rotated queries and keys aren't. `mask`
+/// marks what to attend to.
+priv fn attend(q: native.Tensor, k: native.Tensor, v: native.Tensor, mask: native.Tensor) -> native.Tensor needs { native.Torch } {
+    native.attention(q.as_kind(v.kind()), k.as_kind(v.kind()), v, mask, false)
+}
+/// Upstream's `1.0 / (10000.0 ** (arange(0, dim, 2).float() / dim))`.
+priv fn inverse_frequencies(dim: i64, place: native.Place) -> native.Tensor needs { native.Torch } {
+    let all: Vec<f32> = [1.0f32 / 10000.0f32.pow((2 * i).to_f32() / dim.to_f32()) for i in 0..dim / 2]
+    native.floats_of(all, [dim / 2], place)
+}
+/// Upstream's `(x * cos + rotate_half(x) * sin)`, in F32 as upstream's is.
+priv fn turned(x: native.Tensor, cos: native.Tensor, sin: native.Tensor) -> native.Tensor needs { native.Torch } {
+    let x = x.as_kind(native.FLOAT)
+    let half = x.size(-1) / 2
+    x.mul(cos).add(native.cat([x.narrow(-1, half, half).neg(), x.narrow(-1, 0, half)], -1).mul(sin))
+}
+
+/// Upstream `RMSNorm`. Its weight is F32 and its output keeps the input's kind.
+@derive(Copy) priv struct ManyNorm { w: native.Tensor, dim: i64 }
+priv fn many_norm(mut w: nn.Weights, name: str, dim: i64) -> ManyNorm needs { native.Torch } { ManyNorm { w: w.take_as("$name.weight", [dim], native.FLOAT), dim } }
+priv fn ManyNorm.run(n: ManyNorm, x: native.Tensor) -> native.Tensor needs { native.Torch } { x.as_kind(native.FLOAT).rms_norm([n.dim], n.w, 0.000001).as_kind(x.kind()) }
+/// Upstream `VitRMSNorm`: it normalizes in F32, casts back, and then scales by its F32 weight, so its output is F32 whatever
+/// the input's kind.
+priv fn vit_norm(w: native.Tensor, x: native.Tensor) -> native.Tensor needs { native.Torch } {
+    let y = x.as_kind(native.FLOAT)
+    y.mul(y.pow(2.0).mean_over([-1], true).add_n(ENCODER_EPS).rsqrt()).as_kind(x.kind()).mul(w)
+}
+
+/// Upstream `Encoder` and the `_Vit` it holds, its nesting kept in the weights' names alone.
+priv struct Tower {
+    /// `(DIM, 3, MANGA_PATCH, MANGA_PATCH)`, a convolution's, applied to flattened patches.
+    proj_w: native.Tensor
+    proj_b: native.Tensor
+    norm: native.Tensor
+    blocks: Vec<VitBlock>
+    post_trunk_norm: native.Tensor
+}
+priv fn tower(mut w: nn.Weights) -> Tower needs { native.Torch } {
+    let patchifier = "encoder.vit.patch_embed.patchifier"
+    Tower {
+        proj_w: w.take("$patchifier.proj.weight", [DIM, 3, MANGA_PATCH, MANGA_PATCH]), proj_b: w.take("$patchifier.proj.bias", [DIM])
+        norm: w.take_as("$patchifier.norm.weight", [DIM], native.FLOAT)
+        blocks: [vit_block(mut w, "encoder.vit.blocks.$i") for i in 0..DEPTH]
+        post_trunk_norm: w.take_as("encoder.vit.post_trunk_norm.weight", [DIM], native.FLOAT)
+    }
+}
+/// The state before each block, then the normalized final state.
+priv fn Tower.run(t: Tower, b: Batch) -> Vec<native.Tensor> needs { native.Torch } {
+    let w = t.proj_w.flatten(1, -1)
+    let x = vit_norm(t.norm, b.patches.as_kind(w.kind()).linear(w, t.proj_b))
+    // RoPE for each patch, `(batch, patches, 1, HEAD_DIM)`, its row and column frequencies interleaved.
+    let table = native.arange(0, b.side, native.FLOAT, w.place()).outer(inverse_frequencies(HEAD_DIM / 2, w.place()))
+    let (n, patches) = (b.rows.size(0), b.rows.size(1))
+    let down = table.pick(0, b.rows.reshape([-1])).reshape([n, patches, -1])
+    let across = table.pick(0, b.cols.reshape([-1])).reshape([n, patches, -1])
+    let angles = native.stack([down, across], -1).flatten(-2, -1)
+    let (cos, sin) = (angles.cos(), angles.sin())
+    let cos = native.cat([cos, cos], -1).unsqueeze(2)
+    let sin = native.cat([sin, sin], -1).unsqueeze(2)
+    let mask = b.valid.unsqueeze(1).unsqueeze(1)
+    let states: Vec<native.Tensor> = []
+    for block in t.blocks {
+        states.push(x)
+        let mark = native.torch_mark()
+        x = block.run(x, mask, cos, sin).only(mark)
+    }
+    states.push(vit_norm(t.post_trunk_norm, x))
+    states
+}
+
+/// Upstream `_VitBlock`, with its `_Attn` and `_MLP` kept in the weights' names alone.
+@derive(Copy) priv struct VitBlock { qkv: nn.Linear, proj: nn.Linear, fc1: nn.Linear, fc2: nn.Linear, fc3: nn.Linear, norm1: native.Tensor, norm2: native.Tensor }
+priv fn vit_block(mut w: nn.Weights, name: str) -> VitBlock needs { native.Torch } {
+    VitBlock {
+        qkv: w.linear_plain("$name.attn.qkv", DIM, 3 * DIM), proj: w.linear_plain("$name.attn.proj", DIM, DIM)
+        fc1: w.linear_plain("$name.mlp.fc1", DIM, ENCODER_FFN), fc2: w.linear_plain("$name.mlp.fc2", ENCODER_FFN, DIM), fc3: w.linear_plain("$name.mlp.fc3", DIM, ENCODER_FFN)
+        norm1: w.take_as("$name.norm1.weight", [DIM], native.FLOAT), norm2: w.take_as("$name.norm2.weight", [DIM], native.FLOAT)
+    }
+}
+priv fn VitBlock.run(b: VitBlock, x: native.Tensor, mask: native.Tensor, cos: native.Tensor, sin: native.Tensor) -> native.Tensor needs { native.Torch } {
+    let (n, length) = (x.size(0), x.size(1))
+    let qkv = dense(b.qkv, vit_norm(b.norm1, x)).view([n, length, 3, HEADS, HEAD_DIM])
+    let q = turned(qkv.at(2, 0), cos, sin).transpose(1, 2)
+    let k = turned(qkv.at(2, 1), cos, sin).transpose(1, 2)
+    let x = x.add(dense(b.proj, attend(q, k, qkv.at(2, 2).transpose(1, 2), mask).transpose(1, 2).reshape([n, length, DIM])))
+    let y = vit_norm(b.norm2, x)
+    x.add(dense(b.fc2, dense(b.fc1, y).silu().mul(dense(b.fc3, y))))
+}
+
+/// Upstream `Memory`, its static depth fusion.
+priv struct Memory {
+    bridge_norm: ManyNorm, bridge_up: nn.Linear, bridge_down: nn.Linear, bridge_out_norm: ManyNorm, pos: nn.Linear, null: native.Tensor
+    norms: Vec<ManyNorm>, wo: nn.Linear, gamma: native.Tensor, depth_logits: native.Tensor
+}
+priv fn memory(mut w: nn.Weights) -> Memory needs { native.Torch } {
+    Memory {
+        bridge_norm: many_norm(mut w, "memory.bridge.0", DIM), bridge_up: w.linear_plain("memory.bridge.1", DIM, BRIDGE)
+        bridge_down: w.linear_plain("memory.bridge.3", BRIDGE, DIM), bridge_out_norm: many_norm(mut w, "memory.bridge.4", DIM)
+        pos: w.linear_plain("memory.pos", 4 * OCTAVES, DIM), null: w.take_as("memory.null", [2, DIM], native.FLOAT)
+        norms: [many_norm(mut w, "memory.norms.$i", DIM) for i in 0..DEPTH], wo: w.linear_plain("memory.wo", DIM, DIM)
+        gamma: w.take_as("memory.gamma", [BLOCKS, DIM], native.FLOAT), depth_logits: w.take_as("memory.depth_logits", [BLOCKS, DEPTH], native.FLOAT)
+    }
+}
+/// One memory for each decoder block, `(batch, 2 + patches, DIM)`, and which of its entries to attend to.
+priv fn Memory.run(m: Memory, states: Vec<native.Tensor>, b: Batch) -> (Vec<native.Tensor>, native.Tensor) needs { native.Torch } {
+    let last = states[states.len() - 1]
+    let rows = last.size(0)
+    let bridged = m.bridge_out_norm.run(dense(m.bridge_down, dense(m.bridge_up, m.bridge_norm.run(last)).gelu()))
+    let base = bridged.add(dense(m.pos, fourier(b)))
+    let normed = native.stack([m.norms[i].run(states[i]) for i in 0..m.norms.len()], 0)
+    // Autocast runs this product in the network's kind, as it does a linear.
+    let kind = m.wo.w.kind()
+    let fused = native.einsum(c"jl,lbnd->jbnd", [m.depth_logits.softmax_as(-1, native.FLOAT).as_kind(kind), normed.as_kind(kind)])
+    let memories = base.unsqueeze(0).add(m.gamma.unsqueeze(1).unsqueeze(1).mul(dense(m.wo, fused)))
+    let memories = native.cat([m.null.expand([BLOCKS, rows, -1, -1]), memories], 2)
+    let key_mask = native.cat([native.full([rows, 2], 1.0, native.BOOL, b.valid.place()), b.valid], 1)
+    ([memories.at(0, i) for i in 0..BLOCKS], key_mask)
+}
+/// Upstream `Memory.fourier`: each patch's position in its own grid, `(batch, patches, 4 * OCTAVES)`.
+priv fn fourier(b: Batch) -> native.Tensor needs { native.Torch } {
+    let all: Vec<f32> = [std.f32.PI * (1i64 << i).to_f32() for i in 0..OCTAVES]
+    let frequencies = native.floats_of(all, [OCTAVES], b.rows.place())
+    let down = unit(b.rows, b.heights).mul(frequencies)
+    let across = unit(b.cols, b.widths).mul(frequencies)
+    native.cat([down.sin(), down.cos(), across.sin(), across.cos()], -1)
+}
+priv fn unit(positions: native.Tensor, sizes: native.Tensor) -> native.Tensor needs { native.Torch } {
+    positions.as_kind(native.FLOAT).add_n(0.5).div(sizes.unsqueeze(1).as_kind(native.FLOAT)).unsqueeze(-1)
+}
+
+/// Upstream `ARBlock`.
+@derive(Copy) priv struct ArBlock {
+    self_norm: ManyNorm, qkv: nn.Linear, self_proj: nn.Linear, cross_norm: ManyNorm, q: nn.Linear, kv: nn.Linear, cross_proj: nn.Linear
+    ffn_norm: ManyNorm, gate_up: nn.Linear, down: nn.Linear
+}
+priv fn ar_block(mut w: nn.Weights, name: str) -> ArBlock needs { native.Torch } {
+    ArBlock {
+        self_norm: many_norm(mut w, "$name.self_norm", DIM), qkv: w.linear_plain("$name.qkv", DIM, 3 * DIM), self_proj: w.linear_plain("$name.self_proj", DIM, DIM)
+        cross_norm: many_norm(mut w, "$name.cross_norm", DIM), q: w.linear_plain("$name.q", DIM, DIM), kv: w.linear_plain("$name.kv", DIM, 2 * DIM), cross_proj: w.linear_plain("$name.cross_proj", DIM, DIM)
+        ffn_norm: many_norm(mut w, "$name.ffn_norm", DIM), gate_up: w.linear_plain("$name.gate_up", DIM, 2 * DECODER_FFN), down: w.linear_plain("$name.down", DECODER_FFN, DIM)
+    }
+}
+/// What a block holds for a batch while decoding it: the memory's keys and values, `(batch, heads, entries, HEAD_DIM)`, and
+/// upstream `new_cache`'s self-attention cache, written at each position.
+@derive(Copy) priv struct Context { memory_keys: native.Tensor, memory_values: native.Tensor, keys: native.Tensor, values: native.Tensor }
+/// One position of the decoder, `t` holding its index.
+@derive(Copy) priv struct Position { t: native.Tensor, cos: native.Tensor, sin: native.Tensor, mask: native.Tensor }
+priv fn ArBlock.context(b: ArBlock, memory: native.Tensor, rows: i64, kind: native.Kind) -> Context needs { native.Torch } {
+    let kv = dense(b.kv, memory).view([memory.size(0), memory.size(1), 2, HEADS, HEAD_DIM])
+    let size = [rows, HEADS, SLOTS, HEAD_DIM]
+    Context {
+        memory_keys: kv.at(2, 0).transpose(1, 2), memory_values: kv.at(2, 1).transpose(1, 2)
+        keys: native.zeros(size.to_vec(), kind, memory.place()), values: native.zeros(size.to_vec(), kind, memory.place())
+    }
+}
+/// One new token per row. Upstream `ARBlock.step`.
+priv fn ArBlock.step(b: ArBlock, x: native.Tensor, c: Context, key_mask: native.Tensor, p: Position) -> native.Tensor needs { native.Torch } {
+    let rows = x.size(0)
+    let qkv = dense(b.qkv, b.self_norm.run(x)).view([rows, 1, 3, HEADS, HEAD_DIM])
+    let q = turned(qkv.at(2, 0), p.cos, p.sin).transpose(1, 2)
+    let k = turned(qkv.at(2, 1), p.cos, p.sin).transpose(1, 2)
+    c.keys.put_at(2, p.t, k.as_kind(c.keys.kind()))
+    c.values.put_at(2, p.t, qkv.at(2, 2).transpose(1, 2))
+    let x = x.add(dense(b.self_proj, attend(q, c.keys, c.values, p.mask).transpose(1, 2).reshape([rows, 1, DIM])))
+    let query = dense(b.q, b.cross_norm.run(x)).view([rows, 1, HEADS, HEAD_DIM]).transpose(1, 2)
+    let x = x.add(dense(b.cross_proj, attend(query, c.memory_keys, c.memory_values, key_mask.unsqueeze(1).unsqueeze(1)).transpose(1, 2).reshape([rows, 1, DIM])))
+    let gate_up = dense(b.gate_up, b.ffn_norm.run(x))
+    x.add(dense(b.down, gate_up.narrow(-1, 0, DECODER_FFN).silu().mul(gate_up.narrow(-1, DECODER_FFN, DECODER_FFN))))
+}
+
+test "each crop's grid is the one upstream's pad_grid gives" {
+    let sizes: Vec<(i64, i64, i64, i64)> = [(53, 280, 8, 40), (4, 6, 14, 21), (20, 2000, 2, 162), (2000, 20, 162, 2), (1, 1, 18, 18)]
+    for (h, w, rows, columns) in sizes {
+        let (_, r, c) = pad_grid(h, w)
+        assert r == rows && c == columns
+    }
+}

@@ -1,0 +1,655 @@
+/// The shape and typography of lettering, on the page under its mask. RF-DETR's postprocessing stays as upstream has it:
+/// `glyph_mask` reshapes a lettering mask after it, and `Lettering.typography` measures one when a caller asks.
+namespace layout
+
+/// What a detection's lettering shows.
+@derive(Eq, Show) pub struct Typography {
+    /// Whether the lines run down the page: the lettering's block is longer that way, at its tilt, or its ink stands in
+    /// columns, as a balloon of several short columns, wider than tall, has it.
+    pub vertical: bool
+    /// How far the lines turn clockwise from horizontal, or from vertical for vertical lines, in degrees within ±45°: the
+    /// commonest direction of the block's edges. A turn under `UPRIGHT`, or one that moves the lines' far end by less than a
+    /// stroke, is 0: it can't be told from the glyphs' ragged edges, and lettering is upright far more often than not.
+    pub tilt: f32
+    /// How broad the lines are across, in pixels, about a CJK glyph's em: the ink's profile across the lines splits into a
+    /// run for each, and of the runs at least as broad as the one holding the median of the ink, the one holding their median
+    /// is the size, so neither ruby, a stray mark, nor a line of kana narrower than the em counts.
+    pub size: f32
+    pub stroke_width: Option<f32>
+    /// The commonest colour segment under the ink, and around it.
+    pub ink: Option<pix.Rgb>
+    pub paper: Option<pix.Rgb>
+    /// The band of one colour around the glyphs, as lettering over art has.
+    pub outline: Option<Outline>
+}
+/// A lettering's outline: a band of one colour, unlike the ink's, around its glyphs, with something else past it, as
+/// Photoshop's Outside stroke draws.
+@derive(Copy, Eq, Show) pub struct Outline {
+    pub color: pix.Rgb
+    /// How far it reaches past the glyphs, in pixels.
+    pub width: f32
+}
+
+/// How far from the lines' direction, in degrees, a block's edge still counts toward it: a turned block's sides, stepped on
+/// the pixel grid, spread about that far, while a mark leaning further, such as a hand-lettered !!, doesn't count.
+priv const TILT_REACH: f64 = 10.0;
+/// The tilt, in degrees, under which lettering reads as upright, as a missed turn costs less than a false one: the 41
+/// upright texts that the plain average turned by up to 7° on 8 Manga109 spreads measure at most 1.3°.
+priv const UPRIGHT: f32 = 3.0;
+/// How far from the paper's median colour, in every channel, a pixel of plain paper lies, and how much of it must.
+priv const PAPER_TOLERANCE: u8 = 32;
+priv const PLAIN_PAPER: f32 = 0.99;
+/// How far from the band's median colour, in every channel, an outline's pixel lies: JPEG rings next to dark ink.
+priv const OUTLINE_TOLERANCE: u8 = 48;
+priv const DEGREES: f64 = 57.29577951308232;
+
+/// The sine and cosine of `degrees`, as single precision has them.
+priv fn turned(degrees: f32) -> (f32, f32) {
+    let radian: f32 = 0.017453292519943295
+    let angle = (degrees * radian).to_f64()
+    (angle.sin().to_f32(), angle.cos().to_f32())
+}
+/// `per_1024` pixels for every 1024 of the page's longer side.
+priv fn scaled(per_1024: f32, w: u64, h: u64) -> u64 { (std.num.max(w, h).to_f32() / 1024.0 * per_1024).round().max(1.0).min(127.0).to_u64() }
+/// A direction in degrees, modulo 90°, within ±45°.
+priv fn fold(degrees: f64) -> f64 { (degrees + 45.0).rem_euclid(90.0) - 45.0 }
+
+/// The lettering's typography on `page`, or `None` when its block holds no ink.
+pub fn Lettering.typography(l: Lettering, page: pix.Grid<pix.Rgb>) -> Option<Typography> {
+    let block = block(l.mask, page.w, page.h)
+    let .Some(found) = ink(block, page, 0, .None) else { return .None }
+    let (w, h) = (block.g.w, block.g.h)
+
+    // The block's edges are the sides and ends of its lines, and their commonest direction, modulo 90°, is the lines' tilt.
+    // The edges' gradients are averaged at four times their angle, which folds sides and ends onto one direction, then again
+    // over only the edges within `TILT_REACH` of that average, until it settles. Glyphs narrower than a column's widest, such
+    // as ー, っ, and !!, make its sides ragged, and their leaning edges pulled the plain average of 41 upright texts on 8
+    // Manga109 spreads up to 7° off; a turned block turns all of its edges. Leptonica's skew finder, scoring the ink's
+    // profiles, flipped direction on 14% of blocks turned by up to 20° and followed only 82% of the turn; the block's hull, by
+    // its minimum-area rectangle or narrowest side, tilted wherever columns of uneven length step. Only the block's body
+    // counts, the parts at least a tenth the size of its largest: a stray fragment of a neighbour's mask is no line.
+    let parts = pix.regions(block.g, true, 0)
+    let sizes: Vec<u64> = Vec.filled(pix.labels(parts), 0)
+    for part in parts.data { if part != 0 { sizes[part.to_u64()] += 1 } }
+    let largest: u64 = 0
+    for size in sizes { largest = std.num.max(largest, size) }
+    let body: Vec<bool> = [part != 0 && 10 * sizes[part.to_u64()] >= largest for part in parts.data]
+    // A border, so the edges at the crop's sides have gradients too.
+    let border: u64 = 4
+    let bordered = pix.Grid.filled<u8>(w + 2 * border, h + 2 * border, 0)
+    for y in 0..h { for x in 0..w { if body[y * w + x] { bordered.put(x + border, y + border, 255) } } }
+    let edges: Vec<(f64, f64)> = []
+    let (cosine, sine): (f64, f64) = (0.0, 0.0)
+    for (across, down) in pix.gradients(pix.blurred(bordered, 1.5)) {
+        if across == 0 && down == 0 { continue }
+        let (gx, gy) = (across.to_f64(), down.to_f64())
+        let (direction, strength) = (fold(gy.atan2(gx) * DEGREES), gx.hypot(gy))
+        edges.push((direction, strength))
+        let angle = 4.0 * (direction / DEGREES)
+        cosine += strength * angle.cos()
+        sine += strength * angle.sin()
+    }
+    let angle = sine.atan2(cosine) / 4.0 * DEGREES
+    for i in 0..8 {
+        let (turn, weight): (f64, f64) = (0.0, 0.0)
+        for (direction, strength) in edges {
+            let by = fold(direction - angle)
+            if by.abs() <= TILT_REACH {
+                turn += by * strength
+                weight += strength
+            }
+        }
+        if weight == 0.0 { break }
+        let shift = turn / weight
+        angle = fold(angle + shift)
+        if shift.abs() < 0.01 { break }
+    }
+    let angle = angle.to_f32()
+
+    // The lines run along the body's longer extent at that angle, or down its columns.
+    let (sin, cos) = turned(angle)
+    let along = Reach.none()
+    let aside = Reach.none()
+    for y in 0..h { for x in 0..w { if body[y * w + x] {
+        let (px, py) = (x.to_f32(), y.to_f32())
+        along.take(px * cos + py * sin)
+        aside.take(py * cos - px * sin)
+    } } }
+    let (extent_x, extent_y) = (along.length(), aside.length())
+    // By its shape alone, every misreading found among 647 letterings on 24 Manga109 spreads and 8 Chinese pages, 17 of them,
+    // was a block of columns wider than tall read as horizontal; so only a block read as horizontal is asked whether its ink
+    // stands in columns.
+    let longer_down = if (extent_x - extent_y).abs() < 1.0 { h > w } else { extent_y > extent_x }
+    let vertical = longer_down || columns(found.ink, if angle.abs() < UPRIGHT { 0.0 } else { angle })
+    let turn = Turn { angle, length: if vertical { extent_y } else { extent_x }, vertical }
+    let outlined = outlined(page, block, found.ink, found.left, found.top, turn)
+    let glyphs = if outlined is .Some(o) { o.glyphs.clone() } else { found.ink.clone() }
+    let (stroke_width, tilt) = turn.strokes(glyphs)
+    let size = breadth(glyphs, vertical, tilt)
+
+    let (under, around): (Option<pix.Rgb>, Option<pix.Rgb>) = (.None, .None)
+    if pix.color_segments(found.crop, 60, 8, 4) is .Some(segments) {
+        under = commonest(segments, block, glyphs, true)
+        around = commonest(segments, block, glyphs, false)
+    }
+    let outline: Option<Outline> = if outlined is .Some(o) { .Some(o.outline) } else { outline(page, glyphs, found.left, found.top, size, under) }
+    .Some(Typography { vertical, tilt, size, stroke_width, ink: if outlined is .Some(o) { .Some(o.ink) } else { under }, paper: around, outline })
+}
+/// The commonest colour in the block where the ink is, or isn't.
+priv fn commonest(s: pix.Segments, block: Mask, ink: pix.Grid<u8>, wanted: bool) -> Option<pix.Rgb> {
+    let counts: Vec<u64> = Vec.filled(s.colors.len(), 0)
+    for i in 0..ink.data.len() { if block.g.data[i] != 0 && (ink.data[i] != 0) == wanted { counts[s.indices.data[i].to_u64()] += 1 } }
+    let best: Option<pix.Rgb> = .None
+    let most: u64 = 1
+    for i in 0..counts.len() { if counts[i] >= most {
+        most = counts[i]
+        best = .Some(s.colors[i])
+    } }
+    best
+}
+
+/// How far something reaches along an axis.
+@derive(Copy) priv struct Reach { low: f32, high: f32 }
+priv fn Reach.none() -> Reach { Reach { low: std.f32.MAX, high: -std.f32.MAX } }
+priv fn Reach.take(mut r: Reach, v: f32) {
+    r.low = r.low.min(v)
+    r.high = r.high.max(v)
+}
+priv fn Reach.length(r: Reach) -> f32 { r.high - r.low + 1.0 }
+
+/// How a block's lines run, before it's known whether their turn can be told from their strokes.
+@derive(Copy) pub struct Turn { angle: f32, length: f32, vertical: bool }
+/// The width of `ink`'s strokes, and the tilt of its lines.
+pub fn Turn.strokes(t: Turn, ink: pix.Grid<u8>) -> (Option<f32>, f32) {
+    let width = pix.stroke_width(ink, 0.15)
+    let stroke: f32 = if width is .Some(w) { w } else { 1.0 }
+    let degrees: f32 = 57.29577951308232
+    let resolution = (stroke / t.length).to_f64().atan().to_f32() * degrees
+    (width, if t.angle.abs() < resolution.max(UPRIGHT) { 0.0 } else { t.angle })
+}
+
+/// How broad `ink`'s lines, not all blank, are across at `tilt`: the median of those at least as broad as the median line. A
+/// line is as broad as its broadest glyph, and kana are narrower than the em kanji fill: in a text of two kana columns and
+/// one with kanji, the median of the three read it a fifth small, which made its stroke read bold.
+priv fn breadth(ink: pix.Grid<u8>, vertical: bool, tilt: f32) -> f32 {
+    let lines = lines(ink, vertical, tilt)
+    let .Some(middle) = median_line(lines) else { return 0.0 }
+    let broad: Vec<Line> = [l for l in lines if l.breadth >= middle.breadth]
+    if median_line(broad) is .Some(l) { l.breadth.to_f32() } else { 0.0 }
+}
+
+/// A line of ink: where it starts across the lines, in pixels from the ink's first, how broad it is, how far its ink reaches
+/// along it, and how much ink it holds.
+@derive(Copy) priv struct Line { start: u64, breadth: u64, length: f32, ink: u64 }
+
+/// `ink`'s lines when they run down the page or across it, at `tilt`, in order across them: the ink's profile across the
+/// lines splits into a run for each.
+priv fn lines(ink: pix.Grid<u8>, vertical: bool, tilt: f32) -> Vec<Line> {
+    let (sin, cos) = turned(tilt)
+    // Each pixel of ink, across the lines and along them.
+    let points: Vec<(f32, f32)> = []
+    let low: f32 = std.f32.MAX
+    for y in 0..ink.h { for x in 0..ink.w { if ink.at(x, y) != 0 {
+        let (px, py) = (x.to_f32(), y.to_f32())
+        let (u, v) = (px * cos + py * sin, py * cos - px * sin)
+        let (across, along) = if vertical { (u, v) } else { (v, u) }
+        points.push((across, along))
+        low = low.min(across)
+    } } }
+    let profile: Vec<u64> = []
+    for (across, along) in points {
+        let bin = (across - low).to_u64()
+        while profile.len() <= bin { profile.push(0) }
+        profile[bin] += 1
+    }
+    // Close lines' anti-aliased edges can meet, so a gap is where the profile falls below an eighth of its peak.
+    let peak: u64 = 0
+    for count in profile { peak = std.num.max(peak, count) }
+    let gap = peak / 8
+    let lines: Vec<Line> = []
+    let line_of: Vec<u64> = Vec.filled(profile.len(), std.u64.MAX)
+    let from: Option<u64> = .None
+    let held: u64 = 0
+    for bin in 0..profile.len() + 1 {
+        let count = if bin < profile.len() { profile[bin] } else { 0 }
+        if count > gap {
+            if from is .None {
+                from = .Some(bin)
+                held = 0
+            }
+            held += count
+            line_of[bin] = lines.len()
+        } else if from is .Some(first) {
+            lines.push(Line { start: first, breadth: bin - first, length: 0.0, ink: held })
+            from = .None
+        }
+    }
+    let reach: Vec<Reach> = [Reach.none() for l in lines]
+    for (across, along) in points {
+        let line = line_of[(across - low).to_u64()]
+        if line != std.u64.MAX { reach[line].take(along) }
+    }
+    for i in 0..lines.len() { lines[i].length = reach[i].length() }
+    lines
+}
+
+/// The line holding the median of the ink, the lines ordered by breadth, which stands for them all: ruby or a stray mark
+/// doesn't.
+priv fn median_line(lines: Vec<Line>) -> Option<Line> {
+    let ordered = lines.clone()
+    ordered.sort_by { a, b => if a.breadth != b.breadth { a.breadth.cmp(b.breadth) } else { a.ink.cmp(b.ink) } }
+    let total: u64 = 0
+    for l in lines { total += l.ink }
+    let seen: u64 = 0
+    for l in ordered {
+        seen += l.ink
+        if 2 * seen >= total { return .Some(l) }
+    }
+    .None
+}
+
+/// Whether `ink` stands in columns at `tilt`: its lines down the page are at least three times as long as broad, so each
+/// holds a few glyphs, and the gaps between them are wider by half than those between its rows across, as the space between
+/// lines is wider than between the glyphs of a line. A single column's parts, such as い's two strokes, lie closer than its
+/// glyphs. A line no more than half as broad as the median one is gap: ruby, half its base's size, stands between columns,
+/// and its sparse glyphs split into slivers a pixel or two broad, whose gaps had read three short columns with ruby as rows.
+priv fn columns(ink: pix.Grid<u8>, tilt: f32) -> bool {
+    let down = broad_lines(lines(ink, true, tilt))
+    let across = broad_lines(lines(ink, false, tilt))
+    let .Some(column) = median_line(down) else { return false }
+    let (columns, rows) = (median_gap(down), median_gap(across))
+    column.length >= 3.0 * column.breadth.to_f32() && columns > rows && columns >= 1.5 * rows
+}
+priv fn broad_lines(lines: Vec<Line>) -> Vec<Line> {
+    let .Some(middle) = median_line(lines) else { return lines.clone() }
+    [l for l in lines if 2 * l.breadth > middle.breadth]
+}
+/// The median gap between neighbouring lines, or 0 for one line.
+priv fn median_gap(lines: Vec<Line>) -> f32 {
+    if lines.len() < 2 { return 0.0 }
+    let gaps: Vec<u64> = [lines[i].start - lines[i - 1].start - lines[i - 1].breadth for i in 1..lines.len()]
+    gaps.sort()
+    let n = gaps.len()
+    if n % 2 == 0 { (gaps[n / 2 - 1].to_f32() + gaps[n / 2].to_f32()) / 2.0 } else { gaps[n / 2].to_f32() }
+}
+
+/// The outline around `glyphs`' set pixels, whose corner is (`left`, `top`) on `page`, of lettering `size` pixels across its
+/// lines and coloured `ink`. The rings of pixels one, two, and more pixels from the glyphs are read outside the lettering's
+/// body, the glyphs closed over the gaps between them, which an outline fills too: past the antialiased first ring the band
+/// is the second ring's colour, and it ends where that colour falls away most sharply, by at least 0.15 of a ring within two
+/// rings, while the rings before keep it. Lettering beside a balloon of the band's colour keeps it past the band on that
+/// side, so how much stays past doesn't count. On paper of the band's colour it fades over many rings, toward a panel's
+/// border or the art, or never leaves, and the lettering has none.
+priv fn outline(page: pix.Grid<pix.Rgb>, glyphs: pix.Grid<u8>, left: u64, top: u64, size: f32, ink: Option<pix.Rgb>) -> Option<Outline> {
+    let (near, reach): (f32, f32) = (0.4, 0.3)
+    let far = (near * size).ceil().max(4.0).to_u64()
+    let radius = (reach * size).round().max(2.0).min(127.0).to_u64()
+    // Past the farthest ring, and twice the closing radius, so the closing never reaches the canvas's edge, where imageproc's
+    // erosion would keep it.
+    let margin = std.num.max(far + 2, 2 * radius)
+    let (x0, y0) = (left - std.num.min(left, margin), top - std.num.min(top, margin))
+    let (x1, y1) = (std.num.min(left + glyphs.w + margin, page.w), std.num.min(top + glyphs.h + margin, page.h))
+    let shape = pix.Grid.filled<u8>(x1 - x0, y1 - y0, 0)
+    for y in 0..glyphs.h { for x in 0..glyphs.w { if glyphs.at(x, y) != 0 { shape.put(x + left - x0, y + top - y0, 255) } } }
+    let body = pix.close(shape, .LInf, radius.to_u8())
+    fill_holes(mut body)
+    let distance = pix.squared(shape)
+    let rings: Vec<Vec<pix.Rgb>> = [[] for i in 0..far + 3]
+    for i in 0..distance.data.len() {
+        let ring = distance.data[i].sqrt().ceil()
+        if body.data[i] == 0 && ring >= 1.0 && ring < (far + 3).to_f64() { rings[ring.to_u64()].push(page.at(x0 + i % shape.w, y0 + i / shape.w)) }
+    }
+    if rings[2].len() < 16 { return .None }
+    let color = median_color(rings[2])
+    if ink is .Some(c) { if c.near(color, 80) { return .None } }
+    let shares: Vec<f32> = [share_near(ring, color) for ring in rings]
+    if shares[2] < 0.8 { return .None }
+    let end: u64 = 2
+    for ring in 3..far + 1 { if shares[ring] - shares[ring + 2] > shares[end] - shares[end + 2] { end = ring } }
+    let held: f32 = 0.0
+    for ring in 2..end + 1 { held += shares[ring] }
+    let held = held / (end - 1).to_f32()
+    if shares[end] - shares[end + 2] >= 0.15 && held >= 0.8 && rings[end + 2].len() >= 16 { .Some(Outline { color, width: end.to_f32() }) } else { .None }
+}
+priv fn share_near(ring: Vec<pix.Rgb>, color: pix.Rgb) -> f32 {
+    let near: u64 = 0
+    for c in ring { if c.near(color, OUTLINE_TOLERANCE) { near += 1 } }
+    near.to_f32() / std.num.max(ring.len(), 1).to_f32()
+}
+/// Each channel's median.
+priv fn median_color(pixels: Vec<pix.Rgb>) -> pix.Rgb {
+    let channels: Vec<u8> = []
+    for i in 0..3 {
+        let sorted: Vec<u8> = [c.channel(i) for c in pixels]
+        sorted.sort()
+        channels.push(sorted[sorted.len() / 2])
+    }
+    pix.Rgb { r: channels[0], g: channels[1], b: channels[2] }
+}
+
+/// A text or onomatopoeia mask fitted to its glyphs: RF-DETR's mask within its box, which hugs each stroke and its outline
+/// but misses counters and parts of strokes, with its block's ink, widened by 2 pixels per 1024 of the page's longer side for
+/// anti-aliased edges. The paper or art between glyphs stays out, so inpainting redraws only the lettering. And the box,
+/// grown over the glyphs it cuts that the block holds, so that what's cut to the box after keeps them whole.
+priv fn glyph_mask(mask: Mask, bbox: Box, page: pix.Grid<pix.Rgb>) -> (Mask, Box) {
+    // RF-DETR's mask can stop a few pixels short of a glyph's ends, and LaMa grows even a sliver of ink left outside into a
+    // stroke, so the ink may reach as far past the block as the block's closing radius.
+    let reach = scaled(6.0, page.w, page.h)
+    // RF-DETR predicts each query's mask over the whole page, and a lettering mask can take in specks of other lettering far
+    // from its box, whose surroundings then sway the ink split. Its own glyphs can run past the box's ends too, but by less
+    // than a glyph, the box's narrower side, and past its sides by no more than the closing radius: a glyph's width further
+    // across is the next line, often another lettering's, whose clean-up would cover that lettering's translation.
+    let (width, height) = (bbox.x1 - bbox.x0, bbox.y1 - bbox.y0)
+    let radius = reach.to_f32()
+    let (across, down) = if height >= width { (radius, width) } else { (height, radius) }
+    let clipped = pix.Grid.filled<u8>(mask.g.w, mask.g.h, 0)
+    for y in 0..mask.g.h { for x in 0..mask.g.w {
+        if mask.g.at(x, y) != 0 && bbox.holds(mask.x + x, mask.y + y, across, down) { clipped.put(x, y, 255) }
+    } }
+    // A part of the mask that never comes within the closing radius of the box is a speck of other lettering too, such as a
+    // balloon's glyph above a tall sound effect, whose clean-up would cover that balloon's translation; a glyph of its own
+    // that the box cuts off reaches into it.
+    let parts = pix.regions(clipped, true, 0)
+    let near: Vec<bool> = Vec.filled(pix.labels(parts), false)
+    for y in 0..parts.h { for x in 0..parts.w {
+        let part = parts.at(x, y).to_u64()
+        if part != 0 && bbox.holds(mask.x + x, mask.y + y, radius, radius) { near[part] = true }
+    } }
+    let clipped = pix.Grid { w: mask.g.w, h: mask.g.h, data: [pix.on(near[part.to_u64()]) for part in parts.data] }
+    let mask = placed(clipped, mask.x.to_i64(), mask.y.to_i64(), page.w, page.h)
+    let block = block(mask, page.w, page.h)
+    let .Some(found) = ink(block, page, reach, .Some(bbox)) else { return (mask, bbox) }
+    let bbox = if found.held is .Some(h) {
+        Box { x0: bbox.x0.min(h.x0.to_f32()), y0: bbox.y0.min(h.y0.to_f32()), x1: bbox.x1.max(h.x1.to_f32()), y1: bbox.y1.max(h.y1.to_f32()) }
+    } else { bbox }
+    let margin = scaled(2.0, page.w, page.h)
+    let (left, top) = (found.left.to_i64() - margin.to_i64(), found.top.to_i64() - margin.to_i64())
+    let canvas = pix.Grid.filled<u8>(found.ink.w + 2 * margin, found.ink.h + 2 * margin, 0)
+    for y in 0..found.ink.h { for x in 0..found.ink.w { if found.ink.at(x, y) != 0 { canvas.put(x + margin, y + margin, 255) } } }
+    for my in 0..mask.g.h { for mx in 0..mask.g.w {
+        if mask.g.at(mx, my) == 0 { continue }
+        let (x, y) = ((mask.x + mx).to_i64() - left, (mask.y + my).to_i64() - top)
+        if x >= 0 && y >= 0 && x < canvas.w.to_i64() && y < canvas.h.to_i64() { canvas.put(x.to_u64(), y.to_u64(), 255) }
+    } }
+    // Inside the box, what the glyphs enclose is a counter or, in lettering outlined in a lighter colour, the glyph's own
+    // fill; the ink split takes only the outline there.
+    let enclosed = canvas.clone()
+    fill_holes(mut enclosed)
+    for y in 0..canvas.h { for x in 0..canvas.w {
+        let (px, py) = ((left + x.to_i64()).to_f32(), (top + y.to_i64()).to_f32())
+        if enclosed.at(x, y) != 0 && px >= bbox.x0 && px < bbox.x1 && py >= bbox.y0 && py < bbox.y1 { canvas.put(x, y, 255) }
+    } }
+    (placed(pix.dilate(canvas, .L2, margin.to_u8()), left, top, page.w, page.h), bbox)
+}
+/// Whether the box widened by `across` and `down` holds pixel (`x`, `y`).
+pub fn Box.holds(b: Box, x: u64, y: u64, across: f32, down: f32) -> bool {
+    let (px, py) = (x.to_f32(), y.to_f32())
+    px >= b.x0 - across && px < b.x1 + across && py >= b.y0 - down && py < b.y1 + down
+}
+
+/// Fills what `g`'s set pixels enclose: unset areas its edge can't reach.
+priv fn fill_holes(mut g: pix.Grid<u8>) {
+    let (w, h) = (g.w, g.h)
+    if w == 0 || h == 0 { return }
+    let outside: Vec<bool> = Vec.filled(w * h, false)
+    let queue: Vec<u64> = []
+    for x in 0..w {
+        reached(g, x, mut outside, mut queue)
+        reached(g, (h - 1) * w + x, mut outside, mut queue)
+    }
+    for y in 0..h {
+        reached(g, y * w, mut outside, mut queue)
+        reached(g, y * w + w - 1, mut outside, mut queue)
+    }
+    while (try queue.pop()) is .Ok(at) {
+        let x = at % w
+        if x > 0 { reached(g, at - 1, mut outside, mut queue) }
+        if x + 1 < w { reached(g, at + 1, mut outside, mut queue) }
+        if at >= w { reached(g, at - w, mut outside, mut queue) }
+        if at + w < w * h { reached(g, at + w, mut outside, mut queue) }
+    }
+    for i in 0..outside.len() { if !outside[i] { g.data[i] = 255 } }
+}
+priv fn reached(g: pix.Grid<u8>, at: u64, mut outside: Vec<bool>, mut queue: Vec<u64>) {
+    if g.data[at] == 0 && !outside[at] {
+        outside[at] = true
+        queue.push(at)
+    }
+}
+
+/// The lettering's block: `mask` closed and with its holes filled, so its lines are solid and its outline is their sides and
+/// ends. The radius is the pipeline's text-mask rule, 6 pixels per 1024 of the page's longer side.
+priv fn block(mask: Mask, w: u64, h: u64) -> Mask {
+    if mask.g.data.len() == 0 { return mask.clone() }
+    let radius = scaled(6.0, w, h)
+    // Twice the radius, so the dilation never reaches the canvas's edge, where imageproc's erosion would keep it.
+    let pad = 2 * radius
+    let canvas = pix.Grid.filled<u8>(mask.g.w + 2 * pad, mask.g.h + 2 * pad, 0)
+    for y in 0..mask.g.h { for x in 0..mask.g.w { if mask.g.at(x, y) != 0 { canvas.put(x + pad, y + pad, 255) } } }
+    let closed = pix.close(canvas, .LInf, radius.to_u8())
+    fill_holes(mut closed)
+    placed(closed, mask.x.to_i64() - pad.to_i64(), mask.y.to_i64() - pad.to_i64(), w, h)
+}
+
+/// The set part of `g`, placed at (`left`, `top`) on a page of `w` × `h` pixels, cut to it.
+priv fn placed(g: pix.Grid<u8>, left: i64, top: i64, w: u64, h: u64) -> Mask {
+    let bounds: Option<Extent> = .None
+    for y in 0..g.h { for x in 0..g.w {
+        let (px, py) = (left + x.to_i64(), top + y.to_i64())
+        if g.at(x, y) != 0 && px >= 0 && py >= 0 && px < w.to_i64() && py < h.to_i64() { widen(mut bounds, x, y) }
+    } }
+    let .Some(b) = bounds else { return no_mask() }
+    Mask { x: (left + b.x0.to_i64()).to_u64(), y: (top + b.y0.to_i64()).to_u64(), g: g.crop(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0) }
+}
+/// A box of whole pixels, its far sides past its last.
+@derive(Copy) pub struct Extent { x0: u64, y0: u64, x1: u64, y1: u64 }
+pub fn Extent.holds(e: Extent, x: u64, y: u64) -> bool { x >= e.x0 && x < e.x1 && y >= e.y0 && y < e.y1 }
+priv fn widen(mut e: Option<Extent>, x: u64, y: u64) {
+    e = if e is .Some(b) { .Some(Extent { x0: std.num.min(b.x0, x), y0: std.num.min(b.y0, y), x1: std.num.max(b.x1, x + 1), y1: std.num.max(b.y1, y + 1) }) } else {
+        .Some(Extent { x0: x, y0: y, x1: x + 1, y1: y + 1 })
+    }
+}
+priv fn less(a: u64, by: u64) -> u64 { a - std.num.min(a, by) }
+
+/// A crop of the page, its ink, its place on the page, and the extent of the glyphs the block holds inside the box.
+priv struct Ink { crop: pix.Grid<pix.Rgb>, ink: pix.Grid<u8>, left: u64, top: u64, held: Option<Extent> }
+
+/// The page's crop around the block and the detection's box, `reach` pixels wider than the block and than the box widened by
+/// its line on every side, its ink, the crop's place on the page, and the extent of the glyphs the block holds inside the
+/// box. The ink is the side of one Otsu split of the crop that isn't the paper: inside the block, in the glyph ends it cut
+/// off, and on plain paper in the glyph-sized parts wholly inside the box, held by the block inside it, or in line with it.
+/// The paper is what the crop shows around the block, or with none around, the side covering more of the block, so light
+/// lettering on dark counts too. `None` when the block holds no ink.
+priv fn ink(block: Mask, page: pix.Grid<pix.Rgb>, reach: u64, bbox: Option<Box>) -> Option<Ink> {
+    if block.g.data.len() == 0 { return .None }
+    let boxed: Option<Extent> = if bbox is .Some(b) { .Some(Extent {
+        x0: b.x0.floor().max(0.0).to_u64(), y0: b.y0.floor().max(0.0).to_u64()
+        x1: std.num.min(b.x1.ceil().max(0.0).to_u64(), page.w), y1: std.num.min(b.y1.ceil().max(0.0).to_u64(), page.h)
+    }) } else { .None }
+    let (left, top) = (less(block.x, reach), less(block.y, reach))
+    let (right, bottom) = (std.num.min(block.x + block.g.w + reach, page.w), std.num.min(block.y + block.g.h + reach, page.h))
+    // A glyph is no longer than its line is wide, the box's narrower side.
+    let line: u64 = 0
+    // `reach` past the box widened by its line on every side too, so ink crossing the lengthened box's edge shows outside it,
+    // and a glyph the box cuts shows whole: one in a line the box ends inside reaches past its side.
+    if boxed is .Some(b) {
+        line = std.num.min(less(b.x1, b.x0), less(b.y1, b.y0))
+        let around = line + reach
+        left = std.num.min(left, less(b.x0, around))
+        top = std.num.min(top, less(b.y0, around))
+        right = std.num.max(right, std.num.min(b.x1 + around, page.w))
+        bottom = std.num.max(bottom, std.num.min(b.y1 + around, page.h))
+    }
+    let (w, h) = (right - left, bottom - top)
+    let crop = page.crop(left, top, w, h)
+    let inside = pix.Grid.filled<u8>(w, h, 0)
+    for y in 0..block.g.h { for x in 0..block.g.w { if block.g.at(x, y) != 0 { inside.put(x + block.x - left, y + block.y - top, 255) } } }
+    // One Otsu split of the block and the detection's box, without the reach around them, where art dark enough to take the
+    // split from faint lettering can lie. The split is read back from the region it's made on, to divide the whole crop.
+    let grey = pix.grey(crop)
+    let area = if boxed is .Some(b) {
+        let (x0, y0) = (std.num.max(std.num.min(b.x0, block.x), left), std.num.max(std.num.min(b.y0, block.y), top))
+        let (x1, y1) = (std.num.min(std.num.max(b.x1, block.x + block.g.w), right), std.num.min(std.num.max(b.y1, block.y + block.g.h), bottom))
+        grey.crop(x0 - left, y0 - top, x1 - x0, y1 - y0)
+    } else { grey.clone() }
+    let split = pix.otsu(area, 0.1)
+    let threshold: u64 = 0
+    for v in area.data { if v < split && v.to_u64() + 1 > threshold { threshold = v.to_u64() + 1 } }
+    let dark: Vec<bool> = [v.to_u64() < threshold for v in grey.data]
+    let (around, dark_around, covered, dark_covered): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for i in 0..dark.len() {
+        if inside.data[i] != 0 {
+            covered += 1
+            if dark[i] { dark_covered += 1 }
+        } else {
+            around += 1
+            if dark[i] { dark_around += 1 }
+        }
+    }
+    let light_ink = if around > 0 { 2 * dark_around > around } else { 2 * dark_covered > covered }
+    let all_ink = pix.Grid { w, h, data: [pix.on(d != light_ink) for d in dark] }
+
+    // Past the block, ink that joins the block's and ends within `reach` is a glyph's end the mask cut off; ink that runs on
+    // is an outline, a border, or art.
+    let near = pix.dilate(inside, .LInf, reach.to_u8())
+    let ring = pix.Grid { w, h, data: [pix.on(near.data[i] != 0 && inside.data[i] == 0 && all_ink.data[i] != 0) for i in 0..w * h] }
+    let parts = pix.regions(ring, true, 0)
+    let joins: Vec<bool> = Vec.filled(pix.labels(parts), false)
+    let runs_on: Vec<bool> = Vec.filled(joins.len(), false)
+    for y in 0..h { for x in 0..w {
+        let part = parts.at(x, y).to_u64()
+        if part == 0 { continue }
+        if x == 0 || y == 0 || x + 1 == w || y + 1 == h { runs_on[part] = true }
+        for ny in less(y, 1)..std.num.min(y + 2, h) { for nx in less(x, 1)..std.num.min(x + 2, w) {
+            if near.at(nx, ny) == 0 { runs_on[part] = true } else if inside.at(nx, ny) != 0 && all_ink.at(nx, ny) != 0 { joins[part] = true }
+        } }
+    } }
+    let pieces = pix.regions(all_ink, true, 0)
+    let lettering: Vec<bool> = Vec.filled(pix.labels(pieces), false)
+    let held: Option<Extent> = .None
+    if boxed is .Some(b) { held = plain_lettering(crop, all_ink, inside, pieces, b.off(left, top), lengthened(b, line, page.w, page.h).off(left, top), line, mut lettering) }
+    let ink = pix.Grid.filled<u8>(w, h, 0)
+    let any = false
+    for i in 0..w * h {
+        let part = parts.data[i].to_u64()
+        if inside.data[i] != 0 && all_ink.data[i] != 0 || joins[part] && !runs_on[part] || lettering[pieces.data[i].to_u64()] {
+            ink.data[i] = 255
+            any = true
+        }
+    }
+    if !any { return .None }
+    if held is .Some(e) { held = .Some(Extent { x0: e.x0 + left, y0: e.y0 + top, x1: e.x1 + left, y1: e.y1 + top }) }
+    .Some(Ink { crop, ink, left, top, held })
+}
+/// The box, lengthened at both ends of its line by the line's width: a glyph the box cuts off lies in line with the others.
+priv fn lengthened(b: Extent, line: u64, w: u64, h: u64) -> Extent {
+    if less(b.y1, b.y0) >= less(b.x1, b.x0) { Extent { x0: b.x0, y0: less(b.y0, line), x1: b.x1, y1: std.num.min(b.y1 + line, h) } } else {
+        Extent { x0: less(b.x0, line), y0: b.y0, x1: std.num.min(b.x1 + line, w), y1: b.y1 }
+    }
+}
+pub fn Extent.off(e: Extent, left: u64, top: u64) -> Extent { Extent { x0: less(e.x0, left), y0: less(e.y0, top), x1: less(e.x1, left), y1: less(e.y1, top) } }
+
+/// On plain paper every glyph-sized ink part wholly inside the box is lettering: RF-DETR's mask can miss a thin glyph, such as
+/// 一, whole. So is one the block holds inside the box, whole past it: RF-DETR's box can end inside a line, and its mask with
+/// it, and the glyph's rest is one line further at most, not the next. So is one in line with the box, past its ends, when the
+/// paper there is plain too and the part stands on the box's own paper: the box can miss it as well, but not past a balloon's
+/// or panel's border, which parts the paper. The paper is plain when nearly all of it away from the ink's edges is near its
+/// median colour; on art no part counts. Marks the pieces that are `lettering`, and gives the extent of the glyphs the block
+/// holds inside the box, in the crop.
+priv fn plain_lettering(crop: pix.Grid<pix.Rgb>, all_ink: pix.Grid<u8>, inside: pix.Grid<u8>, pieces: pix.Grid<u32>, boxed: Extent, lined: Extent, line: u64, mut lettering: Vec<bool>) -> Option<Extent> {
+    let edges = pix.dilate(all_ink, .LInf, 2)
+    let (plain_box, plain_line) = (plain(crop, edges, boxed), plain(crop, edges, lined))
+    if !plain_box && !plain_line { return .None }
+    let (w, h) = (crop.w, crop.h)
+    // The paper's parts, and the one covering most of the box.
+    let paper = pix.regions(all_ink, false, 255)
+    let covering: Vec<u64> = Vec.filled(pix.labels(paper), 0)
+    for y in 0..h { for x in 0..w { if boxed.holds(x, y) { covering[paper.at(x, y).to_u64()] += 1 } } }
+    let own: u32 = 0
+    for part in 1..covering.len() { if own == 0 || covering[part] >= covering[own.to_u64()] { own = part.to_u32() } }
+    let n = lettering.len()
+    let extents: Vec<Option<Extent>> = Vec.filled(n, .None)
+    let leaves_box: Vec<bool> = Vec.filled(n, false)
+    let held: Vec<bool> = Vec.filled(n, false)
+    let leaves_line: Vec<bool> = Vec.filled(n, false)
+    let on_own: Vec<bool> = Vec.filled(n, false)
+    for y in 0..h { for x in 0..w {
+        let piece = pieces.at(x, y).to_u64()
+        if piece == 0 { continue }
+        if !boxed.holds(x, y) { leaves_box[piece] = true } else if inside.at(x, y) != 0 { held[piece] = true }
+        if !lined.holds(x, y) { leaves_line[piece] = true }
+        if own != 0 && (x > 0 && paper.at(x - 1, y) == own || x + 1 < w && paper.at(x + 1, y) == own || y > 0 && paper.at(x, y - 1) == own || y + 1 < h && paper.at(x, y + 1) == own) { on_own[piece] = true }
+        widen(mut extents[piece], x, y)
+    } }
+    let all: Option<Extent> = .None
+    for piece in 0..n {
+        let .Some(e) = extents[piece] else { continue }
+        // A glyph is no longer than its line is wide: a longer part, such as a ruled line under the text, is art.
+        let glyph = std.num.max(e.x1 - e.x0, e.y1 - e.y0) <= line
+        let whole = glyph && plain_box && held[piece]
+        lettering[piece] = whole || glyph && (plain_box && !leaves_box[piece] || plain_line && !leaves_line[piece] && on_own[piece])
+        if whole {
+            widen(mut all, e.x0, e.y0)
+            widen(mut all, e.x1 - 1, e.y1 - 1)
+        }
+    }
+    all
+}
+priv fn plain(crop: pix.Grid<pix.Rgb>, edges: pix.Grid<u8>, area: Extent) -> bool {
+    let paper: Vec<pix.Rgb> = []
+    for y in area.y0..std.num.min(area.y1, crop.h) { for x in area.x0..std.num.min(area.x1, crop.w) { if edges.at(x, y) == 0 { paper.push(crop.at(x, y)) } } }
+    if paper.len() < 16 { return false }
+    let medians = median_color(paper)
+    let close: u64 = 0
+    for c in paper { if c.near(medians, PAPER_TOLERANCE) { close += 1 } }
+    close.to_f32() >= PLAIN_PAPER * paper.len().to_f32()
+}
+
+/// A white page with black rectangles, each its left, top, width, and height.
+priv fn printed(w: u64, h: u64, all: Vec<(u64, u64, u64, u64)>) -> pix.Grid<pix.Rgb> {
+    let page = pix.Grid.filled(w, h, pix.Rgb { r: 255, g: 255, b: 255 })
+    for (left, top, across, down) in all { for y in top..top + down { for x in left..left + across { page.put(x, y, pix.Rgb { r: 0, g: 0, b: 0 }) } } }
+    page
+}
+/// The dark pixels of `page` that `region` holds.
+priv fn dark_in(page: pix.Grid<pix.Rgb>, x0: u64, y0: u64, x1: u64, y1: u64) -> Mask {
+    let g = pix.Grid.filled<u8>(page.w, page.h, 0)
+    for y in y0..y1 { for x in x0..x1 { if page.at(x, y).r < 128 { g.put(x, y, 255) } } }
+    placed(g, 0, 0, page.w, page.h)
+}
+
+test "a glyph past the box counts only on the box paper" {
+    // A column of glyphs on white paper, a glyph the box cut off below it, a border across the page, and a glyph past the
+    // border in line with the column, as a copyright line under a panel lies.
+    let marks: Vec<(u64, u64, u64, u64)> = [(92, 40, 16, 16), (92, 64, 16, 16), (92, 88, 16, 16), (92, 112, 16, 16), (92, 136, 16, 16), (92, 160, 16, 16), (92, 184, 16, 16), (0, 203, 200, 3), (92, 209, 16, 10)]
+    let page = printed(200, 300, marks)
+    let (fitted, _) = glyph_mask(dark_in(page, 92, 40, 108, 176), Box { x0: 80.0, y0: 36.0, x1: 120.0, y1: 180.0 }, page)
+    assert fitted.contains(100, 192) && !fitted.contains(100, 213)
+}
+
+test "a line the box ends inside is masked whole" {
+    // Three lines of glyphs on white paper, the box and its mask ending halfway down the last, and another lettering's line
+    // under them.
+    let marks: Vec<(u64, u64, u64, u64)> = []
+    for top in [60u64, 80, 100, 130] { for i in 0..11u64 { marks.push((40 + 14 * i, top, 10, 14)) } }
+    let page = printed(300, 200, marks)
+    let (fitted, grown) = glyph_mask(dark_in(page, 0, 0, 300, 107), Box { x0: 36.0, y0: 56.0, x1: 200.0, y1: 107.0 }, page)
+    assert fitted.contains(45, 113) && grown.y1 >= 114.0 && !fitted.contains(45, 131) && grown.y1 < 130.0
+}
+
+test "short columns read down and short rows across" {
+    for (across, down) in [(12u64, 4u64), (4, 12)] {
+        // Four columns of three hollow 24-pixel glyphs, wider than tall, on a 1024-pixel page.
+        let marks: Vec<(u64, u64, u64, u64)> = []
+        for column in 0..4u64 { for row in 0..3u64 {
+            let (left, top): (u64, u64) = (400 + column * (24 + across), 400 + row * (24 + down))
+            marks.push((left, top, 24, 2))
+            marks.push((left, top + 22, 24, 2))
+            marks.push((left, top, 2, 24))
+            marks.push((left + 22, top, 2, 24))
+        } }
+        let page = printed(1024, 1024, marks)
+        let l = Lettering { text: true, score: 1.0, bbox: Box { x0: 390.0, y0: 390.0, x1: 560.0, y1: 500.0 }, mask: dark_in(page, 0, 0, 1024, 1024) }
+        assert l.typography(page) is .Some(t) && t.vertical == (across > down)
+    }
+}

@@ -1,0 +1,371 @@
+/// Inference-only RF-DETR Seg 2XL port for the Koharu Layout HighRes checkpoint.
+///
+/// The module tree and forward order follow RF-DETR upstream, in `src/rfdetr/models` of
+/// https://github.com/roboflow/rf-detr/tree/4ab7c18729de9d02ffd0495795d0831b5630f01b:
+/// `lwdetr.py`, `transformer.py`, `backbone/*`, `ops/modules/ms_deform_attn.py`, and `heads/segmentation.py`.
+namespace layout
+
+pub const RESOLUTION: i64 = 1920;
+priv const PATCH: i64 = 12;
+priv const WINDOWS: i64 = 2;
+priv const DINO: i64 = 384;
+priv const DINO_HEADS: i64 = 6;
+priv const HIDDEN: i64 = 256;
+pub const QUERIES: i64 = 300;
+/// The classes and the background.
+pub const CLASSES: i64 = 5;
+/// The query groups it trained with, the first of which inference reads.
+priv const GROUPS: i64 = 13;
+priv const DECODER_LAYERS: i64 = 6;
+priv const TAU: f64 = 6.283185307179586;
+
+/// The logits, the boxes, and the masks of every query.
+@derive(Copy) pub struct Output { pub logits: native.Tensor, pub boxes: native.Tensor, pub masks: native.Tensor }
+
+pub struct Model {
+    kind: native.Kind
+    embeddings: DinoEmbeddings
+    layers: Vec<DinoLayer>
+    layernorm: nn.LayerNorm
+    projector: Projector
+    transformer: Transformer
+    segmentation: SegmentationHead
+    class_embed: nn.Linear
+    bbox_embed: Vec<nn.Linear>
+    refpoint_embed: native.Tensor
+    query_feat: native.Tensor
+    owned: Vec<native.Tensor>
+}
+
+pub fn Model.load(path: str, place: native.Place, kind: native.Kind) -> Model needs { native.Torch, native.C } fails { native.Failed } {
+    let w = nn.Weights.open(path, place, kind)?
+    // Joiner is nn.Sequential(backbone, position_embedding), hence the `0`.
+    let encoder = "backbone.0.encoder.encoder"
+    let embeddings = dino_embeddings(mut w, "$encoder.embeddings")
+    let layers = [dino_layer(mut w, "$encoder.encoder.layer.$i") for i in 0..12]
+    let layernorm = w.layer_norm("$encoder.layernorm", DINO, 0.000001)
+    let projector = projector(mut w, "backbone.0.projector")
+    let transformer = transformer(mut w, "transformer")
+    let segmentation = segmentation_head(mut w, "segmentation_head")
+    let class_embed = w.linear("class_embed", HIDDEN, CLASSES)
+    let bbox_embed = mlp(mut w, "bbox_embed", HIDDEN, HIDDEN, 4, 3)
+    let refpoint_embed = w.take("refpoint_embed.weight", [QUERIES * GROUPS, 4])
+    let query_feat = w.take("query_feat.weight", [QUERIES * GROUPS, HIDDEN])
+    let owned = w.finish()?
+    Model { kind, embeddings, layers, layernorm, projector, transformer, segmentation, class_embed, bbox_embed, refpoint_embed, query_feat, owned }
+}
+pub fn Model.drop(move m: Model) needs { native.Torch } { for t in m.owned { t.drop() } }
+
+/// Runs inside a `torch_begin`.
+pub fn Model.run(m: Model, pixels: native.Tensor) -> Output needs { native.Torch, native.C } {
+    let mark = native.torch_mark()
+    let feature = m.projector.run(m.dino(pixels.as_kind(m.kind))).only(mark)
+    let (hs, reference) = m.transformer.run(feature, m.refpoint_embed.narrow(0, 0, QUERIES), m.query_feat.narrow(0, 0, QUERIES))
+    let boxes = moved_by(run_mlp(m.bbox_embed, hs), reference)
+    let last = hs.at(0, -1)
+    let logits = m.class_embed.run(last)
+    let boxes = boxes.at(0, -1)
+    native.keep(mark, [feature, last, logits, boxes])
+    let masks = m.segmentation.run(feature, last)
+    native.keep(mark, [logits, boxes, masks])
+    Output { logits, boxes, masks }
+}
+
+/// The boxes `from` (centre and size) moved and scaled by the network's `delta`.
+priv fn moved_by(delta: native.Tensor, from: native.Tensor) -> native.Tensor needs { native.Torch } {
+    let size = from.narrow(-1, 2, 2)
+    native.cat([delta.narrow(-1, 0, 2).mul(size).add(from.narrow(-1, 0, 2)), delta.narrow(-1, 2, 2).exp().mul(size)], -1)
+}
+
+priv struct DinoEmbeddings { cls: native.Tensor, position: native.Tensor, projection: nn.Conv }
+priv fn dino_embeddings(mut w: nn.Weights, name: str) -> DinoEmbeddings needs { native.Torch } {
+    let cls = w.take("$name.cls_token", [1, 1, DINO])
+    let _ = w.take("$name.mask_token", [1, DINO])
+    let side = RESOLUTION / PATCH
+    let position = w.take("$name.position_embeddings", [1, side * side + 1, DINO])
+    DinoEmbeddings { cls, position, projection: w.conv("$name.patch_embeddings.projection", 3, DINO, PATCH, nn.Moves { stride: PATCH }) }
+}
+priv fn DinoEmbeddings.run(e: DinoEmbeddings, pixels: native.Tensor) -> native.Tensor needs { native.Torch } {
+    pixels.expect([pixels.size(0), 3, RESOLUTION, RESOLUTION], c"the layout network takes 1920 pixels a side")
+    let batch = pixels.size(0)
+    let patches = e.projection.run(pixels).flatten(2, -1).transpose(1, 2)
+    let embeddings = native.cat([e.cls.expand([batch, -1, -1]), patches], 1).add(e.position)
+    let side = RESOLUTION / PATCH
+    let per_window = side / WINDOWS
+    let cls = embeddings.narrow(1, 0, 1).repeat([WINDOWS * WINDOWS, 1, 1])
+    let windows = embeddings.slice(1, 1, side * side + 1, 1).reshape([batch * WINDOWS, per_window, WINDOWS, per_window, DINO])
+        .permute([0, 2, 1, 3, 4]).reshape([batch * WINDOWS * WINDOWS, per_window * per_window, DINO])
+    native.cat([cls, windows], 1)
+}
+
+/// The four feature maps the projector reads.
+priv fn Model.dino(m: Model, pixels: native.Tensor) -> Vec<native.Tensor> needs { native.Torch } {
+    let hidden = m.embeddings.run(pixels)
+    let outputs: Vec<native.Tensor> = []
+    for i in 0..m.layers.len() {
+        let mark = native.torch_mark()
+        hidden = m.layers[i].run(hidden, i == 3 || i == 6 || i == 9).only(mark)
+        if (i + 1) % 3 == 0 {
+            let mark = native.torch_mark()
+            outputs.push(m.feature_map(hidden).only(mark))
+        }
+    }
+    outputs
+}
+priv fn Model.feature_map(m: Model, hidden: native.Tensor) -> native.Tensor needs { native.Torch } {
+    let tokens = hidden.size(1)
+    let batch = hidden.size(0) / (WINDOWS * WINDOWS)
+    let side = RESOLUTION / PATCH
+    // Preserve the upstream window reconstruction, including its height/width ordering quirk.
+    m.layernorm.run(hidden).slice(1, 1, tokens, 1).reshape([batch * WINDOWS, WINDOWS, side / WINDOWS, side / WINDOWS, DINO])
+        .permute([0, 2, 1, 3, 4]).reshape([batch, side, side, DINO]).permute([0, 3, 1, 2]).contiguous()
+}
+
+priv struct DinoLayer { norm1: nn.LayerNorm, query: nn.Linear, key: nn.Linear, value: nn.Linear, dense: nn.Linear, scale1: native.Tensor, norm2: nn.LayerNorm, fc1: nn.Linear, fc2: nn.Linear, scale2: native.Tensor }
+priv fn dino_layer(mut w: nn.Weights, name: str) -> DinoLayer needs { native.Torch } {
+    DinoLayer {
+        norm1: w.layer_norm("$name.norm1", DINO, 0.000001)
+        query: w.linear("$name.attention.attention.query", DINO, DINO)
+        key: w.linear("$name.attention.attention.key", DINO, DINO)
+        value: w.linear("$name.attention.attention.value", DINO, DINO)
+        dense: w.linear("$name.attention.output.dense", DINO, DINO)
+        scale1: w.take("$name.layer_scale1.lambda1", [DINO])
+        norm2: w.layer_norm("$name.norm2", DINO, 0.000001)
+        fc1: w.linear("$name.mlp.fc1", DINO, DINO * 4)
+        fc2: w.linear("$name.mlp.fc2", DINO * 4, DINO)
+        scale2: w.take("$name.layer_scale2.lambda1", [DINO])
+    }
+}
+/// `full`: over all windows at once.
+priv fn DinoLayer.run(l: DinoLayer, hidden: native.Tensor, full: bool) -> native.Tensor needs { native.Torch } {
+    let (batch, tokens) = (hidden.size(0), hidden.size(1))
+    let input = if full { hidden.view([batch / (WINDOWS * WINDOWS), WINDOWS * WINDOWS * tokens, DINO]) } else { hidden }
+    let mark = native.torch_mark()
+    let attention = l.attention(l.norm1.run(input)).view([batch, tokens, DINO]).only(mark)
+    let hidden = hidden.add(attention.mul(l.scale1)).only(mark)
+    let out = l.fc2.run(l.fc1.run(l.norm2.run(hidden)).gelu())
+    hidden.add(out.mul(l.scale2))
+}
+priv fn DinoLayer.attention(l: DinoLayer, x: native.Tensor) -> native.Tensor needs { native.Torch } {
+    let (batch, length) = (x.size(0), x.size(1))
+    let q = heads(l.query.run(x), DINO_HEADS)
+    let k = heads(l.key.run(x), DINO_HEADS)
+    let v = heads(l.value.run(x), DINO_HEADS)
+    l.dense.run(attend(q, k, v).permute([0, 2, 1, 3]).contiguous().view([batch, length, DINO]))
+}
+/// [batch, length, width] as [batch, head, length, width of a head].
+priv fn heads(x: native.Tensor, n: i64) -> native.Tensor needs { native.Torch } {
+    x.view([x.size(0), x.size(1), n, x.size(2) / n]).permute([0, 2, 1, 3])
+}
+
+/// Query rows a chunk takes on the math fallback.
+priv const ROWS: i64 = 1024;
+/// Upstream's `scaled_dot_product_attention`, a chunk of query rows at a time where libtorch has no fused kernel: on AMD GPUs
+/// that AOTriton doesn't cover, such as RDNA2's, or covers only experimentally, such as the RX 9060's
+/// (koharu-rs/koharu#1408). Its math fallback holds the whole score matrix: for the full-attention layers' 25,604 tokens,
+/// 6 × 25,604² scores, 7.9 GB in BF16 and again for their softmax, past a 16 GB GPU. Each query row's softmax is its own, so
+/// the chunks give the single call's result. A fused kernel takes the whole call, as upstream's does: it holds no score
+/// matrix, and it rounds differently by chunk, enough to move this model's scores.
+priv fn attend(q: native.Tensor, k: native.Tensor, v: native.Tensor) -> native.Tensor needs { native.Torch } {
+    let rows = q.size(2)
+    if rows <= ROWS || !native.attention_is_plain(q, k, v) { return native.attention(q, k, v, native.NONE, false) }
+    let parts: Vec<native.Tensor> = []
+    let start: i64 = 0
+    while start < rows {
+        parts.push(native.attention(q.narrow(2, start, std.num.min(ROWS, rows - start)), k, v, native.NONE, false))
+        start += ROWS
+    }
+    native.cat(parts, 2)
+}
+
+/// `C2f` and the norm after it.
+priv struct Projector { cv1: ConvX, cv2: ConvX, bottlenecks: Vec<(ConvX, ConvX)>, norm: nn.LayerNorm }
+priv fn projector(mut w: nn.Weights, name: str) -> Projector needs { native.Torch } {
+    let half = HIDDEN / 2
+    let stage = "$name.stages.0.0"
+    let cv1 = conv_x(mut w, "$stage.cv1", DINO * 4, half * 2, 1)
+    let cv2 = conv_x(mut w, "$stage.cv2", half * 5, HIDDEN, 1)
+    let bottlenecks = [(conv_x(mut w, "$stage.m.$i.cv1", half, half, 3), conv_x(mut w, "$stage.m.$i.cv2", half, half, 3)) for i in 0..3]
+    Projector { cv1, cv2, bottlenecks, norm: w.layer_norm("$name.stages.0.1", HIDDEN, 0.000001) }
+}
+priv fn Projector.run(p: Projector, features: Vec<native.Tensor>) -> native.Tensor needs { native.Torch, native.C } {
+    let values = p.cv1.run(native.cat(features, 1)).split([HIDDEN / 2, HIDDEN / 2], 1)
+    let x = values[1]
+    for (cv1, cv2) in p.bottlenecks {
+        x = cv2.run(cv1.run(x))
+        values.push(x)
+    }
+    channel_norm(p.norm, p.cv2.run(native.cat(values, 1)))
+}
+@derive(Copy) priv struct ConvX { conv: nn.Conv, bn: nn.LayerNorm }
+priv fn conv_x(mut w: nn.Weights, name: str, inputs: i64, outputs: i64, kernel: i64) -> ConvX needs { native.Torch } {
+    ConvX { conv: w.conv("$name.conv", inputs, outputs, kernel, nn.Moves { padding: kernel / 2, bias: false }), bn: w.layer_norm("$name.bn", outputs, 0.000001) }
+}
+priv fn ConvX.run(c: ConvX, x: native.Tensor) -> native.Tensor needs { native.Torch } { channel_norm(c.bn, c.conv.run(x.contiguous())).silu() }
+priv fn channel_norm(n: nn.LayerNorm, x: native.Tensor) -> native.Tensor needs { native.Torch } { n.run(x.permute([0, 2, 3, 1])).permute([0, 3, 1, 2]) }
+
+priv struct EncoderGroup { output: nn.Linear, norm: nn.LayerNorm, bbox: Vec<nn.Linear>, class: nn.Linear }
+priv struct Transformer { layers: Vec<DecoderLayer>, norm: nn.LayerNorm, ref_point_head: Vec<nn.Linear>, groups: Vec<EncoderGroup> }
+priv fn transformer(mut w: nn.Weights, name: str) -> Transformer needs { native.Torch } {
+    let layers = [decoder_layer(mut w, "$name.decoder.layers.$i") for i in 0..DECODER_LAYERS]
+    let norm = w.layer_norm("$name.decoder.norm", HIDDEN, 0.00001)
+    let ref_point_head = mlp(mut w, "$name.decoder.ref_point_head", HIDDEN * 2, HIDDEN, HIDDEN, 2)
+    let groups = [encoder_group(mut w, name, i) for i in 0..GROUPS]
+    Transformer { layers, norm, ref_point_head, groups }
+}
+priv fn encoder_group(mut w: nn.Weights, name: str, i: i64) -> EncoderGroup needs { native.Torch } {
+    EncoderGroup {
+        output: w.linear("$name.enc_output.$i", HIDDEN, HIDDEN)
+        norm: w.layer_norm("$name.enc_output_norm.$i", HIDDEN, 0.00001)
+        bbox: mlp(mut w, "$name.enc_out_bbox_embed.$i", HIDDEN, HIDDEN, 4, 3)
+        class: w.linear("$name.enc_out_class_embed.$i", HIDDEN, CLASSES)
+    }
+}
+/// The hidden states after each layer, and the boxes the queries refer to. Upstream also embeds the feature map's positions,
+/// which its decoder doesn't read.
+priv fn Transformer.run(t: Transformer, feature: native.Tensor, refpoints: native.Tensor, queries: native.Tensor) -> (native.Tensor, native.Tensor) needs { native.Torch, native.C } {
+    let (height, width) = (feature.size(2), feature.size(3))
+    let memory = feature.flatten(2, -1).transpose(1, 2)
+    let (output_memory, proposals) = encoder_output_proposals(memory, height, width)
+    let encoder = t.groups[0]
+    let encoded = encoder.norm.run(encoder.output.run(output_memory))
+    let (best, _) = encoder.class.run(encoded).max_over(-1, false)
+    let (_, top) = best.topk(QUERIES, 1)
+    let top = top.at(0, 0)
+    let selected = encoded.at(0, 0).pick(0, top).unsqueeze(0)
+    // The encoder box MLP is token-pointwise. Latest upstream gathers ranked tokens first instead of evaluating and
+    // discarding every unselected box.
+    let boxes = moved_by(run_mlp(encoder.bbox, selected), proposals.at(0, 0).pick(0, top).unsqueeze(0))
+    let references = moved_by(refpoints.unsqueeze(0), boxes)
+    let query_position = run_mlp(t.ref_point_head, sine_embed_for_position(references))
+    let reference_points = references.unsqueeze(2)
+    let output = queries.unsqueeze(0)
+    let intermediate: Vec<native.Tensor> = []
+    for layer in t.layers {
+        let mark = native.torch_mark()
+        output = layer.run(output, memory, query_position, reference_points, height, width).only(mark)
+        intermediate.push(t.norm.run(output))
+    }
+    (native.stack(intermediate, 0), references.unsqueeze(0))
+}
+
+priv struct DecoderLayer {
+    in_proj_weight: native.Tensor, in_proj_bias: native.Tensor, out_proj: nn.Linear
+    offsets: nn.Linear, weights: nn.Linear, value_proj: nn.Linear, output_proj: nn.Linear
+    linear1: nn.Linear, linear2: nn.Linear, norm1: nn.LayerNorm, norm2: nn.LayerNorm, norm3: nn.LayerNorm
+}
+priv fn decoder_layer(mut w: nn.Weights, name: str) -> DecoderLayer needs { native.Torch } {
+    DecoderLayer {
+        in_proj_weight: w.take("$name.self_attn.in_proj_weight", [HIDDEN * 3, HIDDEN])
+        in_proj_bias: w.take("$name.self_attn.in_proj_bias", [HIDDEN * 3])
+        out_proj: w.linear("$name.self_attn.out_proj", HIDDEN, HIDDEN)
+        offsets: w.linear("$name.cross_attn.sampling_offsets", HIDDEN, 16 * 2 * 2)
+        weights: w.linear("$name.cross_attn.attention_weights", HIDDEN, 16 * 2)
+        value_proj: w.linear("$name.cross_attn.value_proj", HIDDEN, HIDDEN)
+        output_proj: w.linear("$name.cross_attn.output_proj", HIDDEN, HIDDEN)
+        linear1: w.linear("$name.linear1", HIDDEN, 2048)
+        linear2: w.linear("$name.linear2", 2048, HIDDEN)
+        norm1: w.layer_norm("$name.norm1", HIDDEN, 0.00001)
+        norm2: w.layer_norm("$name.norm2", HIDDEN, 0.00001)
+        norm3: w.layer_norm("$name.norm3", HIDDEN, 0.00001)
+    }
+}
+priv fn DecoderLayer.run(l: DecoderLayer, target: native.Tensor, memory: native.Tensor, position: native.Tensor, references: native.Tensor, height: i64, width: i64) -> native.Tensor needs { native.Torch, native.C } {
+    let target = l.norm1.run(target.add(l.self_attention(target.add(position), target)))
+    let target = l.norm2.run(target.add(l.cross_attention(target.add(position), references, memory, height, width)))
+    l.norm3.run(target.add(l.linear2.run(l.linear1.run(target).relu())))
+}
+priv fn DecoderLayer.self_attention(l: DecoderLayer, query_key: native.Tensor, value: native.Tensor) -> native.Tensor needs { native.Torch, native.C } {
+    let (batch, length) = (query_key.size(0), query_key.size(1))
+    // `_in_projection_packed` takes its three-linear branch because value is distinct from the aliased query/key input.
+    let w = l.in_proj_weight.chunk(3, 0)
+    let b = l.in_proj_bias.chunk(3, 0)
+    let q = heads(query_key.linear(w[0], b[0]), 8)
+    let k = heads(query_key.linear(w[1], b[1]), 8)
+    let v = heads(value.linear(w[2], b[2]), 8)
+    l.out_proj.run(native.attention(q, k, v, native.NONE, false).transpose(1, 2).contiguous().view([batch, length, HIDDEN]))
+}
+/// Multi-scale deformable attention, at its one scale.
+priv fn DecoderLayer.cross_attention(l: DecoderLayer, query: native.Tensor, references: native.Tensor, memory: native.Tensor, height: i64, width: i64) -> native.Tensor needs { native.Torch } {
+    let (batch, queries) = (query.size(0), query.size(1))
+    let n: i64 = 16
+    let points: i64 = 2
+    let value = l.value_proj.run(memory)
+    let offsets = l.offsets.run(query).view([batch, queries, n, 1, points, 2])
+    let weights = l.weights.run(query).view([batch, queries, n, points]).softmax(-1).unsqueeze(3)
+    let locations = references.narrow(3, 0, 2).unsqueeze(2).unsqueeze(4)
+        .add(offsets.div_n(points.to_f64()).mul(references.narrow(3, 2, 2).unsqueeze(2).unsqueeze(4)).mul_n(0.5))
+    let value = value.transpose(1, 2).contiguous().view([batch * n, HIDDEN / n, height, width])
+    let grid = locations.mul_n(2.0).sub_n(1.0).at(3, 0).transpose(1, 2).flatten(0, 1)
+    let weights = weights.transpose(1, 2).reshape([batch * n, 1, queries, points])
+    l.output_proj.run(value.sampled(grid).mul(weights).sum_over([-1], false).view([batch, HIDDEN, queries]).transpose(1, 2).contiguous())
+}
+
+priv fn encoder_output_proposals(memory: native.Tensor, height: i64, width: i64) -> (native.Tensor, native.Tensor) needs { native.Torch, native.C } {
+    // Upstream builds the proposals in float32 and casts them to the memory's kind only at the end. In BF16, `x + 0.5`
+    // rounds to a whole cell from x = 128 on, which moves the far cells' centres and can pull one past the 0.99 cut-off
+    // back inside it.
+    let place = memory.place()
+    let mesh = native.meshgrid(native.linspace(0.0, (height - 1).to_f64(), height, native.FLOAT, place), native.linspace(0.0, (width - 1).to_f64(), width, native.FLOAT, place))
+    let grid = native.cat([mesh[1].unsqueeze(-1), mesh[0].unsqueeze(-1)], -1)
+    let scale = native.floats_of([width.to_f32(), height.to_f32()], [1, 1, 2], place)
+    let grid = grid.unsqueeze(0).add_n(0.5).div(scale)
+    let wh = native.full(grid.sizes(), 1.0, native.FLOAT, place).mul_n(0.05)
+    let proposals = native.cat([grid, wh], -1).reshape([memory.size(0), height * width, 4])
+    let invalid = proposals.over_n(0.01).both(proposals.under_n(0.99)).all_over(-1, true).logical_not()
+    (memory.filled(invalid, 0.0), proposals.filled(invalid, 0.0).as_kind(memory.kind()))
+}
+
+priv fn sine_embed_for_position(position: native.Tensor) -> native.Tensor needs { native.Torch } {
+    // `10000 ** exponent` as upstream writes it, rounded once to the position's kind: `exp(exponent * ln 10000)` would round
+    // the product to BF16 first and put the frequencies off by up to 3%.
+    let frequencies = native.power(10000.0, native.arange(0, HIDDEN / 2, position.kind(), position.place()).floor_div(2).mul_n(2.0).div_n((HIDDEN / 2).to_f64()))
+    let all: Vec<native.Tensor> = []
+    for at in [1i64, 0, 2, 3] {
+        let embedded = position.at(2, at).unsqueeze(-1).mul_n(TAU).div(frequencies)
+        all.push(native.stack([embedded.slice(-1, 0, HIDDEN / 2, 2).sin(), embedded.slice(-1, 1, HIDDEN / 2, 2).cos()], 3).flatten(2, 3))
+    }
+    native.cat(all, 2)
+}
+
+priv struct SegmentationHead { blocks: Vec<SpatialBlock>, spatial_proj: nn.Conv, norm_in: nn.LayerNorm, first: nn.Linear, second: nn.Linear, query_proj: nn.Linear, bias: native.Tensor }
+@derive(Copy) priv struct SpatialBlock { dwconv: nn.Conv, norm: nn.LayerNorm, pwconv1: nn.Linear }
+priv fn segmentation_head(mut w: nn.Weights, name: str) -> SegmentationHead needs { native.Torch } {
+    let blocks = [SpatialBlock {
+        dwconv: w.conv("$name.blocks.$i.dwconv", HIDDEN, HIDDEN, 3, nn.Moves { padding: 1, groups: HIDDEN })
+        norm: w.layer_norm("$name.blocks.$i.norm", HIDDEN, 0.000001)
+        pwconv1: w.linear("$name.blocks.$i.pwconv1", HIDDEN, HIDDEN)
+    } for i in 0..DECODER_LAYERS]
+    SegmentationHead {
+        blocks
+        spatial_proj: w.conv("$name.spatial_features_proj", HIDDEN, HIDDEN, 1, nn.Moves {})
+        norm_in: w.layer_norm("$name.query_features_block.norm_in", HIDDEN, 0.00001)
+        first: w.linear("$name.query_features_block.layers.0", HIDDEN, HIDDEN * 4)
+        second: w.linear("$name.query_features_block.layers.2", HIDDEN * 4, HIDDEN)
+        query_proj: w.linear("$name.query_features_proj", HIDDEN, HIDDEN)
+        bias: w.take("$name.bias", [1])
+    }
+}
+priv fn SegmentationHead.run(h: SegmentationHead, feature: native.Tensor, queries: native.Tensor) -> native.Tensor needs { native.Torch } {
+    let side = RESOLUTION / 4
+    let mark = native.torch_mark()
+    let x = feature.bilinear(side, side)
+    // Only the final mask tensor is caller-visible. Running the six spatial blocks first and projecting the final query is
+    // algebraically identical to materializing all six intermediate mask tensors upstream.
+    for b in h.blocks { x = x.add(b.pwconv1.run(b.norm.run(b.dwconv.run(x).permute([0, 2, 3, 1]))).gelu().permute([0, 3, 1, 2])).only(mark) }
+    let x = h.spatial_proj.run(x)
+    let q = h.query_proj.run(queries.add(h.second.run(h.first.run(h.norm_in.run(queries)).gelu())))
+    q.matmul(x.flatten(2, -1)).view([x.size(0), q.size(1), side, side]).add(h.bias)
+}
+
+priv fn mlp(mut w: nn.Weights, name: str, inputs: i64, hidden: i64, outputs: i64, layers: i64) -> Vec<nn.Linear> needs { native.Torch } {
+    [w.linear("$name.layers.$i", if i == 0 { inputs } else { hidden }, if i + 1 == layers { outputs } else { hidden }) for i in 0..layers]
+}
+priv fn run_mlp(layers: Vec<nn.Linear>, x: native.Tensor) -> native.Tensor needs { native.Torch } {
+    let x = x
+    for i in 0..layers.len() {
+        x = layers[i].run(x)
+        if i + 1 != layers.len() { x = x.relu() }
+    }
+    x
+}

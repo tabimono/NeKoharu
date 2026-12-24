@@ -1,0 +1,176 @@
+/// Inpainting: each block's clean-up, the scan redrawn without its lettering under its mask. The fill tiers rebuild what they
+/// can; the inpainting model redraws the rest in windows. LaMa's redraw is kept under the mask. An edit model redraws its
+/// whole window, and the clean-up keeps it all, shown through the mask, as Photoshop keeps a Generative Fill result whole
+/// under its layer mask, so painting or hiding the mask shows more of it.
+namespace pipeline
+
+/// The inpainters, by id in the settings.
+@derive(Copy, Eq, std.Hash, std.Json) @std.Json(rename_all: "kebab-case") pub enum Inpainter { Lama, Flux3Klein, QwenImage, QwenImageUncensored, @std.Json(rename: "ideogram-4.6") Ideogram46 }
+pub fn Inpainter.name(i: Inpainter) -> str {
+    match i { .Lama => "LaMa", .Flux3Klein => "FLUX.3 Klein", .QwenImage => "Qwen-Image 2.1 Turbo", .QwenImageUncensored => "Qwen-Image 2.1 Uncensored", .Ideogram46 => "Ideogram 4.6 dev" }
+}
+/// Whether it's a generative edit model, which redraws the whole image rather than only the mask, so all of what it drew is
+/// worth keeping.
+pub fn Inpainter.generative(i: Inpainter) -> bool { i != .Lama }
+/// The longest side of a window it redraws in one pass. Past it LaMa crops around each masked region and runs once for each.
+pub fn Inpainter.pass(i: Inpainter) -> i64 { if i == .Lama { inpaint.WHOLE.to_i64() } else { 4294967295 } }
+
+/// An instruction, which Qwen-Image's edits read best. FLUX.3's edits removed as much lettering with it as with a caption of
+/// the result on seven page windows, and one sound effect less of seven over busy art.
+pub const CLEANING_PROMPT: str = "Remove all the text, including dialogue, sound effects, and handwritten notes.\nLeave speech bubbles empty and keep everything else exactly the same."
+
+@derive(Eq, Default, std.Json)
+pub struct InpainterConfig {
+    /// What cleans pages and the Remove brush's areas.
+    pub model: Inpainter = .Lama
+    /// What Generative Fill's bar picks and keeps for the next fill, as Photoshop's Generative Fill keeps its own model; a
+    /// fill brings the one its bar shows, in `model`'s place for its run. LaMa can't draw what a prompt asks.
+    pub fill: Inpainter = .Flux3Klein
+    /// What the model is asked when a run brings no prompt of its own, as an area's can; LaMa, which takes none, ignores it.
+    pub prompt: str = CLEANING_PROMPT
+}
+
+/// A block's clean-up: its grown mask over `rect`, and whether the model redraws it.
+priv struct Cleanup {
+    block: scene.Id
+    part: scene.Part
+    /// Where the clean-up has tiles now.
+    old: Vec<(i32, i32)>
+    rect: scene.Rect
+    mask: pix.Grid<u8>
+    /// The tier that filled it, or `None` when the model redraws any of it.
+    fill: Option<Fill> = .None
+    /// Its region, when the model redraws any of it.
+    r#region: Option<u64> = .None
+}
+/// A page's scan as it's being filled, and what the model redraws in it.
+pub struct Cleaning {
+    picture: pix.Grid<pix.Rgb>
+    /// What the model redraws, with the letterings the run leaves, over the page.
+    mask: pix.Grid<u8>
+    regions: Vec<Region> = []
+    cleanups: Vec<Cleanup> = []
+    /// Each window an edit model redrew, whole, as it drew it.
+    drawn: Vec<(Window, pix.Grid<pix.Rgb>)> = []
+}
+/// Whether any of the page is left for the model.
+pub fn Cleaning.needs_model(c: Cleaning) -> bool { c.regions.len() > 0 }
+
+/// Every block's mask, the fill tiers run, and the regions they left for the model; `None` with nothing to clean. The masks of
+/// the blocks the run leaves are held out of what the tiers read, and shown to the model as its own are. A clean-up locked by
+/// itself is left.
+pub fn cleaning(s: scene.Session, id: scene.Id, only: Option<Vec<scene.Id>>) -> Option<Cleaning> needs { native.C } fails { scene.Error } {
+    let .Some(picture) = scan(s, id)? else { return .None }
+    let .Some(page) = s.project.page(id) else { return .None }
+    let cleaned: Vec<scene.Id> = [b.0 for b in blocks(page, only) if !b.1.cleanup.head.locked]
+    let work = Cleaning { picture: picture.clone(), mask: pix.Grid.filled<u8>(picture.w, picture.h, 0) }
+    let covered = work.mask.clone()
+    for (block, b) in page.blocks() {
+        let .Some((rect, on)) = s.coverage(b.mask, picture.w.to_u32(), picture.h.to_u32())? else { continue }
+        let mask = pix.Grid<u8> { w: rect.width.to_u64(), h: rect.height.to_u64(), data: on }
+        stamp(mut covered, rect, mask)
+        if !cleaned.contains(block) {
+            stamp(mut work.mask, rect, mask)
+            continue
+        }
+        let old: Vec<(i32, i32)> = if s.project.tiles.get_view(b.cleanup.head.id) is .Some(tiles) { [at for at in tiles.keys()] } else { [] }
+        work.cleanups.push(Cleanup { block, part: b.cleanup.clone(), old, rect, mask })
+    }
+    if work.cleanups.len() == 0 { return .None }
+    let places: Map<scene.Id, Place> = Map.new()
+    placed(page.layers, Place {}, picture.w, picture.h, mut places)
+    let sheet = Sheet { picture, covered }
+    for i in 0..work.cleanups.len() {
+        let place = places.get_cloned(work.cleanups[i].block) ?? Place {}
+        match sheet.fill(work.cleanups[i].rect, work.cleanups[i].mask, place) {
+            .Filled(fill) => { work.cleanups[i].fill = .Some(fill) }
+            .Model(redrawn) => {
+                stamp(mut work.mask, work.cleanups[i].rect, redrawn)
+                work.cleanups[i].r#region = .Some(work.regions.len())
+                work.regions.push(Region { rect: work.cleanups[i].rect, panel: place.panel })
+            }
+        }
+    }
+    work.picture = sheet.picture
+    .Some(work)
+}
+/// Each block of the page and where it sits.
+priv fn placed(layers: Vec<scene.Layer>, place: Place, w: u64, h: u64, mut out: Map<scene.Id, Place>) {
+    for layer in layers {
+        let inner = place.clone()
+        match layer.content {
+            .Panel(p) => { inner.panel = covering(p.outline.path().bounds(), w, h) }
+            .Balloon(b) => { inner.balloon = .Some(b.outline.path()) }
+            .Block(_) => { let _ = out.replace(layer.head.id, place.clone()) }
+            _ => ()
+        }
+        placed(layer.children, inner, w, h, mut out)
+    }
+}
+
+/// The windows the model redraws, for `shown` and `paste`, one after another.
+pub fn Cleaning.windows(c: Cleaning, model: Inpainter) -> Vec<Window> { planned(c.regions, c.picture.w, c.picture.h, model.pass()) }
+/// The window's picture and the mask of what to redraw in it, for the model; `None` when nothing of its own is left there.
+/// The model is shown every lettering in a window, and only the window's own come back, so each is redrawn once.
+pub fn Cleaning.shown(c: Cleaning, window: Window) -> Option<(pix.Grid<pix.Rgb>, pix.Grid<u8>)> {
+    if c.own(window).count() == 0 { .None } else { .Some((cut(c.picture, window.rect), cut(c.mask, window.rect))) }
+}
+/// The part of the page's mask in the window that's inside the letterings the window holds.
+priv fn Cleaning.own(c: Cleaning, window: Window) -> pix.Grid<u8> {
+    let out = cut(c.mask, window.rect)
+    let (x, y) = (window.rect.x.to_u64(), window.rect.y.to_u64())
+    for i in 0..out.data.len() {
+        let held = false
+        for r in window.regions { held = held || inside(c.regions[r].rect, x + i % out.w, y + i / out.w) }
+        if !held { out.data[i] = 0 }
+    }
+    out
+}
+/// Pastes what the model made of the window under its letterings' masks; an edit model's is kept whole besides.
+pub fn Cleaning.paste(mut c: Cleaning, window: Window, model: Inpainter, move redrawn: pix.Grid<pix.Rgb>) {
+    let own = c.own(window)
+    let (x, y) = (window.rect.x.to_u64(), window.rect.y.to_u64())
+    for i in 0..own.data.len() { if own.data[i] != 0 { c.picture.put(x + i % own.w, y + i / own.w, redrawn.data[i]) } }
+    if model.generative() { c.drawn.push((window.clone(), redrawn)) }
+}
+
+/// The ops replacing each block's clean-up and recording what made it. A block detected again since holds another clean-up,
+/// and is left.
+pub fn Cleaning.ops(c: Cleaning, page: scene.Page, model: Inpainter, prompt: str) -> Vec<scene.Op> {
+    let ops: Vec<scene.Op> = []
+    let made = action("c2pa.created", model.name(), if prompt.trim().is_empty() { .None } else { .Some(pair("prompt", text(prompt))) })
+    for own in c.cleanups {
+        let .Some(now) = writable(page, own.block) else { continue }
+        if now.cleanup.head.id != own.part.head.id || now.cleanup.head.locked { continue }
+        let layer = own.part.head.id.text()
+        for (x, y) in own.old { ops.push(scene.Op.WritePixels { layer: layer.clone(), rect: scene.Rect { x: x * 64, y: y * 64, width: 64, height: 64 }, pixels: Vec.filled(16384, 0) }) }
+        let (rect, pixels) = c.pixels(own)
+        // A clean-up moved on its own sits at its offset on the page.
+        ops.push(scene.Op.WritePixels { layer, rect: scene.Rect { x: rect.x - own.part.offset.x, y: rect.y - own.part.offset.y, width: rect.width, height: rect.height }, pixels })
+        let record = if own.fill is .Some(fill) { action("c2pa.created", "Koharu", .Some(pair("fill", text(if fill == .Color { "color" } else { "smooth" })))) } else { made.clone() }
+        ops.push(scene.Op.SetAttribute { layer: own.block.text(), space: "c2pa", key: "inpainting", value: record })
+    }
+    ops
+}
+/// The clean-up's new pixels: an edit model's window around the lettering, or the fill under its grown mask.
+priv fn Cleaning.pixels(c: Cleaning, own: Cleanup) -> (scene.Rect, Vec<u8>) {
+    if own.r#region is .Some(at) {
+        for (window, drawn) in c.drawn {
+            if !window.regions.contains(at) { continue }
+            let kept = around(own.rect, window.rect)
+            return (kept, rgba(cut(drawn, scene.Rect { x: kept.x - window.rect.x, y: kept.y - window.rect.y, width: kept.width, height: kept.height }), .None))
+        }
+    }
+    (own.rect, rgba(cut(c.picture, own.rect), .Some(own.mask.clone())))
+}
+/// `g` as RGBA, opaque or with `alpha`.
+fn rgba(g: pix.Grid<pix.Rgb>, alpha: Option<pix.Grid<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(g.data.len() * 4)
+    for i in 0..g.data.len() {
+        out.push(g.data[i].r)
+        out.push(g.data[i].g)
+        out.push(g.data[i].b)
+        out.push(if alpha is .Some(a) { a.data[i] } else { 255 })
+    }
+    out
+}

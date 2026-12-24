@@ -1,0 +1,6 @@
+/// Koharu Layout HighRes: the page's texts, bubbles, and sound effects, and what they say about how to set it.
+Package {
+    name: "layout"
+    caps: []
+    deps: [Dep { name: "native" }, Dep { name: "nn" }, Dep { name: "pix" }, Dep { name: "geom" }]
+}

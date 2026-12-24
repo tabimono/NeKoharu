@@ -1,0 +1,43 @@
+/// The layers, each declaring its weights as PyTorch's module of its name does.
+namespace nn
+
+@derive(Copy) pub struct Linear { pub w: native.Tensor, pub b: native.Tensor }
+pub fn Weights.linear(mut w: Weights, name: str, inputs: i64, outputs: i64) -> Linear needs { native.Torch } {
+    Linear { w: w.take("$name.weight", [outputs, inputs]), b: w.take("$name.bias", [outputs]) }
+}
+pub fn Weights.linear_plain(mut w: Weights, name: str, inputs: i64, outputs: i64) -> Linear needs { native.Torch } {
+    Linear { w: w.take("$name.weight", [outputs, inputs]), b: native.NONE }
+}
+pub fn Linear.run(l: Linear, x: native.Tensor) -> native.Tensor needs { native.Torch } { x.linear(l.w, l.b) }
+
+@derive(Copy) pub struct Conv { pub w: native.Tensor, pub b: native.Tensor, pub stride: i64, pub padding: i64, pub dilation: i64, pub groups: i64 }
+/// How a convolution moves over its input.
+@derive(Copy) pub struct Moves { pub stride: i64 = 1, pub padding: i64 = 0, pub dilation: i64 = 1, pub groups: i64 = 1, pub bias: bool = true }
+pub fn Weights.conv(mut w: Weights, name: str, inputs: i64, outputs: i64, kernel: i64, m: Moves) -> Conv needs { native.Torch } {
+    let b = if m.bias { w.take("$name.bias", [outputs]) } else { native.NONE }
+    Conv { w: w.take("$name.weight", [outputs, inputs / m.groups, kernel, kernel]), b, stride: m.stride, padding: m.padding, dilation: m.dilation, groups: m.groups }
+}
+pub fn Conv.run(c: Conv, x: native.Tensor) -> native.Tensor needs { native.Torch } { x.conv(c.w, c.b, c.stride, c.padding, c.dilation, c.groups) }
+
+@derive(Copy) pub struct LayerNorm { pub w: native.Tensor, pub b: native.Tensor, pub size: i64, pub eps: f64 }
+pub fn Weights.layer_norm(mut w: Weights, name: str, size: i64, eps: f64) -> LayerNorm needs { native.Torch } {
+    LayerNorm { w: w.take("$name.weight", [size]), b: w.take("$name.bias", [size]), size, eps }
+}
+pub fn LayerNorm.run(n: LayerNorm, x: native.Tensor) -> native.Tensor needs { native.Torch } { x.layer_norm([n.size], n.w, n.b, n.eps) }
+
+@derive(Copy) pub struct BatchNorm { w: native.Tensor, b: native.Tensor, mean: native.Tensor, var: native.Tensor, eps: f64 }
+pub fn Weights.batch_norm(mut w: Weights, name: str, size: i64, eps: f64) -> BatchNorm needs { native.Torch } {
+    // PyTorch counts the batches it trained on, which some checkpoints keep.
+    w.skip("$name.num_batches_tracked")
+    BatchNorm { w: w.take("$name.weight", [size]), b: w.take("$name.bias", [size]), mean: w.take("$name.running_mean", [size]), var: w.take("$name.running_var", [size]), eps }
+}
+pub fn BatchNorm.run(n: BatchNorm, x: native.Tensor) -> native.Tensor needs { native.Torch } { x.batch_norm(n.w, n.b, n.mean, n.var, n.eps) }
+
+/// Root-mean-square normalisation as Hayai's and Qwen's modules write it, in single precision.
+@derive(Copy) pub struct RmsNorm { pub w: native.Tensor, pub eps: f64 }
+pub fn Weights.rms_norm(mut w: Weights, name: str, size: i64, eps: f64) -> RmsNorm needs { native.Torch } { RmsNorm { w: w.take("$name.weight", [size]), eps } }
+pub fn RmsNorm.run(n: RmsNorm, x: native.Tensor) -> native.Tensor needs { native.Torch } {
+    let kind = x.kind()
+    let x = x.as_kind(native.FLOAT)
+    n.w.mul(x).mul(x.pow(2.0).mean_over([-1], true).add_n(n.eps).rsqrt()).as_kind(kind)
+}

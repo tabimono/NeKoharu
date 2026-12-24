@@ -1,0 +1,31 @@
+/// Image files read against the reference: `compare pictures DIR FILES`, with DIR holding the reference's pixels of each of FILES.
+namespace compare
+
+pub fn pictures_match(dir: str, files: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    try {
+        for entry in std.sys.Fs.list(files)? {
+            let bytes = std.sys.Fs.read("$files/${entry.name}")?
+            let stem = entry.name.split(".")[0]
+            let path = if (try std.sys.Fs.read("$dir/${entry.name}.rgb")).ok() is .Some(_) { "$dir/${entry.name}.rgb" } else { "$dir/$stem.rgb" }
+            let want = picture(path)?
+            let start = std.sys.Clock.now()
+            let .Some(have) = pipeline.pictured(bytes) else {
+                std.sys.Stdio.eprintln("${entry.name}: not read")
+                continue
+            }
+            let took = (std.sys.Clock.now() - start) / 1000000
+            if have.w != want.w || have.h != want.h {
+                std.sys.Stdio.eprintln("${entry.name}: ${have.w} x ${have.h}, not ${want.w} x ${want.h}")
+                continue
+            }
+            let (off, most): (u64, u8) = (0, 0)
+            for i in 0..want.data.len() {
+                let (a, b) = (want.data[i], have.data[i])
+                let far = std.num.max(std.num.max(pix.apart(a.r, b.r), pix.apart(a.g, b.g)), pix.apart(a.b, b.b))
+                if far > 0 { off += 1 }
+                most = std.num.max(most, far)
+            }
+            std.sys.Stdio.eprintln("${entry.name}: $off of ${want.data.len()} pixels differ, by $most at most, $took ms")
+        }
+    } catch { _ => std.sys.Stdio.eprintln("a file can't be read") }
+}

@@ -1,0 +1,47 @@
+/// The vocabularies of Hugging Face's `tokenizer.json`, for reading what a network writes.
+namespace ocr
+
+@derive(std.Json) priv struct Added { id: u64, content: str, special: bool }
+@derive(std.Json) priv struct Bpe { vocab: Map<str, u64> }
+@derive(std.Json) priv struct TokenizerFile { added_tokens: Vec<Added>, model: Bpe }
+
+/// A byte-level BPE vocabulary.
+pub struct Vocabulary { tokens: Vec<str>, special: Vec<bool>, bytes: Map<u32, u8>, ids: Map<str, u64> }
+
+pub fn Vocabulary.read(text: str) -> Vocabulary fails { std.json.Bad } {
+    let file = std.json.decode<TokenizerFile>(text)?
+    let ids = file.model.vocab.clone()
+    for a in file.added_tokens { ids.replace(a.content.clone(), a.id) }
+    let count: u64 = 0
+    for name in ids.keys() { if ids.get_cloned(name) is .Some(id) { count = std.num.max(count, id + 1) } }
+    let tokens: Vec<str> = Vec.filled(count, "")
+    for name in ids.keys() { if ids.get_cloned(name) is .Some(id) { tokens[id] = name.clone() } }
+    let special: Vec<bool> = Vec.filled(count, false)
+    for a in file.added_tokens { special[a.id] = a.special }
+    // GPT-2 writes each byte as a character that prints: its own where it does, or else the next past 255.
+    let bytes: Map<u32, u8> = Map.new()
+    let next: u32 = 256
+    for b in 0..256u32 {
+        if b >= 33 && b <= 126 || b >= 161 && b <= 172 || b >= 174 { bytes.replace(b, b.to_u8()) } else {
+            bytes.replace(next, b.to_u8())
+            next += 1
+        }
+    }
+    Vocabulary { tokens, special, bytes, ids }
+}
+pub fn Vocabulary.len(v: Vocabulary) -> u64 { v.ids.len() }
+pub fn Vocabulary.id(v: Vocabulary, token: str) -> Option<i64> { if v.ids.get_cloned(token) is .Some(id) { .Some(id.to_i64()) } else { .None } }
+
+/// The text of `ids`, special tokens left out.
+pub fn Vocabulary.text(v: Vocabulary, ids: Vec<i64>) -> str {
+    let out: Vec<u8> = []
+    for id in ids {
+        let at = id.to_u64()
+        if at >= v.tokens.len() || v.special[at] { continue }
+        let own: Vec<u8> = []
+        let known = true
+        for c in v.tokens[at].chars() { if v.bytes.get_cloned(c) is .Some(b) { own.push(b) } else { known = false } }
+        out.append_copy(if known { own } else { std.bytes.of_str(v.tokens[at]) })
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

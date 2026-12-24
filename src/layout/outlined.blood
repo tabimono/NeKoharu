@@ -1,0 +1,142 @@
+/// The glyphs of outlined lettering. Lettering over art is set in an outline, such as white around black, and the ink split
+/// only tells two tones apart: where the art is nearer the glyphs' tone it takes the outline for the ink, and elsewhere the
+/// art between the lines for glyphs.
+namespace layout
+
+/// The least share of a tone, inside lettering, within an outline's width of what it encloses for it to be the outline. On 28
+/// pages of four works, the outlines' was at least 0.65, and the share of plain lettering's ink around its counters at most
+/// 0.48.
+priv const AROUND: f32 = 0.6;
+/// How far around a glyph's part its outline must be solid, in pixels, and the least share of it that must: art's specks lie
+/// too close together.
+priv const NEAR: u8 = 3;
+priv const SOLID: f32 = 0.7;
+
+/// Outlined lettering, by its glyphs.
+priv struct Outlined { glyphs: pix.Grid<u8>, ink: pix.Rgb, outline: Outline }
+
+/// The lettering in `block` by its glyphs, when its `ink`, both at (`left`, `top`) on `page`, is outlined or is its outline.
+priv fn outlined(page: pix.Grid<pix.Rgb>, block: Mask, ink: pix.Grid<u8>, left: u64, top: u64, turn: Turn) -> Option<Outlined> {
+    // What the ink encloses first: an outline encloses its glyphs, and glyphs only their counters.
+    if toned(page, block, ink, left, top, turn, true) is .Some(found) { .Some(found) } else { toned(page, block, ink, left, top, turn, false) }
+}
+/// The same, with the glyphs among what the ink encloses, or in the ink.
+priv fn toned(page: pix.Grid<pix.Rgb>, block: Mask, ink: pix.Grid<u8>, left: u64, top: u64, turn: Turn, enclosed: bool) -> Option<Outlined> {
+    let (w, h) = (ink.w, ink.h)
+    let tone = pix.Grid { w, h, data: [pix.on(block.g.data[i] != 0 && (ink.data[i] == 0) == enclosed) for i in 0..w * h] }
+    let band = pix.Grid { w, h, data: [pix.on(block.g.data[i] != 0 && (ink.data[i] == 0) != enclosed) for i in 0..w * h] }
+    let parts = parts_within(block, tone, scaled(3.0, page.w, page.h))
+    let whole = parts.all()
+    let glyphs = parts.banded(band)
+    let count = glyphs.count()
+    if count < 16 || !enclosed && 2 * count < ink.count() { return .None }
+    let (_, tilt) = turn.strokes(glyphs)
+    let found = outline(page, glyphs, left, top, breadth(glyphs, turn.vertical, tilt), .None)
+    if found is .None && !enclosed { return .None }
+    // The other tone, and how far it lies from the parts.
+    let distance = pix.squared(whole)
+    let width: f64 = if found is .Some(o) { o.width.to_f64() } else { 2.0 }
+    let total: u64 = 0
+    let around: Vec<(f64, pix.Rgb)> = []
+    let strokes: Vec<pix.Rgb> = []
+    for i in 0..w * h {
+        let color = page.at(left + i % w, top + i / w)
+        if band.data[i] != 0 {
+            total += 1
+            let far = distance.data[i].sqrt()
+            if far <= width + 1.5 { around.push((far, color)) }
+        }
+        if glyphs.data[i] != 0 { strokes.push(color) }
+    }
+    if around.len().to_f32() < AROUND * total.to_f32() { return .None }
+    let outline = if found is .Some(o) { o } else {
+        if around.len() == 0 { return .None }
+        // Too thin to be told from the art by its rings: the distances into a band run up to its width.
+        let distances: Vec<f64> = [a.0 for a in around]
+        distances.sort_by { a, b => pix.order(a, b) }
+        Outline { color: unlike([a.1 for a in around], median_color(strokes)), width: 2.0 * distances[distances.len() / 2].to_f32() }
+    }
+    .Some(Outlined { glyphs, ink: unlike(strokes, outline.color), outline })
+}
+
+/// The colour of the quarter of `pixels` most unlike `color`: a thin stroke's edges blend into what's beside it.
+priv fn unlike(pixels: Vec<pix.Rgb>, color: pix.Rgb) -> pix.Rgb {
+    let sorted = pixels.clone()
+    sorted.sort_by { a, b => b.unlike(color).cmp(a.unlike(color)) }
+    median_color([sorted[i] for i in 0..(sorted.len() + 3) / 4])
+}
+priv fn pix.Rgb.unlike(c: pix.Rgb, other: pix.Rgb) -> u8 { std.num.max(pix.apart(c.r, other.r), std.num.max(pix.apart(c.g, other.g), pix.apart(c.b, other.b))) }
+
+/// A tone's parts wholly inside a block: by label, a part's extent and how many pixels it has, or `None` for one that leaves
+/// the block or is shorter than asked.
+priv struct Parts { labels: pix.Grid<u32>, parts: Vec<Option<(Extent, u64)>> }
+/// `tone`'s parts inside `block` that don't reach its edge, at least `least` pixels long.
+priv fn parts_within(block: Mask, tone: pix.Grid<u8>, least: u64) -> Parts {
+    let (w, h) = (tone.w, tone.h)
+    let labels = pix.regions(tone, true, 0)
+    let n = pix.labels(labels)
+    let leaves: Vec<bool> = Vec.filled(n, false)
+    let extents: Vec<Option<Extent>> = Vec.filled(n, .None)
+    let sizes: Vec<u64> = Vec.filled(n, 0)
+    for y in 0..h { for x in 0..w {
+        let label = labels.at(x, y).to_u64()
+        if label == 0 { continue }
+        if x == 0 || y == 0 || x + 1 == w || y + 1 == h { leaves[label] = true } else {
+            for ny in y - 1..y + 2 { for nx in x - 1..x + 2 { if block.g.at(nx, ny) == 0 { leaves[label] = true } } }
+        }
+        widen(mut extents[label], x, y)
+        sizes[label] += 1
+    } }
+    let parts: Vec<Option<(Extent, u64)>> = []
+    for i in 0..n {
+        let part: Option<(Extent, u64)> = .None
+        if extents[i] is .Some(e) { if !leaves[i] && e.longer() >= least { part = .Some((e, sizes[i])) } }
+        parts.push(part)
+    }
+    Parts { labels, parts }
+}
+pub fn Extent.longer(e: Extent) -> u64 { std.num.max(e.x1 - e.x0, e.y1 - e.y0) }
+/// The parts marked in `kept`, by label.
+priv fn Parts.shape(p: Parts, kept: Vec<bool>) -> pix.Grid<u8> { pix.Grid { w: p.labels.w, h: p.labels.h, data: [pix.on(kept[label.to_u64()]) for label in p.labels.data] } }
+priv fn Parts.all(p: Parts) -> pix.Grid<u8> { p.shape([part is .Some(_) for part in p.parts]) }
+
+/// The parts with a solid `band` of the other tone around them, but those much shorter than the long ones; all of them when
+/// none has.
+priv fn Parts.banded(p: Parts, band: pix.Grid<u8>) -> pix.Grid<u8> {
+    // An outline is at least three pixels wide, and the paper between a screentone's dots narrower.
+    let solid = pix.open(band, .LInf, 1)
+    let kept: Vec<(u64, u64, u64)> = []
+    let total: u64 = 0
+    for label in 0..p.parts.len() { if p.parts[label] is .Some((e, size)) { if p.surrounded(label.to_u32(), e, solid) {
+        kept.push((e.longer(), size, label))
+        total += size
+    } } }
+    kept.sort()
+    let (seen, long): (u64, u64) = (0, 0)
+    for (length, size, label) in kept {
+        seen += size
+        if 4 * seen >= 3 * total {
+            long = length
+            break
+        }
+    }
+    let marked: Vec<bool> = Vec.filled(p.parts.len(), false)
+    for (length, size, label) in kept { if 3 * length >= long { marked[label] = true } }
+    let shape = p.shape(marked)
+    if shape.count() < 16 { p.all() } else { shape }
+}
+/// Whether what's `NEAR` part `label` is mostly `solid`.
+priv fn Parts.surrounded(p: Parts, label: u32, e: Extent, solid: pix.Grid<u8>) -> bool {
+    let pad = NEAR.to_u64()
+    let (left, top) = (less(e.x0, pad), less(e.y0, pad))
+    let (right, bottom) = (std.num.min(e.x1 + pad, solid.w), std.num.min(e.y1 + pad, solid.h))
+    let part = pix.Grid.filled<u8>(right - left, bottom - top, 0)
+    for y in 0..part.h { for x in 0..part.w { if p.labels.at(left + x, top + y) == label { part.put(x, y, 255) } } }
+    let near = pix.dilate(part, .LInf, NEAR)
+    let (around, held): (u64, u64) = (0, 0)
+    for y in 0..part.h { for x in 0..part.w { if near.at(x, y) != 0 && part.at(x, y) == 0 {
+        around += 1
+        if solid.at(left + x, top + y) != 0 { held += 1 }
+    } } }
+    held.to_f32() >= SOLID * around.to_f32()
+}

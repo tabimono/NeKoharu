@@ -1,0 +1,101 @@
+/// YuzuMarker.FontDetection: which of 6,150 CJK fonts set a crop of text, as a torchvision ResNet-50 names it, read here as how
+/// likely each broad style of font, its kernel, is: the fonts' probabilities summed by the kernel table published beside the
+/// weights.
+///
+/// The network is `ResNet50Regressor`, whose last layer gives the font logits, then the direction and regression outputs:
+/// https://github.com/pytorch/vision/blob/8ac84ee75afb1c327902156b5336f56ad63b7e2f/torchvision/models/resnet.py#L108-L284
+/// https://github.com/JeffersonQin/YuzuMarker.FontDetection/blob/0a94e165fe2b08d2800b723290eabd120b2d3d58/detector/model.py#L80-L96
+/// and what runs around it that commit's `demo.py`.
+namespace ocr
+
+pub const FONTS_REPOSITORY: str = "mayocream/yuzumarker-fontdetection";
+pub const FONTS_REVISION: str = "c58f09e7151904f5b6d3f1e6c5678558a16d5ea9";
+
+/// `config.FONT_COUNT`: the first outputs, one per font.
+priv const FONTS: i64 = 6150;
+/// demo.py's `transforms.Resize((512, 512))`, which stretches a crop to a square.
+priv const FONT_SIDE: i64 = 512;
+/// The crops in one pass. Upstream's demo passes one; a batch gives the same outputs, since batch normalization reads its
+/// running statistics.
+priv const FONT_BATCH: u64 = 8;
+
+/// The broad styles of CJK font, as the kernel table names them, following Morisawa's, Founder's, and DynaComware's
+/// classifications.
+pub const KERNELS: [str; 19] = ["antique", "mincho", "fangsong", "gothic", "rounded", "kaisho", "gyokai", "gyosho", "sosho", "reisho", "tensho", "kointai", "weibei", "textbook", "brush", "handwriting", "pop", "design", "decorative"];
+
+pub struct FontReader { place: native.Place, kind: native.Kind, stem: Normed, layers: Vec<Bottleneck>, fc: nn.Linear, kernels: Vec<u64>, owned: Vec<native.Tensor> }
+
+/// Loads the checkpoint from the text of its `kernels.json` and its weights file.
+pub fn FontReader.load(kernels: str, weights: str, place: native.Place, kind: native.Kind) -> FontReader needs { native.Torch, native.C } fails { native.Failed, std.json.Bad } {
+    let table: Vec<u64> = []
+    for name in std.json.decode<Vec<str>>(kernels)? {
+        for i in 0..KERNELS.len() { if KERNELS[i] == name { table.push(i) } }
+    }
+    if table.len().to_i64() != FONTS { fail native.Failed { code: 1, message: "YuzuMarker's kernel table doesn't name each of its fonts' kernel" } }
+    let w = nn.Weights.open(weights, place, kind)?
+    let stem = normed(mut w, "conv1", "bn1", 3, 64, 7, 2, 3)
+    let layers: Vec<Bottleneck> = []
+    let inputs: i64 = 64
+    // Each stage's blocks and planes, `resnet50`'s `[3, 4, 6, 3]`. The first keeps its size, each later one halves it in its
+    // first block.
+    let stages: Vec<(i64, i64)> = [(3, 64), (4, 128), (6, 256), (3, 512)]
+    for s in 0..stages.len() {
+        let (blocks, planes) = stages[s]
+        for i in 0..blocks {
+            layers.push(bottleneck(mut w, "layer${s + 1}.$i", inputs, planes, if s > 0 && i == 0 { 2 } else { 1 }))
+            inputs = planes * 4
+        }
+    }
+    let fc = w.linear("fc", inputs, FONTS + 12)
+    let owned = w.finish()?
+    FontReader { place, kind, stem, layers, fc, kernels: table, owned }
+}
+pub fn FontReader.drop(move f: FontReader) needs { native.Torch } { for t in f.owned { t.drop() } }
+
+/// How likely each of `KERNELS` is for each crop: demo.py's `recognize_font` softmax over the font logits, summed by kernel.
+pub fn FontReader.read(f: FontReader, crops: Vec<pix.Grid<pix.Rgb>>) -> Vec<Vec<f32>> needs { native.Torch, native.C } fails { native.Failed } {
+    let out: Vec<Vec<f32>> = []
+    let from: u64 = 0
+    while from < crops.len() {
+        let to = std.num.min(from + FONT_BATCH, crops.len())
+        native.torch_begin()
+        // `ToTensor`: channels first, scaled to 0–1.
+        let input = native.stack([
+            native.tensor_of(pix.bytes(pix.resized(crops[i], FONT_SIDE.to_u64(), FONT_SIDE.to_u64(), .Bilinear)).view_of(), [FONT_SIDE, FONT_SIDE, 3], native.BYTE, f.place, native.BYTE)
+            for i in from..to
+        ], 0).permute([0, 3, 1, 2]).as_kind(native.FLOAT).div_n(255.0).as_kind(f.kind)
+        let x = f.stem.run(input).relu().max_pool(3, 2, 1)
+        for block in f.layers {
+            let mark = native.torch_mark()
+            x = block.run(x).only(mark)
+        }
+        let fonts = f.fc.run(x.adaptive_avg_pool2d([1, 1]).flatten(1, -1)).narrow(1, 0, FONTS).as_kind(native.FLOAT).softmax(1).reshape([-1]).floats()
+        native.torch_end()?
+        for row in 0..to - from {
+            let sums: Vec<f32> = Vec.filled(KERNELS.len(), 0.0)
+            for i in 0..f.kernels.len() { sums[f.kernels[i]] += fonts[row * f.kernels.len() + i] }
+            out.push(sums)
+        }
+        from = to
+    }
+    out
+}
+
+/// A bias-free convolution, as torchvision's `conv1x1`, `conv3x3`, and stem are, and its batch normalization.
+@derive(Copy) priv struct Normed { conv: nn.Conv, bn: nn.BatchNorm }
+priv fn normed(mut w: nn.Weights, conv: str, bn: str, inputs: i64, outputs: i64, kernel: i64, stride: i64, padding: i64) -> Normed needs { native.Torch } {
+    Normed { conv: w.conv(conv, inputs, outputs, kernel, nn.Moves { stride, padding, bias: false }), bn: w.batch_norm(bn, outputs, 0.00001) }
+}
+priv fn Normed.run(n: Normed, x: native.Tensor) -> native.Tensor needs { native.Torch } { n.bn.run(n.conv.run(x)) }
+
+/// torchvision's `Bottleneck`, ResNet v1.5, with the stride on its 3×3 convolution.
+@derive(Copy) priv struct Bottleneck { one: Normed, two: Normed, three: Normed, downsample: Option<Normed> }
+priv fn bottleneck(mut w: nn.Weights, name: str, inputs: i64, planes: i64, stride: i64) -> Bottleneck needs { native.Torch } {
+    let outputs = planes * 4
+    let downsample: Option<Normed> = if stride != 1 || inputs != outputs { .Some(normed(mut w, "$name.downsample.0", "$name.downsample.1", inputs, outputs, 1, stride, 0)) } else { .None }
+    Bottleneck { one: normed(mut w, "$name.conv1", "$name.bn1", inputs, planes, 1, 1, 0), two: normed(mut w, "$name.conv2", "$name.bn2", planes, planes, 3, stride, 1), three: normed(mut w, "$name.conv3", "$name.bn3", planes, outputs, 1, 1, 0), downsample }
+}
+priv fn Bottleneck.run(b: Bottleneck, x: native.Tensor) -> native.Tensor needs { native.Torch } {
+    let own = if b.downsample is .Some(d) { d.run(x) } else { x }
+    b.three.run(b.two.run(b.one.run(x).relu()).relu()).add(own).relu()
+}

@@ -1,0 +1,116 @@
+/// How far each pixel is from the set ones, and what that grows and shrinks, as imageproc 0.27 finds them.
+namespace pix
+
+@derive(Copy, Eq) pub enum Norm { L2, LInf }
+
+/// Each pixel's distance to the nearest set pixel, or to the nearest unset one with `from_unset`, 255 at most.
+fn distances(g: Grid<u8>, norm: Norm, from_unset: bool) -> Grid<u8> {
+    match norm {
+        .L2 => {
+            let seen = if from_unset { Grid<u8> { w: g.w, h: g.h, data: [on(v == 0) for v in g.data] } } else { g.clone() }
+            let far = squared(seen)
+            Grid { w: g.w, h: g.h, data: [d.sqrt().max(0.0).min(255.0).ceil().to_u8() for d in far.data] }
+        }
+        .LInf => chessboard(g, from_unset)
+    }
+}
+
+priv fn chessboard(g: Grid<u8>, from_unset: bool) -> Grid<u8> {
+    let (w, h) = (g.w, g.h)
+    let most = std.num.min(w + h, 255).to_u32()
+    let out: Vec<u32> = [if (v == 0) == from_unset { 0 } else { most } for v in g.data]
+    for y in 0..h { for x in 0..w {
+        let at = y * w + x
+        if out[at] == 0 { continue }
+        let near = out[at]
+        if x > 0 { near = std.num.min(near, out[at - 1] + 1) }
+        if y > 0 {
+            near = std.num.min(near, out[at - w] + 1)
+            if x > 0 { near = std.num.min(near, out[at - w - 1] + 1) }
+            if x + 1 < w { near = std.num.min(near, out[at - w + 1] + 1) }
+        }
+        out[at] = near
+    } }
+    for back_y in 0..h { for back_x in 0..w {
+        let (x, y) = (w - 1 - back_x, h - 1 - back_y)
+        let at = y * w + x
+        let near = out[at]
+        if x + 1 < w { near = std.num.min(near, out[at + 1] + 1) }
+        if y + 1 < h {
+            near = std.num.min(near, out[at + w] + 1)
+            if x + 1 < w { near = std.num.min(near, out[at + w + 1] + 1) }
+            if x > 0 { near = std.num.min(near, out[at + w - 1] + 1) }
+        }
+        out[at] = near
+    } }
+    Grid { w, h, data: [v.to_u8() for v in out] }
+}
+
+pub fn dilate(g: Grid<u8>, norm: Norm, k: u8) -> Grid<u8> {
+    let far = distances(g, norm, false)
+    Grid { w: g.w, h: g.h, data: [on(d <= k) for d in far.data] }
+}
+pub fn erode(g: Grid<u8>, norm: Norm, k: u8) -> Grid<u8> {
+    let far = distances(g, norm, true)
+    Grid { w: g.w, h: g.h, data: [on(d > k) for d in far.data] }
+}
+pub fn open(g: Grid<u8>, norm: Norm, k: u8) -> Grid<u8> { dilate(erode(g, norm, k), norm, k) }
+pub fn close(g: Grid<u8>, norm: Norm, k: u8) -> Grid<u8> { erode(dilate(g, norm, k), norm, k) }
+
+/// Each pixel's squared distance to the nearest set pixel, by the lower envelope of parabolas.
+pub fn squared(g: Grid<u8>) -> Grid<f64> {
+    let (w, h) = (g.w, g.h)
+    let out: Grid<f64> = Grid.filled(w, h, 0.0)
+    let hull = Envelope { at: Vec.filled(std.num.max(w, h), 0), from: Vec.filled(std.num.max(w, h) + 1, 0.0) }
+    let line: Vec<f64> = Vec.filled(h, 0.0)
+    for x in 0..w {
+        for y in 0..h { line[y] = if g.data[y * w + x] > 0 { 0.0 } else { std.f64.INFINITY } }
+        hull.build(line)
+        let k: u64 = 0
+        for y in 0..h { out.data[y * w + x] = hull.value(line, y, mut k) }
+    }
+    let row: Vec<f64> = Vec.filled(w, 0.0)
+    for y in 0..h {
+        for x in 0..w { row[x] = out.data[y * w + x] }
+        hull.build(row)
+        let k: u64 = 0
+        for x in 0..w { out.data[y * w + x] = hull.value(row, x, mut k) }
+    }
+    out
+}
+
+/// The parabolas lowest somewhere: where each is centred, and from where on it's the lowest.
+struct Envelope { at: Vec<u64>, from: Vec<f64> }
+
+fn Envelope.build(mut e: Envelope, f: Vec<f64>) {
+    if f.len() == 0 { return }
+    let k: u64 = 0
+    e.at[0] = 0
+    e.from[0] = std.f64.NEG_INFINITY
+    e.from[1] = std.f64.INFINITY
+    for q in 1..f.len() {
+        if f[q] == std.f64.INFINITY { continue }
+        if k == 0 && f[e.at[0]] == std.f64.INFINITY {
+            e.at[0] = q
+            continue
+        }
+        let s = meeting(f, e.at[k], q)
+        while s <= e.from[k] {
+            k -= 1
+            s = meeting(f, e.at[k], q)
+        }
+        k += 1
+        e.at[k] = q
+        e.from[k] = s
+        e.from[k + 1] = std.f64.INFINITY
+    }
+}
+fn Envelope.value(e: Envelope, f: Vec<f64>, q: u64, mut k: u64) -> f64 {
+    while e.from[k + 1] < q.to_f64() { k += 1 }
+    let far = q.to_f64() - e.at[k].to_f64()
+    far * far + f[e.at[k]]
+}
+priv fn meeting(f: Vec<f64>, p: u64, q: u64) -> f64 {
+    let (a, b) = (p.to_f64(), q.to_f64())
+    ((f[q] + b * b) - (f[p] + a * a)) / (2.0 * b - 2.0 * a)
+}

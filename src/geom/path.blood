@@ -401,3 +401,24 @@ priv fn side(a: Point, b: Point, radius: f64) -> Point {
     let k = radius / d.length()
     Point { x: d.y * k, y: 0.0 - d.x * k }
 }
+
+/// How often the closed lines `parts` turn around `p`, as kurbo counts it for straight segments.
+pub fn winding(parts: Vec<Vec<Point>>, p: Point) -> i64 {
+    let turns: i64 = 0
+    for line in parts {
+        let a = line[line.len() - 1]
+        for b in line {
+            let (from, to) = (a, b)
+            a = b
+            let sign: i64 = if to.y > from.y { -1 } else { 1 }
+            if to.y == from.y || p.y < from.y.min(to.y) || p.y >= from.y.max(to.y) || p.x < from.x.min(to.x) { continue }
+            if p.x >= from.x.max(to.x) {
+                turns += sign
+                continue
+            }
+            let (dy, dx) = (to.y - from.y, from.x - to.x)
+            if (dy * p.x + dx * p.y - (dy * from.x + dx * from.y)) * sign.to_f64() <= 0.0 { turns += sign }
+        }
+    }
+    turns
+}

@@ -1,0 +1,341 @@
+/// Tensors on libtorch, for the networks. A run holds every tensor made in it until it ends or `keep` lets go of them, and
+/// a failed operator turns the rest of the run into nothing, so only its end is asked what went wrong.
+namespace native
+
+pub shareable extern service Torch {
+    fn library(path: std.ffi.CStr, global: u8) -> i64 = "kh_library";
+    fn load(shim: std.ffi.CStr, library: std.ffi.CStr, cudnn: u8) -> i64 = "kh_torch_load";
+    fn threads(n: i64) -> () = "kh_torch_threads";
+    fn begin() -> () = "kh_torch_begin";
+    fn end() -> i64 = "kh_torch_end";
+    fn fail(message: std.ffi.CStr) -> () = "kh_torch_fail";
+    fn failed() -> u8 = "kh_torch_failed";
+    fn mark() -> i64 = "kh_torch_mark";
+    fn keep(mark: i64, kept: [i64]) -> () = "kh_torch_keep";
+    fn own(t: i64) -> () = "kh_torch_own";
+    fn drop(t: i64) -> () = "kh_torch_drop";
+    fn from(data: [u8], dims: [i64], kind: i32, device: i32, index: i32, as: i32) -> i64 = "kh_torch_from";
+    fn file(path: std.ffi.CStr) -> i64 = "kh_torch_file";
+    fn file_tensor(file: i64, at: i64, n: i64, dims: [i64], kind: i32, device: i32, index: i32, as_kind: i32) -> i64 = "kh_torch_file_tensor";
+    fn file_close(file: i64) -> () = "kh_torch_file_close";
+    fn read(t: i64, kind: i32) -> i64 = "kh_torch_read";
+    fn size(t: i64, dim: i64) -> i64 = "kh_torch_size";
+    fn rank(t: i64) -> i64 = "kh_torch_rank";
+    fn kind(t: i64) -> i32 = "kh_torch_kind";
+    fn device(t: i64) -> i32 = "kh_torch_device";
+    fn device_index(t: i64) -> i32 = "kh_torch_device_index";
+    fn one(op: std.ffi.CStr, a: i64) -> i64 = "kh_torch_one";
+    fn two(op: std.ffi.CStr, a: i64, b: i64) -> i64 = "kh_torch_two";
+    fn three(op: std.ffi.CStr, a: i64, b: i64, c: i64) -> i64 = "kh_torch_three";
+    fn add(op: std.ffi.CStr, a: i64, b: i64) -> i64 = "kh_torch_add";
+    fn add_number(op: std.ffi.CStr, a: i64, b: f64, whole: u8) -> i64 = "kh_torch_add_number";
+    fn number(op: std.ffi.CStr, a: i64, b: f64, whole: u8) -> i64 = "kh_torch_number";
+    fn number_first(op: std.ffi.CStr, a: f64, whole: u8, b: i64) -> i64 = "kh_torch_number_first";
+    fn two_number(op: std.ffi.CStr, a: i64, b: i64, c: f64, whole: u8) -> i64 = "kh_torch_two_number";
+    fn clamp(a: i64, bounded: u8, low: f64, high: f64) -> i64 = "kh_torch_clamp";
+    fn dims(op: std.ffi.CStr, a: i64, dims: [i64]) -> i64 = "kh_torch_dims";
+    fn dims_flag(op: std.ffi.CStr, a: i64, dims: [i64], flag: i32) -> i64 = "kh_torch_dims_flag";
+    fn int(op: std.ffi.CStr, a: i64, b: i64) -> i64 = "kh_torch_int";
+    fn ints(op: std.ffi.CStr, a: i64, b: i64, c: i64) -> i64 = "kh_torch_ints";
+    fn int_flag(op: std.ffi.CStr, a: i64, b: i64, flag: i32) -> i64 = "kh_torch_int_flag";
+    fn narrow(a: i64, dim: i64, start: i64, length: i64) -> i64 = "kh_torch_narrow";
+    fn slice(a: i64, dim: i64, start: i64, end: i64, step: i64) -> i64 = "kh_torch_slice";
+    fn repeat_interleave(a: i64, repeats: i64, dim: i64) -> i64 = "kh_torch_repeat_interleave";
+    fn index_select(a: i64, dim: i64, at: i64) -> i64 = "kh_torch_index_select";
+    fn gather(a: i64, dim: i64, at: i64) -> i64 = "kh_torch_gather";
+    fn scatter(a: i64, dim: i64, at: i64, from: i64) -> i64 = "kh_torch_scatter";
+    fn scatter_number(a: i64, dim: i64, at: i64, value: f64) -> i64 = "kh_torch_scatter_number";
+    fn softmax(a: i64, dim: i64, kind: i32) -> i64 = "kh_torch_softmax";
+    fn argmax(a: i64, dim: i64, whole: u8, keep: i32) -> i64 = "kh_torch_argmax";
+    fn count(a: i64) -> i64 = "kh_torch_count";
+    fn sum(a: i64, kind: i32) -> i64 = "kh_torch_sum";
+    fn over(op: std.ffi.CStr, a: i64, dims: [i64], keep: i32) -> i64 = "kh_torch_over";
+    fn cat(op: std.ffi.CStr, all: [i64], dim: i64) -> i64 = "kh_torch_cat";
+    fn einsum(equation: std.ffi.CStr, all: [i64]) -> i64 = "kh_torch_einsum";
+    fn text(op: std.ffi.CStr, a: i64, mode: std.ffi.CStr) -> i64 = "kh_torch_text";
+    fn pad(a: i64, pad: [i64], mode: std.ffi.CStr) -> i64 = "kh_torch_pad";
+    fn constant_pad(a: i64, pad: [i64], value: f64) -> i64 = "kh_torch_constant_pad";
+    fn resample(op: std.ffi.CStr, a: i64, h: i64, w: i64, corners: i32) -> i64 = "kh_torch_resample";
+    fn grid_sample(a: i64, grid: i64) -> i64 = "kh_torch_grid_sample";
+    fn fft(op: std.ffi.CStr, a: i64, size: [i64], dims: [i64], norm: std.ffi.CStr) -> i64 = "kh_torch_fft";
+    fn pool(op: std.ffi.CStr, a: i64, kernel: i64, stride: i64, padding: i64) -> i64 = "kh_torch_pool";
+    fn linear(x: i64, w: i64, b: i64) -> i64 = "kh_torch_linear";
+    fn conv(x: i64, w: i64, b: i64, stride: i64, padding: i64, dilation: i64, groups: i64) -> i64 = "kh_torch_conv";
+    fn conv_transpose(x: i64, w: i64, b: i64, stride: i64, padding: i64, extra: i64) -> i64 = "kh_torch_conv_transpose";
+    fn layer_norm(x: i64, shape: [i64], w: i64, b: i64, eps: f64) -> i64 = "kh_torch_layer_norm";
+    fn rms_norm(x: i64, shape: [i64], w: i64, eps: f64) -> i64 = "kh_torch_rms_norm";
+    fn batch_norm(x: i64, w: i64, b: i64, mean: i64, var: i64, eps: f64) -> i64 = "kh_torch_batch_norm";
+    fn embedding(w: i64, at: i64) -> i64 = "kh_torch_embedding";
+    fn attention(q: i64, k: i64, v: i64, mask: i64, causal: i32) -> i64 = "kh_torch_attention";
+    fn unfolds(x: i64) -> u8 = "kh_torch_unfolds";
+    fn attention_is_plain(q: i64, k: i64, v: i64) -> u8 = "kh_torch_attention_is_plain";
+    fn full(size: [i64], value: f64, kind: i32, device: i32, index: i32) -> i64 = "kh_torch_full";
+    fn zeros(size: [i64], kind: i32, device: i32, index: i32) -> i64 = "kh_torch_zeros";
+    fn arange(start: i64, end: i64, step: i64, kind: i32, device: i32, index: i32) -> i64 = "kh_torch_arange";
+    fn linspace(start: f64, end: f64, steps: i64, kind: i32, device: i32, index: i32) -> i64 = "kh_torch_linspace";
+    fn to(a: i64, kind: i32, device: i32, index: i32) -> i64 = "kh_torch_to";
+    fn to_kind(a: i64, kind: i32) -> i64 = "kh_torch_to_kind";
+    fn clone(a: i64) -> i64 = "kh_torch_clone";
+    fn contiguous(a: i64) -> i64 = "kh_torch_contiguous";
+    fn copy(to: i64, from: i64) -> () = "kh_torch_copy";
+    fn index_copy(to: i64, dim: i64, at: i64, from: i64) -> () = "kh_torch_index_copy";
+    fn parts(op: std.ffi.CStr, a: i64, n: i64, dim: i64) -> i64 = "kh_torch_parts";
+    fn unbind(a: i64, dim: i64) -> i64 = "kh_torch_unbind";
+    fn split(a: i64, sizes: [i64], dim: i64) -> i64 = "kh_torch_split";
+    fn meshgrid(a: i64, b: i64) -> i64 = "kh_torch_meshgrid";
+    fn max_over(a: i64, dim: i64, keep: i32) -> i64 = "kh_torch_max_over";
+    fn topk(a: i64, k: i64, dim: i64) -> i64 = "kh_torch_topk";
+}
+
+/// What a tensor's numbers are, by libtorch's codes.
+@derive(Copy, Eq, Show) pub struct Kind { code: i32 }
+pub const BYTE: Kind = Kind { code: 0 }
+pub const LONG: Kind = Kind { code: 4 }
+pub const HALF: Kind = Kind { code: 5 }
+pub const FLOAT: Kind = Kind { code: 6 }
+pub const DOUBLE: Kind = Kind { code: 7 }
+pub const BOOL: Kind = Kind { code: 11 }
+pub const BFLOAT16: Kind = Kind { code: 15 }
+
+/// Where tensors are, by libtorch's codes: 0 for the CPU, 1 for CUDA, which HIP devices are too, 13 for Metal.
+@derive(Copy, Eq, Show) pub struct Place { pub kind: i32, pub index: i32 }
+pub const MPS: Place = Place { kind: 13, index: -1 }
+pub const CPU: Place = Place { kind: 0, index: -1 }
+
+/// One of the run's tensors, or 0 for none.
+@derive(Copy, Eq) pub struct Tensor { id: i64 }
+pub const NONE: Tensor = Tensor { id: 0 }
+
+/// Loads libraries for the life of the process, each with whether what follows sees its symbols, then the shim and
+/// libtorch's own functions.
+pub fn torch_open(libraries: Vec<(str, bool)>, shim: str, torch: str, cudnn: bool) needs { Torch, C } fails { Failed } {
+    provide { std.mem.Arena } {
+        for (path, shown) in libraries { answered(Torch.library(c_text(path), if shown { 1 } else { 0 }))? }
+        answered(Torch.load(c_text(shim), c_text(torch), if cudnn { 1 } else { 0 }))?
+    }
+}
+priv fn c_text(text: str) -> std.ffi.CStr needs { std.mem.Arena } { match (try std.ffi.CStr.from_str(text)) { .Ok(s) => s, .Err(_) => c"" } }
+priv fn answered(res: i64) needs { C } fails { Failed } { if res != 0 { let _ = taken(res)? } }
+
+/// Starts a run on this thread, without gradients. No other may be under way on it.
+pub fn torch_begin() needs { Torch } { Torch.begin() }
+/// Ends the run and frees its tensors.
+pub fn torch_end() needs { Torch, C } fails { Failed } { answered(Torch.end())? }
+pub fn torch_failed() -> bool needs { Torch } { Torch.failed() == 1 }
+
+/// The tensors made since `mark`, taken with `torch_mark`, go, but `kept`.
+pub fn torch_mark() -> i64 needs { Torch } { Torch.mark() }
+pub fn keep(mark: i64, kept: Vec<Tensor>) needs { Torch } { Torch.keep(mark, ids(kept)) }
+priv fn ids(all: Vec<Tensor>) -> Vec<i64> { [t.id for t in all] }
+/// `x`, and nothing else made since `mark`.
+pub fn Tensor.only(x: Tensor, mark: i64) -> Tensor needs { Torch } {
+    Torch.keep(mark, [x.id])
+    x
+}
+/// Takes the tensor out of the run: it lives until `drop`.
+pub fn Tensor.own(x: Tensor) -> Tensor needs { Torch } {
+    Torch.own(x.id)
+    x
+}
+pub fn Tensor.is_none(x: Tensor) -> bool { x.id == 0 }
+pub fn Tensor.drop(x: Tensor) needs { Torch } { Torch.drop(x.id) }
+
+pub fn tensor_of(data: [u8], dims: Vec<i64>, kind: Kind, place: Place, to: Kind) -> Tensor needs { Torch } {
+    Tensor { id: Torch.from(data, dims, kind.code, place.kind, place.index, to.code) }
+}
+pub fn floats_of(values: Vec<f32>, dims: Vec<i64>, place: Place) -> Tensor needs { Torch } {
+    let data: Vec<u8> = Vec.with_capacity(values.len() * 4)
+    for v in values { data.push_u32_le(v.to_bits()) }
+    tensor_of(data, dims, FLOAT, place, FLOAT)
+}
+pub fn longs_of(values: Vec<i64>, dims: Vec<i64>, place: Place) -> Tensor needs { Torch } {
+    let data: Vec<u8> = Vec.with_capacity(values.len() * 8)
+    for v in values { data.push_u64_le(v.to_u64()) }
+    tensor_of(data, dims, LONG, place, LONG)
+}
+/// A `.safetensors` file to read weights from; `close` it.
+@derive(Copy) pub struct WeightFile { handle: i64 }
+/// The file and its JSON header.
+pub fn weight_file(path: str) -> (WeightFile, str) needs { Torch, C } fails { Failed } {
+    let res = provide { std.mem.Arena } { Torch.file(c_text(path)) }
+    let r = taken(res)?
+    let handle = r.i64()
+    (WeightFile { handle }, r.text())
+}
+pub fn WeightFile.tensor(f: WeightFile, at: i64, n: i64, dims: Vec<i64>, kind: Kind, place: Place, to: Kind) -> Tensor needs { Torch } {
+    Tensor { id: Torch.file_tensor(f.handle, at, n, dims, kind.code, place.kind, place.index, to.code) }
+}
+pub fn WeightFile.close(f: WeightFile) needs { Torch } { Torch.file_close(f.handle) }
+
+priv fn Tensor.read(x: Tensor, kind: Kind) -> Vec<u8> needs { Torch, C } { match (try taken(Torch.read(x.id, kind.code))) { .Ok(r) => r.bytes.clone(), .Err(_) => [] } }
+/// Its numbers row by row; none of a failed run.
+pub fn Tensor.floats(x: Tensor) -> Vec<f32> needs { Torch, C } {
+    let data = x.read(FLOAT)
+    [std.f32.from_bits(std.bytes.load_u32_le(data, i * 4)) for i in 0..data.len() / 4]
+}
+pub fn Tensor.longs(x: Tensor) -> Vec<i64> needs { Torch, C } {
+    let data = x.read(LONG)
+    [std.bytes.load_u64_le(data, i * 8).to_i64() for i in 0..data.len() / 8]
+}
+pub fn Tensor.bytes(x: Tensor) -> Vec<u8> needs { Torch, C } { x.read(BYTE) }
+
+pub fn Tensor.size(x: Tensor, dim: i64) -> i64 needs { Torch } { Torch.size(x.id, dim) }
+pub fn Tensor.sizes(x: Tensor) -> Vec<i64> needs { Torch } { [Torch.size(x.id, i) for i in 0..Torch.rank(x.id)] }
+pub fn Tensor.kind(x: Tensor) -> Kind needs { Torch } { Kind { code: Torch.kind(x.id) } }
+pub fn Tensor.place(x: Tensor) -> Place needs { Torch } { Place { kind: Torch.device(x.id), index: Torch.device_index(x.id) } }
+/// Ends the run with `why` unless the tensor's shape is `sizes`.
+pub fn Tensor.expect(x: Tensor, sizes: Vec<i64>, why: std.ffi.CStr) needs { Torch } { if !torch_failed() && x.sizes() != sizes { Torch.fail(why) } }
+
+pub fn Tensor.abs(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"abs", x.id) } }
+pub fn Tensor.ceil(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"ceil", x.id) } }
+pub fn Tensor.cos(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"cos", x.id) } }
+pub fn Tensor.exp(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"exp", x.id) } }
+pub fn Tensor.floor(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"floor", x.id) } }
+pub fn Tensor.sin(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"sin", x.id) } }
+pub fn Tensor.relu(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"relu", x.id) } }
+pub fn Tensor.silu(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"silu", x.id) } }
+pub fn Tensor.sigmoid(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"sigmoid", x.id) } }
+pub fn Tensor.tanh(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"tanh", x.id) } }
+pub fn Tensor.neg(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"neg", x.id) } }
+pub fn Tensor.round(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"round", x.id) } }
+pub fn Tensor.rsqrt(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"rsqrt", x.id) } }
+pub fn Tensor.sqrt(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"sqrt", x.id) } }
+pub fn Tensor.reciprocal(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"reciprocal", x.id) } }
+pub fn Tensor.logical_not(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"logical_not", x.id) } }
+pub fn Tensor.nonzero(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"nonzero", x.id) } }
+pub fn Tensor.max(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"max", x.id) } }
+pub fn Tensor.min(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"min", x.id) } }
+pub fn Tensor.real(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"real", x.id) } }
+pub fn Tensor.imag(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.one(c"imag", x.id) } }
+pub fn Tensor.mul(x: Tensor, y: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.two(c"mul_Tensor", x.id, y.id) } }
+pub fn Tensor.div(x: Tensor, y: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.two(c"div_Tensor", x.id, y.id) } }
+pub fn Tensor.matmul(x: Tensor, y: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.two(c"matmul", x.id, y.id) } }
+pub fn Tensor.over(x: Tensor, y: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.two(c"gt_Tensor", x.id, y.id) } }
+pub fn Tensor.up_to(x: Tensor, y: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.two(c"le_Tensor", x.id, y.id) } }
+pub fn Tensor.both(x: Tensor, y: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.two(c"logical_and", x.id, y.id) } }
+pub fn Tensor.either(x: Tensor, y: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.two(c"logical_or", x.id, y.id) } }
+pub fn Tensor.hypot(x: Tensor, y: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.two(c"hypot", x.id, y.id) } }
+pub fn Tensor.atan2(x: Tensor, y: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.two(c"atan2", x.id, y.id) } }
+pub fn Tensor.outer(x: Tensor, y: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.two(c"outer", x.id, y.id) } }
+pub fn Tensor.dot(x: Tensor, y: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.two(c"dot", x.id, y.id) } }
+pub fn Tensor.take(x: Tensor, y: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.two(c"take", x.id, y.id) } }
+pub fn complex(real: Tensor, imag: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.two(c"complex", real.id, imag.id) } }
+pub fn Tensor.or(x: Tensor, y: Tensor, where: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.three(c"where_self", where.id, x.id, y.id) } }
+pub fn Tensor.add(x: Tensor, y: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.add(c"add_Tensor", x.id, y.id) } }
+pub fn Tensor.sub(x: Tensor, y: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.add(c"sub_Tensor", x.id, y.id) } }
+pub fn Tensor.add_n(x: Tensor, v: f64) -> Tensor needs { Torch } { Tensor { id: Torch.add_number(c"add_Scalar", x.id, v, 0) } }
+pub fn Tensor.sub_n(x: Tensor, v: f64) -> Tensor needs { Torch } { Tensor { id: Torch.add_number(c"sub_Scalar", x.id, v, 0) } }
+pub fn Tensor.sub_i(x: Tensor, v: i64) -> Tensor needs { Torch } { Tensor { id: Torch.add_number(c"sub_Scalar", x.id, v.to_f64(), 1) } }
+pub fn Tensor.add_i(x: Tensor, v: i64) -> Tensor needs { Torch } { Tensor { id: Torch.add_number(c"add_Scalar", x.id, v.to_f64(), 1) } }
+pub fn Tensor.mul_n(x: Tensor, v: f64) -> Tensor needs { Torch } { Tensor { id: Torch.number(c"mul_Scalar", x.id, v, 0) } }
+pub fn Tensor.div_n(x: Tensor, v: f64) -> Tensor needs { Torch } { Tensor { id: Torch.number(c"div_Scalar", x.id, v, 0) } }
+pub fn Tensor.over_n(x: Tensor, v: f64) -> Tensor needs { Torch } { Tensor { id: Torch.number(c"gt_Scalar", x.id, v, 0) } }
+pub fn Tensor.under_n(x: Tensor, v: f64) -> Tensor needs { Torch } { Tensor { id: Torch.number(c"lt_Scalar", x.id, v, 0) } }
+pub fn Tensor.pow(x: Tensor, v: f64) -> Tensor needs { Torch } { Tensor { id: Torch.number(c"pow_Tensor_Scalar", x.id, v, 0) } }
+pub fn Tensor.mul_i(x: Tensor, v: i64) -> Tensor needs { Torch } { Tensor { id: Torch.number(c"mul_Scalar", x.id, v.to_f64(), 1) } }
+pub fn Tensor.floor_div(x: Tensor, v: i64) -> Tensor needs { Torch } { Tensor { id: Torch.number(c"floor_divide_Scalar", x.id, v.to_f64(), 1) } }
+pub fn Tensor.remainder(x: Tensor, v: i64) -> Tensor needs { Torch } { Tensor { id: Torch.number(c"remainder_Scalar", x.id, v.to_f64(), 1) } }
+pub fn Tensor.over_i(x: Tensor, v: i64) -> Tensor needs { Torch } { Tensor { id: Torch.number(c"gt_Scalar", x.id, v.to_f64(), 1) } }
+pub fn Tensor.is_i(x: Tensor, v: i64) -> Tensor needs { Torch } { Tensor { id: Torch.number(c"eq_Scalar", x.id, v.to_f64(), 1) } }
+pub fn power(base: f64, x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.number_first(c"pow_Scalar", base, 0, x.id) } }
+pub fn Tensor.filled(x: Tensor, mask: Tensor, v: f64) -> Tensor needs { Torch } { Tensor { id: Torch.two_number(c"masked_fill_Scalar", x.id, mask.id, v, 0) } }
+pub fn Tensor.clamp(x: Tensor, low: f64, high: f64) -> Tensor needs { Torch } { Tensor { id: Torch.clamp(x.id, 3, low, high) } }
+pub fn Tensor.clamp_min(x: Tensor, low: f64) -> Tensor needs { Torch } { Tensor { id: Torch.clamp(x.id, 1, low, 0.0) } }
+pub fn Tensor.permute(x: Tensor, dims: Vec<i64>) -> Tensor needs { Torch } { Tensor { id: Torch.dims(c"permute", x.id, dims) } }
+pub fn Tensor.reshape(x: Tensor, dims: Vec<i64>) -> Tensor needs { Torch } { Tensor { id: Torch.dims(c"reshape", x.id, dims) } }
+pub fn Tensor.view(x: Tensor, dims: Vec<i64>) -> Tensor needs { Torch } { Tensor { id: Torch.dims(c"view", x.id, dims) } }
+pub fn Tensor.repeat(x: Tensor, dims: Vec<i64>) -> Tensor needs { Torch } { Tensor { id: Torch.dims(c"repeat", x.id, dims) } }
+pub fn Tensor.flip(x: Tensor, dims: Vec<i64>) -> Tensor needs { Torch } { Tensor { id: Torch.dims(c"flip", x.id, dims) } }
+pub fn Tensor.reflection_pad2d(x: Tensor, dims: Vec<i64>) -> Tensor needs { Torch } { Tensor { id: Torch.dims(c"reflection_pad2d", x.id, dims) } }
+pub fn Tensor.adaptive_avg_pool2d(x: Tensor, dims: Vec<i64>) -> Tensor needs { Torch } { Tensor { id: Torch.dims(c"adaptive_avg_pool2d", x.id, dims) } }
+pub fn Tensor.nonzeros(x: Tensor, dims: Vec<i64>) -> Tensor needs { Torch } { Tensor { id: Torch.dims(c"count_nonzero_dim_IntList", x.id, dims) } }
+pub fn Tensor.expand(x: Tensor, dims: Vec<i64>) -> Tensor needs { Torch } { Tensor { id: Torch.dims_flag(c"expand", x.id, dims, 0) } }
+pub fn Tensor.unsqueeze(x: Tensor, dim: i64) -> Tensor needs { Torch } { Tensor { id: Torch.int(c"unsqueeze", x.id, dim) } }
+pub fn Tensor.squeeze(x: Tensor, dim: i64) -> Tensor needs { Torch } { Tensor { id: Torch.int(c"squeeze_dim", x.id, dim) } }
+pub fn Tensor.triu(x: Tensor, diagonal: i64) -> Tensor needs { Torch } { Tensor { id: Torch.int(c"triu", x.id, diagonal) } }
+pub fn Tensor.transpose(x: Tensor, a: i64, b: i64) -> Tensor needs { Torch } { Tensor { id: Torch.ints(c"transpose_int", x.id, a, b) } }
+pub fn Tensor.flatten(x: Tensor, from: i64, to: i64) -> Tensor needs { Torch } { Tensor { id: Torch.ints(c"flatten_using_ints", x.id, from, to) } }
+/// The part at `at` of a dimension, without it.
+pub fn Tensor.at(x: Tensor, dim: i64, at: i64) -> Tensor needs { Torch } { Tensor { id: Torch.ints(c"select_int", x.id, dim, at) } }
+pub fn Tensor.all_over(x: Tensor, dim: i64, keep: bool) -> Tensor needs { Torch } { Tensor { id: Torch.int_flag(c"all_dim", x.id, dim, if keep { 1 } else { 0 }) } }
+pub fn Tensor.narrow(x: Tensor, dim: i64, start: i64, length: i64) -> Tensor needs { Torch } { Tensor { id: Torch.narrow(x.id, dim, start, length) } }
+/// From `start` short of `end`, which may lie past the last.
+pub fn Tensor.slice(x: Tensor, dim: i64, start: i64, end: i64, step: i64) -> Tensor needs { Torch } { Tensor { id: Torch.slice(x.id, dim, start, end, step) } }
+pub fn Tensor.repeat_each(x: Tensor, times: i64, dim: i64) -> Tensor needs { Torch } { Tensor { id: Torch.repeat_interleave(x.id, times, dim) } }
+pub fn Tensor.pick(x: Tensor, dim: i64, index: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.index_select(x.id, dim, index.id) } }
+pub fn Tensor.gather(x: Tensor, dim: i64, index: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.gather(x.id, dim, index.id) } }
+pub fn Tensor.scatter(x: Tensor, dim: i64, index: Tensor, from: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.scatter(x.id, dim, index.id, from.id) } }
+pub fn Tensor.softmax(x: Tensor, dim: i64) -> Tensor needs { Torch } { Tensor { id: Torch.softmax(x.id, dim, -1) } }
+pub fn Tensor.softmax_as(x: Tensor, dim: i64, kind: Kind) -> Tensor needs { Torch } { Tensor { id: Torch.softmax(x.id, dim, kind.code) } }
+pub fn Tensor.argmax(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.argmax(x.id, 0, 1, 0) } }
+pub fn Tensor.argmax_over(x: Tensor, dim: i64, keep: bool) -> Tensor needs { Torch } { Tensor { id: Torch.argmax(x.id, dim, 0, if keep { 1 } else { 0 }) } }
+pub fn Tensor.count(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.count(x.id) } }
+pub fn Tensor.sum(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.sum(x.id, -1) } }
+pub fn Tensor.sum_over(x: Tensor, dims: Vec<i64>, keep: bool) -> Tensor needs { Torch } { Tensor { id: Torch.over(c"sum_dim_IntList", x.id, dims, if keep { 1 } else { 0 }) } }
+pub fn Tensor.mean_over(x: Tensor, dims: Vec<i64>, keep: bool) -> Tensor needs { Torch } { Tensor { id: Torch.over(c"mean_dim", x.id, dims, if keep { 1 } else { 0 }) } }
+pub fn cat(all: Vec<Tensor>, dim: i64) -> Tensor needs { Torch } { Tensor { id: Torch.cat(c"cat", ids(all), dim) } }
+pub fn stack(all: Vec<Tensor>, dim: i64) -> Tensor needs { Torch } { Tensor { id: Torch.cat(c"stack", ids(all), dim) } }
+pub fn einsum(equation: std.ffi.CStr, all: Vec<Tensor>) -> Tensor needs { Torch } { Tensor { id: Torch.einsum(equation, ids(all)) } }
+pub fn Tensor.gelu(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.text(c"gelu", x.id, c"none") } }
+pub fn Tensor.gelu_tanh(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.text(c"gelu", x.id, c"tanh") } }
+pub fn Tensor.pad_reflect(x: Tensor, pad: Vec<i64>) -> Tensor needs { Torch } { Tensor { id: Torch.pad(x.id, pad, c"reflect") } }
+pub fn Tensor.pad_with(x: Tensor, pad: Vec<i64>, v: f64) -> Tensor needs { Torch } { Tensor { id: Torch.constant_pad(x.id, pad, v) } }
+pub fn Tensor.bilinear(x: Tensor, h: i64, w: i64) -> Tensor needs { Torch } { Tensor { id: Torch.resample(c"upsample_bilinear2d", x.id, h, w, 0) } }
+pub fn Tensor.bicubic(x: Tensor, h: i64, w: i64) -> Tensor needs { Torch } { Tensor { id: Torch.resample(c"upsample_bicubic2d", x.id, h, w, 0) } }
+pub fn Tensor.bilinear_smooth(x: Tensor, h: i64, w: i64) -> Tensor needs { Torch } { Tensor { id: Torch.resample(c"_upsample_bilinear2d_aa", x.id, h, w, 0) } }
+/// Bilinear samples at `grid`, from -1 to 1 between the outer edges, 0 past them.
+pub fn Tensor.sampled(x: Tensor, grid: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.grid_sample(x.id, grid.id) } }
+pub fn Tensor.rfft(x: Tensor, dims: Vec<i64>) -> Tensor needs { Torch } { Tensor { id: Torch.fft(c"fft_rfftn", x.id, [], dims, c"ortho") } }
+pub fn Tensor.irfft(x: Tensor, sizes: Vec<i64>, dims: Vec<i64>) -> Tensor needs { Torch } { Tensor { id: Torch.fft(c"fft_irfftn", x.id, sizes, dims, c"ortho") } }
+pub fn Tensor.max_pool(x: Tensor, kernel: i64, stride: i64, padding: i64) -> Tensor needs { Torch } { Tensor { id: Torch.pool(c"max_pool2d", x.id, kernel, stride, padding) } }
+pub fn Tensor.avg_pool(x: Tensor, kernel: i64, stride: i64, padding: i64) -> Tensor needs { Torch } { Tensor { id: Torch.pool(c"avg_pool2d", x.id, kernel, stride, padding) } }
+
+// The layers. A weight of `NONE` is left out.
+pub fn Tensor.linear(x: Tensor, w: Tensor, b: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.linear(x.id, w.id, b.id) } }
+pub fn Tensor.conv(x: Tensor, w: Tensor, b: Tensor, stride: i64, padding: i64, dilation: i64, groups: i64) -> Tensor needs { Torch } { Tensor { id: Torch.conv(x.id, w.id, b.id, stride, padding, dilation, groups) } }
+pub fn Tensor.conv_transpose(x: Tensor, w: Tensor, b: Tensor, stride: i64, padding: i64, extra: i64) -> Tensor needs { Torch } { Tensor { id: Torch.conv_transpose(x.id, w.id, b.id, stride, padding, extra) } }
+pub fn Tensor.layer_norm(x: Tensor, shape: Vec<i64>, w: Tensor, b: Tensor, eps: f64) -> Tensor needs { Torch } { Tensor { id: Torch.layer_norm(x.id, shape, w.id, b.id, eps) } }
+pub fn Tensor.rms_norm(x: Tensor, shape: Vec<i64>, w: Tensor, eps: f64) -> Tensor needs { Torch } { Tensor { id: Torch.rms_norm(x.id, shape, w.id, eps) } }
+pub fn Tensor.batch_norm(x: Tensor, w: Tensor, b: Tensor, mean: Tensor, var: Tensor, eps: f64) -> Tensor needs { Torch } { Tensor { id: Torch.batch_norm(x.id, w.id, b.id, mean.id, var.id, eps) } }
+pub fn Tensor.embedded(at: Tensor, w: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.embedding(w.id, at.id) } }
+pub fn attention(q: Tensor, k: Tensor, v: Tensor, mask: Tensor, causal: bool) -> Tensor needs { Torch } { Tensor { id: Torch.attention(q.id, k.id, v.id, mask.id, if causal { 1 } else { 0 }) } }
+/// Whether that attention has no fused kernel here, and would hold its whole score matrix.
+/// Whether a convolution of `x` would unfold all of it first, on a GPU without cuDNN.
+pub fn unfolds(x: Tensor) -> bool needs { Torch } { Torch.unfolds(x.id) == 1 }
+pub fn attention_is_plain(q: Tensor, k: Tensor, v: Tensor) -> bool needs { Torch } { Torch.attention_is_plain(q.id, k.id, v.id) == 1 }
+
+// New tensors, and where and what they are.
+pub fn full(size: Vec<i64>, v: f64, kind: Kind, place: Place) -> Tensor needs { Torch } { Tensor { id: Torch.full(size, v, kind.code, place.kind, place.index) } }
+pub fn zeros(size: Vec<i64>, kind: Kind, place: Place) -> Tensor needs { Torch } { Tensor { id: Torch.zeros(size, kind.code, place.kind, place.index) } }
+pub fn arange(start: i64, end: i64, kind: Kind, place: Place) -> Tensor needs { Torch } { Tensor { id: Torch.arange(start, end, 1, kind.code, place.kind, place.index) } }
+pub fn linspace(start: f64, end: f64, steps: i64, kind: Kind, place: Place) -> Tensor needs { Torch } { Tensor { id: Torch.linspace(start, end, steps, kind.code, place.kind, place.index) } }
+pub fn Tensor.to(x: Tensor, place: Place) -> Tensor needs { Torch } { Tensor { id: Torch.to(x.id, Torch.kind(x.id), place.kind, place.index) } }
+pub fn Tensor.as_kind(x: Tensor, kind: Kind) -> Tensor needs { Torch } { Tensor { id: Torch.to_kind(x.id, kind.code) } }
+pub fn Tensor.copied(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.clone(x.id) } }
+pub fn Tensor.contiguous(x: Tensor) -> Tensor needs { Torch } { Tensor { id: Torch.contiguous(x.id) } }
+/// Writes `from` over the tensor, which the run made.
+pub fn Tensor.put(x: Tensor, from: Tensor) needs { Torch } { Torch.copy(x.id, from.id) }
+pub fn Tensor.put_at(x: Tensor, dim: i64, index: Tensor, from: Tensor) needs { Torch } { Torch.index_copy(x.id, dim, index.id, from.id) }
+
+// Operators with several results. A failed run's are all `NONE`.
+priv fn several(res: i64, n: u64) -> Vec<Tensor> needs { C } {
+    let out: Vec<Tensor> = []
+    if (try taken(res)) is .Ok(found) { while found.more() { out.push(Tensor { id: found.i64() }) } }
+    while out.len() < n { out.push(NONE) }
+    out
+}
+pub fn Tensor.chunk(x: Tensor, n: i64, dim: i64) -> Vec<Tensor> needs { Torch, C } { several(Torch.parts(c"chunk", x.id, n, dim), n.to_u64()) }
+pub fn Tensor.unbind(x: Tensor, dim: i64) -> Vec<Tensor> needs { Torch, C } { several(Torch.unbind(x.id, dim), x.size(dim).to_u64()) }
+pub fn Tensor.split(x: Tensor, sizes: Vec<i64>, dim: i64) -> Vec<Tensor> needs { Torch, C } { several(Torch.split(x.id, sizes, dim), sizes.len()) }
+/// Each row's and each column's coordinate over the grid of both.
+pub fn meshgrid(rows: Tensor, columns: Tensor) -> Vec<Tensor> needs { Torch, C } { several(Torch.meshgrid(rows.id, columns.id), 2) }
+/// The largest along a dimension, and where they are.
+pub fn Tensor.max_over(x: Tensor, dim: i64, keep: bool) -> (Tensor, Tensor) needs { Torch, C } {
+    let both = several(Torch.max_over(x.id, dim, if keep { 1 } else { 0 }), 2)
+    (both[0], both[1])
+}
+/// The `k` largest along a dimension in order, and where they are.
+pub fn Tensor.topk(x: Tensor, k: i64, dim: i64) -> (Tensor, Tensor) needs { Torch, C } {
+    let both = several(Torch.topk(x.id, k, dim), 2)
+    (both[0], both[1])
+}

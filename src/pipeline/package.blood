@@ -1,0 +1,16 @@
+/// The stages a page goes through: its layout found, its texts read, the lettering taken off its scan, and its texts
+/// translated and set. Each stage reads the project, has its model work, and answers the ops that write what it made.
+Package {
+    name: "pipeline"
+    caps: [.Fs, .Clock, .Random]
+    deps: [
+        Dep { name: "geom" },
+        Dep { name: "image", source: .Blood },
+        Dep { name: "inpaint", allow_ffi: true },
+        Dep { name: "layout", allow_ffi: true },
+        Dep { name: "native", allow_ffi: true },
+        Dep { name: "ocr", allow_ffi: true },
+        Dep { name: "pix" },
+        Dep { name: "scene", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+    ]
+}

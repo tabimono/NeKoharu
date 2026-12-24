@@ -1,0 +1,6 @@
+/// The networks that repaint what lettering covered.
+Package {
+    name: "inpaint"
+    caps: []
+    deps: [Dep { name: "native" }, Dep { name: "nn" }, Dep { name: "pix" }]
+}

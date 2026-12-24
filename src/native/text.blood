@@ -230,3 +230,5 @@ pub fn Font.outline(f: Font, glyph: u32) -> geom.Path needs { C } fails { Failed
     }
     geom.Path { els }
 }
+/// Whether Unicode has the character as a letter or a number.
+pub fn is_letter_or_number(c: u32) -> bool needs { C } { C.text_letter_or_number(c) == 1 }

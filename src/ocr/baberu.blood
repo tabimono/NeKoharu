@@ -1,0 +1,272 @@
+/// Baberu OCR: a DINOv2 encoder, a projector, and a small decoder reading a speech bubble of Japanese manga text, character by
+/// character.
+///
+/// The network and its generation follow `modeling_baberu.py`, the images `inference.py`, and the settings `config.json` and
+/// `generation_config.json` of
+/// https://huggingface.co/genshiai-daichi/baberu-ocr/tree/a0e3d4b1f98a8c5d0aba66ded831fe7b52bbf2fa, its `v1.2` tag.
+/// DINOv2, which its `AutoModel` call builds from https://huggingface.co/facebook/dinov2-base's settings, follows
+/// https://github.com/huggingface/transformers/blob/c6c8503869367af938666810e01a71866ca4fe93/src/transformers/models/dinov2/modeling_dinov2.py
+namespace ocr
+
+pub const BABERU_REPOSITORY: str = "genshiai-daichi/baberu-ocr";
+pub const BABERU_REVISION: str = "a0e3d4b1f98a8c5d0aba66ded831fe7b52bbf2fa";
+
+priv const SIDE: i64 = 224;
+priv const DINO: i64 = 768;
+priv const DINO_LAYERS: i64 = 12;
+priv const DINO_HEADS: i64 = 12;
+priv const DINO_PATCH: i64 = 14;
+/// The patches along DINOv2's own 518-pixel images, and along Baberu's.
+priv const DINO_GRID: i64 = 37;
+priv const BABERU_GRID: i64 = 16;
+priv const DINO_EPS: f64 = 0.000001;
+priv const DINO_MEAN: [f32; 3] = [0.485, 0.456, 0.406];
+priv const DINO_STD: [f32; 3] = [0.229, 0.224, 0.225];
+priv const HIDDEN: i64 = 512;
+priv const BABERU_FFN: i64 = 1536;
+priv const BABERU_LAYERS: i64 = 6;
+priv const BABERU_HEADS: i64 = 8;
+priv const BABERU_KV_HEADS: i64 = 2;
+priv const POSITIONS_MOST: i64 = 2048;
+priv const LOGIT_CAP: f64 = 30.0;
+priv const BOS: i64 = 1;
+priv const EOS: i64 = 2;
+priv const REPETITION: f64 = 1.2;
+priv const BABERU_TOKENS: u64 = 256;
+/// `BaberuOCR.__call__`'s `max_content_run` and `max_symbol_run`: a letter or digit repeated the first many times, or any other
+/// character the second many, can't come again.
+priv const CONTENT_RUN: u64 = 12;
+priv const SYMBOL_RUN: u64 = 16;
+
+pub struct Baberu {
+    place: native.Place
+    kind: native.Kind
+    vocabulary: Vec<str>
+    /// Whether each token is a letter or a digit.
+    content: Vec<bool>
+    cls_token: native.Tensor
+    projection: nn.Conv
+    /// DINOv2's positions, resized once to the one grid every crop takes.
+    positions: native.Tensor
+    vision: Vec<DinoLayer>
+    layernorm: nn.LayerNorm
+    linear1: nn.Linear
+    linear2: nn.Linear
+    embed_tokens: native.Tensor
+    layers: Vec<BaberuLayer>
+    norm: nn.RmsNorm
+    cos: native.Tensor
+    sin: native.Tensor
+    owned: Vec<native.Tensor>
+}
+
+/// Loads the checkpoint from the text of its `tokenizer/vocab.json` and its weights file.
+pub fn Baberu.load(vocabulary: str, weights: str, place: native.Place, kind: native.Kind) -> Baberu needs { native.Torch, native.C } fails { native.Failed, std.json.Bad } {
+    let vocabulary = characters(std.json.decode<Vec<str>>(vocabulary)?)
+    let content = [is_content(token) for token in vocabulary]
+    let w = nn.Weights.open(weights, place, kind)?
+    let v = "vision_encoder"
+    let cls_token = w.take("$v.embeddings.cls_token", [1, 1, DINO])
+    w.skip("$v.embeddings.mask_token")
+    let projection = w.conv("$v.embeddings.patch_embeddings.projection", 3, DINO, DINO_PATCH, nn.Moves { stride: DINO_PATCH })
+    let positions = w.take("$v.embeddings.position_embeddings", [1, DINO_GRID * DINO_GRID + 1, DINO])
+    let vision = [dino_layer(mut w, "$v.encoder.layer.$i") for i in 0..DINO_LAYERS]
+    let layernorm = w.layer_norm("$v.layernorm", DINO, DINO_EPS)
+    let linear1 = w.linear("projector.linear1", DINO, HIDDEN)
+    let linear2 = w.linear("projector.linear2", HIDDEN, HIDDEN)
+    let embed_tokens = w.take("model.embed_tokens.weight", [vocabulary.len().to_i64(), HIDDEN])
+    let layers = [baberu_layer(mut w, "model.layers.$i") for i in 0..BABERU_LAYERS]
+    let norm = w.rms_norm("model.norm", HIDDEN, RMS_EPS)
+    let owned = w.finish()?
+    native.torch_begin()
+    let patches = positions.narrow(1, 1, DINO_GRID * DINO_GRID).reshape([1, DINO_GRID, DINO_GRID, -1]).permute([0, 3, 1, 2]).as_kind(native.FLOAT)
+        .bicubic(BABERU_GRID, BABERU_GRID).as_kind(kind).permute([0, 2, 3, 1]).reshape([1, -1, DINO])
+    let positions = native.cat([positions.narrow(1, 0, 1), patches], 1).own()
+    let inverse = native.arange(0, HEAD / 2, native.FLOAT, place).mul_n(2.0).div_n(HEAD.to_f64()).mul_n(LN_THETA).exp().reciprocal()
+    let angles = native.arange(0, POSITIONS_MOST, native.FLOAT, place).unsqueeze(1).matmul(inverse.unsqueeze(0))
+    let angles = native.cat([angles, angles], 1)
+    let cos = angles.cos().as_kind(kind).own()
+    let sin = angles.sin().as_kind(kind).own()
+    for t in [positions, cos, sin] { owned.push(t) }
+    if (try native.torch_end()) is .Err(e) {
+        for t in owned { t.drop() }
+        fail e
+    }
+    Baberu { place, kind, vocabulary, content, cls_token, projection, positions, vision, layernorm, linear1, linear2, embed_tokens, layers, norm, cos, sin, owned }
+}
+pub fn Baberu.drop(move b: Baberu) needs { native.Torch } { for t in b.owned { t.drop() } }
+/// The four special tokens, then the character set, each once.
+priv fn characters(set: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["<pad>", "<bos>", "<eos>", "<unk>"]
+    let seen: Map<str, bool> = Map.new()
+    for t in out { seen.replace(t.clone(), true) }
+    for c in set {
+        if seen.get_cloned(c) is .Some(_) { continue }
+        seen.replace(c.clone(), true)
+        out.push(c.clone())
+    }
+    out
+}
+priv fn is_content(token: str) -> bool needs { native.C } {
+    // The long marks and the wave dashes are written in rows for effect.
+    if token == "ー" || token == "ｰ" || token == "〜" || token == "~" { return false }
+    let chars: Vec<std.text.Char> = [c for c in token.chars()]
+    chars.len() == 1 && native.is_letter_or_number(chars[0])
+}
+
+/// The text of each crop, the crops decoded together.
+pub fn Baberu.read(b: Baberu, crops: Vec<pix.Grid<pix.Rgb>>) -> Vec<str> needs { native.Torch, native.C } fails { native.Failed } {
+    if crops.len() == 0 { return [] }
+    native.torch_begin()
+    let rows = b.generate(crops)
+    native.torch_end()?
+    [std.text.join([if id >= 4 { b.vocabulary[id.to_u64()].clone() } else { "" } for id in ids], "") for ids in rows]
+}
+
+/// Greedy decoding for each crop, the crops decoded together. Their prefixes, the vision tokens and BOS, are the same length,
+/// so no row is padded.
+priv fn Baberu.generate(b: Baberu, crops: Vec<pix.Grid<pix.Rgb>>) -> Vec<Vec<i64>> needs { native.Torch, native.C } {
+    let rows = crops.len().to_i64()
+    let (mean, deviation) = (native.floats_of(DINO_MEAN.to_vec(), [1, 3, 1, 1], b.place), native.floats_of(DINO_STD.to_vec(), [1, 3, 1, 1], b.place))
+    // `build_ocr_image_processor` disables center cropping and resizes the complete bubble to a fixed square with Pillow's
+    // bicubic filter.
+    let pixels = native.cat([
+        native.tensor_of(pix.bytes(pix.resized(crop, SIDE.to_u64(), SIDE.to_u64(), .CatmullRom)).view_of(), [1, SIDE, SIDE, 3], native.BYTE, b.place, native.BYTE).permute([0, 3, 1, 2])
+        for crop in crops
+    ], 0).as_kind(native.FLOAT).mul_n(0.00392156862745098).sub(mean).div(deviation).as_kind(b.kind)
+    let hidden = native.cat([b.cls_token.expand([rows, -1, -1]), b.projection.run(pixels).flatten(2, -1).transpose(1, 2)], 1).add(b.positions)
+    for layer in b.vision {
+        let mark = native.torch_mark()
+        hidden = layer.run(hidden).only(mark)
+    }
+    let seen = BABERU_GRID * BABERU_GRID
+    let vision = b.linear2.run(b.linear1.run(b.layernorm.run(hidden).narrow(1, 1, seen)).gelu())
+    let start = native.full([rows, 1], BOS.to_f64(), native.LONG, b.place).embedded(b.embed_tokens)
+
+    let base = native.torch_mark()
+    let caches: Vec<Cache> = []
+    let logits = b.step(native.cat([vision, start], 1), mut caches, 0)
+    let tokens: Vec<Vec<i64>> = [[] for _ in 0..crops.len()]
+    let finished: Vec<bool> = [false for _ in 0..crops.len()]
+    // Each row's ids in the order first seen, BOS first.
+    let ids: Vec<Vec<i64>> = [[BOS] for _ in 0..crops.len()]
+    for step in 0..BABERU_TOKENS {
+        logits = penalized(logits, ids, b.place)
+        let banned: Vec<u8> = [if b.runs_on(row) { 1 } else { 0 } for row in tokens]
+        if banned.contains(1) {
+            let last: Vec<i64> = [if row.len() > 0 { row[row.len() - 1] } else { BOS } for row in tokens]
+            let without = logits.scatter(1, native.longs_of(last, [rows, 1], b.place), native.full([rows, 1], -std.f64.INFINITY, b.kind, b.place))
+            logits = without.or(logits, native.tensor_of(banned.view_of(), [rows, 1], native.BOOL, b.place, native.BOOL))
+        }
+        let next = logits.argmax_over(-1, false).longs()
+        if native.torch_failed() { return [] }
+        for row in 0..next.len() {
+            if finished[row] { continue }
+            if next[row] == EOS {
+                finished[row] = true
+                continue
+            }
+            tokens[row].push(next[row])
+            if tokens[row].len() == BABERU_TOKENS { finished[row] = true } else if !ids[row].contains(next[row]) { ids[row].push(next[row]) }
+        }
+        if !finished.contains(false) { break }
+        logits = b.step(native.longs_of(next, [rows, 1], b.place).embedded(b.embed_tokens), mut caches, seen + 1 + step.to_i64())
+        let kept = held(caches)
+        kept.push(logits)
+        native.keep(base, kept)
+    }
+    tokens
+}
+/// Whether the row's last token has come as often in a row as it may.
+priv fn Baberu.runs_on(b: Baberu, tokens: Vec<i64>) -> bool {
+    if tokens.len() == 0 { return false }
+    let last = tokens[tokens.len() - 1]
+    if last <= 3 && !b.content[last.to_u64()] { return false }
+    let run: u64 = 0
+    while run < tokens.len() && tokens[tokens.len() - 1 - run] == last { run += 1 }
+    run >= if b.content[last.to_u64()] { CONTENT_RUN } else { SYMBOL_RUN }
+}
+/// Transformers' `RepetitionPenaltyLogitsProcessor`: each score of a token in its row of `ids` is multiplied by the penalty when
+/// negative and divided by it otherwise. A row shorter than the longest repeats its first id, which the penalty then reads
+/// twice to the same effect.
+/// https://github.com/huggingface/transformers/blob/598d8ba8baaec7fec5a22da0e2844c7bf4ea20e1/src/transformers/generation/logits_process.py#L409-L412
+priv fn penalized(scores: native.Tensor, ids: Vec<Vec<i64>>, place: native.Place) -> native.Tensor needs { native.Torch } {
+    let width: u64 = 0
+    for row in ids { width = std.num.max(width, row.len()) }
+    let padded: Vec<i64> = []
+    for row in ids { for i in 0..width { padded.push(if i < row.len() { row[i] } else { row[0] }) } }
+    let index = native.longs_of(padded, [ids.len().to_i64(), width.to_i64()], place)
+    let score = scores.gather(1, index)
+    scores.scatter(1, index, score.mul_n(REPETITION).or(score.div_n(REPETITION), score.under_n(0.0)))
+}
+
+/// The decoder over `hidden`, whose first token is at `past`, and the logits after its last: generation reads no other.
+priv fn Baberu.step(b: Baberu, hidden: native.Tensor, mut caches: Vec<Cache>, past: i64) -> native.Tensor needs { native.Torch } {
+    let length = hidden.size(1)
+    let cos = b.cos.narrow(0, past, length).unsqueeze(0).unsqueeze(1)
+    let sin = b.sin.narrow(0, past, length).unsqueeze(0).unsqueeze(1)
+    let x = hidden
+    for i in 0..b.layers.len() {
+        let (next, cache) = b.layers[i].run(x, cos, sin, if past > 0 { .Some(caches[i]) } else { .None })
+        x = next
+        if past > 0 { caches[i] = cache } else { caches.push(cache) }
+    }
+    let x = b.norm.run(x)
+    x.at(1, x.size(1) - 1).linear(b.embed_tokens, native.NONE).div_n(LOGIT_CAP).tanh().mul_n(LOGIT_CAP)
+}
+
+/// `Dinov2Layer`, its modules' nesting kept in the weights' names.
+@derive(Copy) priv struct DinoLayer { norm1: nn.LayerNorm, query: nn.Linear, key: nn.Linear, value: nn.Linear, out: nn.Linear, scale1: native.Tensor, norm2: nn.LayerNorm, fc1: nn.Linear, fc2: nn.Linear, scale2: native.Tensor }
+priv fn dino_layer(mut w: nn.Weights, name: str) -> DinoLayer needs { native.Torch } {
+    DinoLayer {
+        norm1: w.layer_norm("$name.norm1", DINO, DINO_EPS)
+        query: w.linear("$name.attention.attention.query", DINO, DINO), key: w.linear("$name.attention.attention.key", DINO, DINO), value: w.linear("$name.attention.attention.value", DINO, DINO)
+        out: w.linear("$name.attention.output.dense", DINO, DINO), scale1: w.take("$name.layer_scale1.lambda1", [DINO])
+        norm2: w.layer_norm("$name.norm2", DINO, DINO_EPS), fc1: w.linear("$name.mlp.fc1", DINO, 4 * DINO), fc2: w.linear("$name.mlp.fc2", 4 * DINO, DINO), scale2: w.take("$name.layer_scale2.lambda1", [DINO])
+    }
+}
+priv fn DinoLayer.run(l: DinoLayer, hidden: native.Tensor) -> native.Tensor needs { native.Torch } {
+    let shape = [hidden.size(0), hidden.size(1), DINO_HEADS, DINO / DINO_HEADS]
+    let x = l.norm1.run(hidden)
+    let q = l.query.run(x).view(shape.to_vec()).transpose(1, 2)
+    let k = l.key.run(x).view(shape.to_vec()).transpose(1, 2)
+    let v = l.value.run(x).view(shape.to_vec()).transpose(1, 2)
+    let hidden = hidden.add(l.out.run(native.attention(q, k, v, native.NONE, false).transpose(1, 2).contiguous().reshape([shape[0], shape[1], DINO])).mul(l.scale1))
+    hidden.add(l.fc2.run(l.fc1.run(l.norm2.run(hidden)).gelu()).mul(l.scale2))
+}
+
+/// `BaberuDecoderLayer`, with its attention and feed-forward modules, and a norm on either side of each.
+@derive(Copy) priv struct BaberuLayer {
+    input_norm: nn.RmsNorm, q_proj: nn.Linear, k_proj: nn.Linear, v_proj: nn.Linear, o_proj: nn.Linear, post_attn_norm: nn.RmsNorm
+    pre_ffn_norm: nn.RmsNorm, gate_proj: nn.Linear, up_proj: nn.Linear, down_proj: nn.Linear, post_ffn_norm: nn.RmsNorm
+}
+priv fn baberu_layer(mut w: nn.Weights, name: str) -> BaberuLayer needs { native.Torch } {
+    BaberuLayer {
+        input_norm: w.rms_norm("$name.input_norm", HIDDEN, RMS_EPS)
+        q_proj: w.linear_plain("$name.attn.q_proj", HIDDEN, BABERU_HEADS * HEAD), k_proj: w.linear_plain("$name.attn.k_proj", HIDDEN, BABERU_KV_HEADS * HEAD)
+        v_proj: w.linear_plain("$name.attn.v_proj", HIDDEN, BABERU_KV_HEADS * HEAD), o_proj: w.linear_plain("$name.attn.o_proj", BABERU_HEADS * HEAD, HIDDEN)
+        post_attn_norm: w.rms_norm("$name.post_attn_norm", HIDDEN, RMS_EPS), pre_ffn_norm: w.rms_norm("$name.pre_ffn_norm", HIDDEN, RMS_EPS)
+        gate_proj: w.linear_plain("$name.mlp.gate_proj", HIDDEN, BABERU_FFN), up_proj: w.linear_plain("$name.mlp.up_proj", HIDDEN, BABERU_FFN), down_proj: w.linear_plain("$name.mlp.down_proj", BABERU_FFN, HIDDEN)
+        post_ffn_norm: w.rms_norm("$name.post_ffn_norm", HIDDEN, RMS_EPS)
+    }
+}
+priv fn BaberuLayer.run(l: BaberuLayer, hidden: native.Tensor, cos: native.Tensor, sin: native.Tensor, past: Option<Cache>) -> (native.Tensor, Cache) needs { native.Torch } {
+    let x = l.input_norm.run(hidden)
+    let (rows, length) = (x.size(0), x.size(1))
+    let q = half_turned(l.q_proj.run(x).view([rows, length, BABERU_HEADS, HEAD]).transpose(1, 2), cos, sin)
+    let k = half_turned(l.k_proj.run(x).view([rows, length, BABERU_KV_HEADS, HEAD]).transpose(1, 2), cos, sin)
+    let v = l.v_proj.run(x).view([rows, length, BABERU_KV_HEADS, HEAD]).transpose(1, 2)
+    if past is .Some(c) {
+        k = native.cat([c.key, k], 2)
+        v = native.cat([c.value, v], 2)
+    }
+    // Native GQA avoids physically repeating K/V heads and lets CUDA select flash or memory-efficient SDPA kernels.
+    let attended = native.attention(q, k, v, native.NONE, past.is_none() && length > 1).transpose(1, 2).contiguous().view([rows, length, BABERU_HEADS * HEAD])
+    let hidden = hidden.add(l.post_attn_norm.run(l.o_proj.run(attended)))
+    let x = l.pre_ffn_norm.run(hidden)
+    (hidden.add(l.post_ffn_norm.run(l.down_proj.run(l.gate_proj.run(x).silu().mul(l.up_proj.run(x))))), Cache { key: k, value: v })
+}
+/// `apply_rotary_pos_emb` for one of the two.
+priv fn half_turned(x: native.Tensor, cos: native.Tensor, sin: native.Tensor) -> native.Tensor needs { native.Torch } {
+    x.mul(cos).add(native.cat([x.narrow(-1, HEAD / 2, HEAD / 2).neg(), x.narrow(-1, 0, HEAD / 2)], -1).mul(sin))
+}

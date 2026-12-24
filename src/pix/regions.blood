@@ -1,0 +1,259 @@
+/// Joined pixels, and the outlines around them.
+namespace pix
+
+/// The parts of joined pixels of one value, numbered from 1 in raster order; pixels of `background` are 0. With `corners`
+/// pixels touching at a corner are joined too.
+pub fn regions(g: Grid<u8>, corners: bool, background: u8) -> Grid<u32> {
+    let (w, h) = (g.w, g.h)
+    let out: Grid<u32> = Grid.filled(w, h, 0)
+    let parent: Vec<u32> = [0]
+    for y in 0..h { for x in 0..w {
+        let at = y * w + x
+        let v = g.data[at]
+        if v == background { continue }
+        let label: u32 = 0
+        if x > 0 && g.data[at - 1] == v { label = out.data[at - 1] }
+        if y > 0 {
+            if g.data[at - w] == v { label = joined(mut parent, label, out.data[at - w]) }
+            if corners && x > 0 && g.data[at - w - 1] == v { label = joined(mut parent, label, out.data[at - w - 1]) }
+            if corners && x + 1 < w && g.data[at - w + 1] == v { label = joined(mut parent, label, out.data[at - w + 1]) }
+        }
+        if label == 0 {
+            label = parent.len().to_u32()
+            parent.push(label)
+        }
+        out.data[at] = label
+    } }
+    let named: Vec<u32> = Vec.filled(parent.len(), 0)
+    let count: u32 = 0
+    for at in 0..out.data.len() {
+        if out.data[at] == 0 { continue }
+        let root = root_of(mut parent, out.data[at]).to_u64()
+        if named[root] == 0 {
+            count += 1
+            named[root] = count
+        }
+        out.data[at] = named[root]
+    }
+    out
+}
+priv fn root_of(mut parent: Vec<u32>, label: u32) -> u32 {
+    let at = label.to_u64()
+    while parent[at] != at.to_u32() {
+        parent[at] = parent[parent[at].to_u64()]
+        at = parent[at].to_u64()
+    }
+    at.to_u32()
+}
+/// The one label of two parts that touch; 0 is none.
+priv fn joined(mut parent: Vec<u32>, a: u32, b: u32) -> u32 {
+    if a == 0 { return b }
+    if a == b { return a }
+    let (p, q) = (root_of(mut parent, a), root_of(mut parent, b))
+    let (low, high) = (std.num.min(p, q), std.num.max(p, q))
+    parent[high.to_u64()] = low
+    low
+}
+/// One more than the highest label.
+pub fn labels(parts: Grid<u32>) -> u64 {
+    let most: u32 = 0
+    for v in parts.data { if v > most { most = v } }
+    most.to_u64() + 1
+}
+
+/// A pixel by its column and row.
+@derive(Copy, Eq, Show) pub struct Spot { pub x: i64, pub y: i64 }
+priv fn Spot.point(s: Spot) -> geom.Point { geom.Point { x: s.x.to_f64(), y: s.y.to_f64() } }
+
+/// A border of set pixels, around them or, for a hole, in them.
+pub struct Contour { pub points: Vec<Spot>, pub hole: bool, pub parent: Option<u64> }
+
+/// The eight neighbours clockwise from the left one.
+const AROUND: [(i64, i64); 8] = [(-1, 0), (-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1)]
+
+/// The borders in `g`, by Suzuki and Abe's border following.
+pub fn contours(g: Grid<u8>) -> Vec<Contour> {
+    let (w, h) = (g.w.to_i64(), g.h.to_i64())
+    let marks: Vec<i64> = [if v > 0 { 1 } else { 0 } for v in g.data]
+    let out: Vec<Contour> = []
+    let current: i64 = 1
+    for y in 0..h {
+        let outer_of: i64 = 1
+        for x in 0..w {
+            let at = (y * w + x).to_u64()
+            let mark = marks[at]
+            if mark == 0 { continue }
+            let hole = false
+            let starts = false
+            if mark == 1 && x > 0 && marks[at - 1] == 0 { starts = true } else if mark > 0 && x + 1 < w && marks[at + 1] == 0 {
+                if mark > 1 { outer_of = mark }
+                starts = true
+                hole = true
+            }
+            if starts {
+                current += 1
+                let parent: Option<u64> = .None
+                if outer_of > 1 {
+                    let index = (outer_of - 2).to_u64()
+                    parent = if hole != out[index].hole { .Some(index) } else { out[index].parent }
+                }
+                let points = follow(mut marks, w, h, Spot { x, y }, if hole { 4 } else { 0 }, current)
+                out.push(Contour { points, hole, parent })
+            }
+            if marks[at] != 1 { outer_of = marks[at].abs() }
+        }
+    }
+    out
+}
+priv fn set_at(marks: Vec<i64>, w: i64, h: i64, s: Spot) -> bool { s.x > -1 && s.x < w && s.y > -1 && s.y < h && marks[(s.y * w + s.x).to_u64()] != 0 }
+/// Which neighbour of `a` `b` is.
+priv fn toward(a: Spot, b: Spot) -> u64 {
+    let found: u64 = 0
+    for i in 0..8u64 { if AROUND[i].0 == b.x - a.x && AROUND[i].1 == b.y - a.y { found = i } }
+    found
+}
+/// The border from `start`, entered from its neighbour `entry`, marked with `number`.
+priv fn follow(mut marks: Vec<i64>, w: i64, h: i64, start: Spot, entry: u64, number: i64) -> Vec<Spot> {
+    let points: Vec<Spot> = []
+    let first: Option<Spot> = .None
+    for i in 0..8u64 {
+        let (dx, dy) = AROUND[(entry + i) % 8]
+        let s = Spot { x: start.x + dx, y: start.y + dy }
+        if set_at(marks, w, h, s) {
+            first = .Some(s)
+            break
+        }
+    }
+    let .Some(end) = first else {
+        marks[(start.y * w + start.x).to_u64()] = 0 - number
+        return [start]
+    }
+    let (from, here) = (end, start)
+    while true {
+        points.push(here)
+        let turn = toward(here, from)
+        let next = here
+        let right = false
+        // Counter-clockwise from the neighbour before `from`, round to `from` itself.
+        for i in 1..9u64 {
+            let side = (turn + 8 - i) % 8
+            let s = Spot { x: here.x + AROUND[side].0, y: here.y + AROUND[side].1 }
+            if set_at(marks, w, h, s) {
+                next = s
+                break
+            }
+            if side == 4 { right = true }
+        }
+        let at = (here.y * w + here.x).to_u64()
+        if here.x + 1 == w || right { marks[at] = 0 - number } else if marks[at] == 1 { marks[at] = number }
+        if next == start && here == end { break }
+        from = here
+        here = next
+    }
+    points
+}
+
+/// The area a closed line of pixels encloses.
+pub fn area(points: [Spot]) -> f64 {
+    if points.len < 3 { return 0.0 }
+    let sum: f64 = 0.0
+    let last = points[points.len - 1].point()
+    for s in points {
+        let p = s.point()
+        sum += last.x * p.y - last.y * p.x
+        last = p
+    }
+    (0.5 * sum).abs()
+}
+pub fn closed_length(points: [Spot]) -> f64 {
+    let sum: f64 = 0.0
+    for i in 1..points.len { sum += far(points[i - 1], points[i]) }
+    if points.len > 2 { sum += far(points[0], points[points.len - 1]) }
+    sum
+}
+priv fn far(a: Spot, b: Spot) -> f64 { a.point().to(b.point()).length() }
+
+/// The closed line `points` with no more corners than keep it within `epsilon`, by Douglas and Peucker.
+pub fn simplified(points: [Spot], epsilon: f64) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    fewer(points, epsilon, mut out)
+    out
+}
+/// Adds the corners of the open line `points` short of its last.
+priv fn fewer(points: [Spot], epsilon: f64, mut out: Vec<Spot>) {
+    let end = points.len - 1
+    let (p, q) = (points[0].point(), points[end].point())
+    let (l, m) = (p.y - q.y, q.x - p.x)
+    let n = p.x * q.y - q.x * p.y
+    let (most, index): (f64, u64) = (0.0, 0)
+    for i in 1..points.len {
+        let s = points[i].point()
+        let d = (l * s.x + m * s.y + n).abs() / (l * l + m * m).sqrt()
+        if d > most {
+            most = d
+            index = i
+        }
+    }
+    if most > epsilon {
+        fewer(points[0..index + 1], epsilon, mut out)
+        fewer(points[index..end + 1], epsilon, mut out)
+    } else { out.push(points[0]) }
+}
+
+/// Fills the polygon with `corners` and draws its edges.
+pub fn fill_polygon(mut g: Grid<u8>, corners: [Spot]) {
+    if corners.len == 0 { return }
+    let (w, h) = (g.w.to_i64(), g.h.to_i64())
+    let (low, high) = (std.i64.MAX, std.i64.MIN)
+    for c in corners {
+        low = std.num.min(low, c.y)
+        high = std.num.max(high, c.y)
+    }
+    low = std.num.max(0, std.num.min(low, h - 1))
+    high = std.num.max(0, std.num.min(high, h - 1))
+    let ring = corners.to_vec()
+    if ring[0] != ring[ring.len() - 1] { ring.push(ring[0]) }
+    for y in low..high + 1 {
+        let hits: Vec<i64> = []
+        for i in 1..ring.len() {
+            let (a, b) = (ring[i - 1], ring[i])
+            if !((a.y <= y && b.y >= y) || (b.y <= y && a.y >= y)) { continue }
+            if a.y == b.y {
+                hits.push(a.x)
+                hits.push(b.x)
+            } else if a.y == y || b.y == y {
+                if b.y > y { hits.push(a.x) }
+                if a.y > y { hits.push(b.x) }
+            } else {
+                let part = (y - a.y).to_f32() / (b.y - a.y).to_f32()
+                hits.push((a.x.to_f32() + part * (b.x - a.x).to_f32()).round().to_i64())
+            }
+        }
+        hits.sort()
+        let i: u64 = 0
+        while i + 1 < hits.len() {
+            let (from, to) = (hits[i], std.num.min(hits[i + 1], w - 1))
+            if from < w && to >= 0 { for x in std.num.max(from, 0i64)..to + 1 { g.put(x.to_u64(), y.to_u64(), 255) } }
+            i += 2
+        }
+    }
+    for i in 1..ring.len() { draw_line(mut g, ring[i - 1], ring[i]) }
+}
+/// Bresenham's line.
+priv fn draw_line(mut g: Grid<u8>, a: Spot, b: Spot) {
+    let steep = (b.y - a.y).abs() > (b.x - a.x).abs()
+    let (p, q) = if steep { (Spot { x: a.y, y: a.x }, Spot { x: b.y, y: b.x }) } else { (a, b) }
+    let (x0, y0, x1, y1) = if p.x > q.x { (q.x, q.y, p.x, p.y) } else { (p.x, p.y, q.x, q.y) }
+    let (dx, dy) = ((x1 - x0).to_f32(), (y1 - y0).abs().to_f32())
+    let off = dx / 2.0
+    let y = y0
+    for x in x0..x1 + 1 {
+        let (px, py) = if steep { (y, x) } else { (x, y) }
+        if px >= 0 && px < g.w.to_i64() && py >= 0 && py < g.h.to_i64() { g.put(px.to_u64(), py.to_u64(), 255) }
+        off -= dy
+        if off < 0.0 {
+            y += if y0 < y1 { 1 } else { -1 }
+            off += dx
+        }
+    }
+}

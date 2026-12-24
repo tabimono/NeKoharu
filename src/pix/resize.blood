@@ -1,0 +1,99 @@
+/// Resizing by convolution, bit for bit as fast_image_resize 6.2.0 does it, which works as Pillow does: across the picture
+/// first, then down it, with weights in 16-bit fixed point.
+namespace pix
+
+@derive(Copy, Eq) pub enum Filter { Bilinear, CatmullRom, Lanczos3 }
+priv fn Filter.support(f: Filter) -> f64 { match f { .Bilinear => 1.0, .CatmullRom => 2.0, .Lanczos3 => 3.0 } }
+priv fn Filter.at(f: Filter, at: f64) -> f64 {
+    let x = at.abs()
+    match f {
+        .Bilinear => if x < 1.0 { 1.0 - x } else { 0.0 }
+        .CatmullRom => if x < 1.0 { ((-0.5 + 2.0) * x - (-0.5 + 3.0)) * x * x + 1.0 } else if x < 2.0 { (((x - 5.0) * x + 8.0) * x - 4.0) * -0.5 } else { 0.0 }
+        .Lanczos3 => if at >= -3.0 && at < 3.0 { sinc(at) * sinc(at / 3.0) } else { 0.0 }
+    }
+}
+priv fn sinc(x: f64) -> f64 {
+    if x == 0.0 { return 1.0 }
+    let turn = x * 3.141592653589793
+    turn.sin() / turn
+}
+
+/// The input pixels an output one is made of, from the first, and how much of each.
+priv struct Reach { from: u64, weights: Vec<i64> }
+/// What each of `to` pixels is made of among `from`, and by how many bits its sum shifts.
+priv fn reaches(from: u64, to: u64, filter: Filter) -> (Vec<Reach>, u64) {
+    let scale = from.to_f64() / to.to_f64()
+    let widened = scale.max(1.0)
+    let radius = filter.support() * widened
+    let inverse = 1.0 / widened
+    let all: Vec<(u64, Vec<f64>)> = []
+    let most: f64 = 0.0
+    for out in 0..to {
+        let middle = (out.to_f64() + 0.5) * scale
+        let first = (middle - radius).floor().max(0.0).to_u64()
+        let end = (middle + radius).ceil().min(from.to_f64()).to_u64()
+        let center = middle - 0.5
+        let weights: Vec<f64> = []
+        let sum: f64 = 0.0
+        let start = first
+        for x in first..end {
+            let w = filter.at((x.to_f64() - center) * inverse)
+            if x == start && w == 0.0 { start += 1 } else {
+                weights.push(w)
+                sum += w
+            }
+        }
+        while weights.len() > 0 && weights[weights.len() - 1] == 0.0 { let _ = try weights.pop() }
+        if sum != 0.0 { for i in 0..weights.len() { weights[i] = weights[i] / sum } }
+        for w in weights { most = most.max(w) }
+        all.push((start, weights))
+    }
+    let bits: u64 = 0
+    while bits < 21 && (most * two_to(bits + 1)).round() < 32768.0 { bits += 1 }
+    ([Reach { from: a.0, weights: [(w * two_to(bits)).round().to_i64() for w in a.1] } for a in all], bits)
+}
+priv fn two_to(bits: u64) -> f64 { (1u64 << bits).to_f64() }
+
+/// `data`, `w` × `h` pixels of `n` bytes each, as `to_w` × `to_h` pixels.
+pub fn resized_bytes(data: Vec<u8>, n: u64, w: u64, h: u64, to_w: u64, to_h: u64, filter: Filter) -> Vec<u8> {
+    let (columns, bits) = reaches(w, to_w, filter)
+    let half = two_to(bits).to_i64() / 2
+    let across: Vec<u8> = Vec.with_capacity(to_w * h * n)
+    for y in 0..h { for r in columns { for c in 0..n {
+        let sum = half
+        let at = (y * w + r.from) * n + c
+        for i in 0..r.weights.len() { sum += data[at + i * n].to_i64() * r.weights[i] }
+        across.push(clipped(sum >> bits.to_i64()))
+    } } }
+    let (rows, bits) = reaches(h, to_h, filter)
+    let half = two_to(bits).to_i64() / 2
+    let line = to_w * n
+    let out: Vec<u8> = Vec.with_capacity(to_w * to_h * n)
+    let sums: Vec<i64> = Vec.filled(line, 0)
+    for r in rows {
+        for x in 0..line { sums[x] = half }
+        for i in 0..r.weights.len() {
+            let (at, weight) = ((r.from + i) * line, r.weights[i])
+            for x in 0..line { sums[x] += across[at + x].to_i64() * weight }
+        }
+        for x in 0..line { out.push(clipped(sums[x] >> bits.to_i64())) }
+    }
+    out
+}
+priv fn clipped(v: i64) -> u8 { if v < 0 { 0 } else if v > 255 { 255 } else { v.to_u8() } }
+
+/// The channels of `picture`, one pixel's after another's.
+pub fn bytes(picture: Grid<Rgb>) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(picture.data.len() * 3)
+    for c in picture.data {
+        out.push(c.r)
+        out.push(c.g)
+        out.push(c.b)
+    }
+    out
+}
+pub fn resized(picture: Grid<Rgb>, w: u64, h: u64, filter: Filter) -> Grid<Rgb> {
+    if picture.w == w && picture.h == h { return picture.clone() }
+    let data = resized_bytes(bytes(picture), 3, picture.w, picture.h, w, h, filter)
+    Grid { w, h, data: [Rgb { r: data[3 * i], g: data[3 * i + 1], b: data[3 * i + 2] } for i in 0..w * h] }
+}

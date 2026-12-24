@@ -1,0 +1,203 @@
+/// Duplicates of one object that separate queries predict, removed after the network as RF-DETR's maintainers advise
+/// (roboflow/rf-detr#187 and #434): its one-to-one matching only teaches the model to avoid them.
+namespace layout
+
+/// A detection overlapping a more confident one of its label by at least this IoU is the same object, as in supervision's
+/// `with_nms` default. The checkpoint's training labels hold 116 such pairs among 81,638 panels and hardly any among the
+/// other classes.
+priv const IOU: f32 = 0.5;
+/// A box with at least this share of it inside another nests in it. Text nesting in text is the same block, a fragment of
+/// it, or it merged with an aside: training labels nest text in text only 9 times among 127,678 boxes. On 212 pages of Blue
+/// Archive's comics, suppressing nested text kept the right box of 11 fragment pairs of 11 and 15 merged pairs of 22, where
+/// IoU alone kept 5 of each. Bubbles and panels nest hundreds of times, so nesting alone suppresses only text.
+priv const NESTED: f32 = 0.8;
+/// Onomatopoeia whose boxes overlap as duplicates' do, and that share at least this share of the smaller one's glyphs, are
+/// the same lettering detected twice. Of the 435 onomatopoeia pairs in the training labels whose boxes nest, only 4.1% share
+/// this much: the rest are separate lettering whose boxes happen to nest. Glyphs alone aren't enough either, since a mask
+/// can spill onto the next word's glyphs.
+priv const SHARED_GLYPHS: f32 = 0.5;
+
+/// The detections, by index, from the most confident.
+priv fn ranked(detections: Vec<Detection>) -> Vec<u64> {
+    let ranked: Vec<u64> = [i for i in 0..detections.len()]
+    ranked.sort_by { a, b => pix.order(detections[b].score.to_f64(), detections[a].score.to_f64()) }
+    ranked
+}
+
+/// `detections` without those that duplicate a more confident one, the rest in their order. Onomatopoeia are left to
+/// `merged`, which needs their glyphs.
+priv fn suppressed(detections: Vec<Detection>) -> Vec<Detection> {
+    let kept: Vec<bool> = Vec.filled(detections.len(), false)
+    for candidate in ranked(detections) {
+        let known = false
+        for i in 0..kept.len() { if kept[i] && duplicate(detections[i], detections[candidate]) { known = true } }
+        kept[candidate] = !known
+    }
+    [detections[i].clone() for i in 0..detections.len() if kept[i]]
+}
+priv fn duplicate(kept: Detection, candidate: Detection) -> bool {
+    if kept.label != candidate.label || candidate.label == .Onomatopoeia { return false }
+    let (iou, nested) = overlap(kept.bbox, candidate.bbox)
+    iou >= IOU || candidate.label == .Text && nested >= NESTED
+}
+/// Two boxes' IoU, and the share of the smaller inside the other.
+priv fn overlap(a: Box, b: Box) -> (f32, f32) {
+    let both = a.shared(b)
+    let (left, right) = (a.area(), b.area())
+    (ratio(both, left + right - both), ratio(both, left.min(right)))
+}
+priv fn ratio(part: f32, whole: f32) -> f32 { if whole > 0.0 { part / whole } else { 0.0 } }
+
+/// Merges onomatopoeia detected twice into one, as supervision's non-maximum merging does: the union of their boxes and of
+/// their glyphs, with their scores weighted by box area. Keeping the more confident alone could keep a fragment: a word's
+/// half can outscore the whole. A merge can make a box that now overlaps another, as supervision's groups chain, so it
+/// repeats until nothing merges.
+priv fn merged(detections: Vec<Detection>) -> Vec<Detection> {
+    let kept: Vec<Detection> = [d.clone() for d in detections if d.label != .Onomatopoeia]
+    let sounds: Vec<Detection> = [d.clone() for d in detections if d.label == .Onomatopoeia]
+    loop {
+        let count = sounds.len()
+        sounds = merge_pass(sounds)
+        if sounds.len() == count { break }
+    }
+    for d in sounds { kept.push(d.clone()) }
+    kept
+}
+/// Merges each onomatopoeia into the first more confident one it duplicates.
+priv fn merge_pass(sounds: Vec<Detection>) -> Vec<Detection> {
+    let out: Vec<Detection> = []
+    for i in ranked(sounds) {
+        let next = sounds[i].clone()
+        let into: Option<u64> = .None
+        for k in 0..out.len() {
+            let (iou, nested) = overlap(out[k].bbox, next.bbox)
+            if (iou >= IOU || nested >= NESTED) && shared(out[k].mask, next.mask) >= SHARED_GLYPHS {
+                into = .Some(k)
+                break
+            }
+        }
+        if into is .Some(k) {
+            let (p, q) = (out[k].bbox, next.bbox)
+            let (a, b) = (p.area(), q.area())
+            if a + b > 0.0 { out[k].score = (out[k].score * a + next.score * b) / (a + b) }
+            out[k].bbox = Box { x0: p.x0.min(q.x0), y0: p.y0.min(q.y0), x1: p.x1.max(q.x1), y1: p.y1.max(q.y1) }
+            out[k].mask = union(out[k].mask, next.mask)
+        } else { out.push(next) }
+    }
+    out
+}
+/// The share of the smaller mask's set pixels that the other also sets.
+priv fn shared(a: Mask, b: Mask) -> f32 {
+    let (left, right) = (a.g.count(), b.g.count())
+    if left > right { return shared(b, a) }
+    if left == 0 { return 0.0 }
+    let both: u64 = 0
+    for y in 0..a.g.h { for x in 0..a.g.w { if a.g.at(x, y) != 0 && b.contains(a.x + x, a.y + y) { both += 1 } } }
+    both.to_f32() / left.to_f32()
+}
+/// The pixels either mask sets, over both masks' extent.
+priv fn union(a: Mask, b: Mask) -> Mask {
+    let (x, y) = (std.num.min(a.x, b.x), std.num.min(a.y, b.y))
+    let (w, h) = (std.num.max(a.x + a.g.w, b.x + b.g.w) - x, std.num.max(a.y + a.g.h, b.y + b.g.h) - y)
+    let data: Vec<u8> = Vec.with_capacity(w * h)
+    for py in y..y + h { for px in x..x + w { data.push(pix.on(a.contains(px, py) || b.contains(px, py))) } }
+    Mask { x, y, g: pix.Grid { w, h, data } }
+}
+
+/// Gives each glyph pixel two lettering masks share to the lettering whose box is nearer it, and one inside both, to the
+/// smaller box. A box reaching over a smaller lettering beside it, as a balloon's text over a remark in its balloon, takes
+/// that lettering's glyphs in as its own on plain paper; its clean-up, drawn after, would cover the smaller lettering's
+/// translation. And a mask takes in what's in line with its box on its own paper, such as the last glyphs of the text above
+/// it in a conjoined balloon.
+priv fn disjoint(move detections: Vec<Detection>) -> Vec<Detection> {
+    let lettering: Vec<u64> = [i for i in 0..detections.len() if detections[i].label.is_lettering()]
+    lettering.sort_by { a, b => pix.order(detections[a].bbox.area().to_f64(), detections[b].bbox.area().to_f64()) }
+    for rank in 0..lettering.len() {
+        let small = lettering[rank]
+        let bbox = detections[small].bbox
+        for next in rank + 1..lettering.len() {
+            let large = lettering[next]
+            let other = detections[large].bbox
+            let (at, size) = (detections[large].mask.x, detections[large].mask.g.w)
+            for i in 0..detections[large].mask.g.data.len() {
+                if detections[large].mask.g.data[i] == 0 { continue }
+                let (x, y) = (at + i % size, detections[large].mask.y + i / size)
+                if !detections[small].mask.contains(x, y) { continue }
+                if beyond(other, x, y) < beyond(bbox, x, y) {
+                    let (mx, my) = (x - detections[small].mask.x, y - detections[small].mask.y)
+                    detections[small].mask.g.put(mx, my, 0)
+                } else { detections[large].mask.g.data[i] = 0 }
+            }
+        }
+    }
+    detections
+}
+/// How far pixel (`x`, `y`)'s centre lies outside `b`, squared.
+priv fn beyond(b: Box, x: u64, y: u64) -> f32 {
+    let (px, py) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+    let across = (b.x0 - px).max(px - b.x1).max(0.0)
+    let down = (b.y0 - py).max(py - b.y1).max(0.0)
+    across * across + down * down
+}
+
+priv fn detected(label: Label, score: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> Detection { Detection { label, score, bbox: Box { x0, y0, x1, y1 }, mask: no_mask() } }
+/// Glyphs as filled rectangles on a 100 × 100 page.
+priv fn strokes(all: Vec<(u64, u64, u64, u64)>) -> Mask {
+    let g = pix.Grid.filled<u8>(100, 100, 0)
+    for (x0, y0, x1, y1) in all { for y in y0..y1 { for x in x0..x1 { g.put(x, y, 255) } } }
+    Mask { x: 0, y: 0, g }
+}
+
+test "duplicates and nested text give way to the more confident" {
+    let page: Vec<Detection> = [
+        // A balloon's text, a weaker copy, a fragment of it, and a box merging it with an aside.
+        detected(.Text, 0.8, 100.0, 100.0, 200.0, 400.0)
+        detected(.Text, 0.5, 105.0, 100.0, 200.0, 390.0)
+        detected(.Text, 0.4, 150.0, 110.0, 200.0, 300.0)
+        detected(.Text, 0.3, 40.0, 100.0, 200.0, 420.0)
+        // The aside, and the bubble around the balloon's text.
+        detected(.Text, 0.35, 40.0, 300.0, 90.0, 420.0)
+        detected(.Bubble, 0.9, 90.0, 90.0, 210.0, 410.0)
+        // Onomatopoeia and a panel set in other ones stay.
+        detected(.Onomatopoeia, 0.6, 300.0, 100.0, 500.0, 300.0)
+        detected(.Onomatopoeia, 0.5, 320.0, 120.0, 380.0, 200.0)
+        detected(.Panel, 0.9, 0.0, 0.0, 600.0, 500.0)
+        detected(.Panel, 0.8, 300.0, 50.0, 550.0, 350.0)
+    ]
+    let expected: Vec<f32> = [0.8, 0.35, 0.9, 0.6, 0.5, 0.9, 0.8]
+    assert [d.score for d in suppressed(page)] == expected
+}
+
+test "onomatopoeia detected twice merge and nested ones stay" {
+    // A word of two strokes, and its lower stroke scoring higher; another word inside the first's box, in its own glyphs; and
+    // a word beside the first whose mask spills onto its glyphs.
+    let a = detected(.Onomatopoeia, 0.47, 10.0, 10.0, 40.0, 90.0)
+    a.mask = strokes([(10, 10, 40, 40), (10, 60, 40, 90)])
+    let b = detected(.Onomatopoeia, 0.49, 10.0, 55.0, 40.0, 90.0)
+    b.mask = strokes([(10, 60, 40, 90)])
+    let c = detected(.Onomatopoeia, 0.6, 15.0, 45.0, 35.0, 55.0)
+    c.mask = strokes([(15, 45, 35, 55)])
+    let d = detected(.Onomatopoeia, 0.5, 38.0, 10.0, 70.0, 40.0)
+    d.mask = strokes([(10, 10, 40, 40)])
+    let lefts: Vec<f32> = [d.bbox.x0 for d in merged([a, b, c, d])]
+    let expected: Vec<f32> = [15.0, 38.0, 10.0]
+    assert lefts == expected
+}
+
+test "a glyph goes to the text whose box is nearer, or smaller" {
+    // A balloon's text whose box and mask took in the column of a remark beside it, and the remark.
+    let a = detected(.Text, 0.9, 10.0, 10.0, 90.0, 90.0)
+    a.mask = strokes([(10, 10, 90, 90)])
+    let b = detected(.Text, 0.5, 70.0, 5.0, 90.0, 95.0)
+    b.mask = strokes([(70, 5, 90, 95)])
+    let page = disjoint([a, b])
+    assert !page[0].mask.contains(80, 50) && page[0].mask.contains(50, 50) && page[1].mask.contains(80, 50)
+    // A text, and a smaller one under it whose mask took in its last glyphs, in line with its own.
+    let a = detected(.Text, 0.9, 10.0, 5.0, 40.0, 55.0)
+    a.mask = strokes([(10, 5, 40, 58)])
+    let b = detected(.Text, 0.9, 10.0, 70.0, 40.0, 95.0)
+    b.mask = strokes([(10, 40, 40, 95)])
+    let page = disjoint([a, b])
+    for y in [45u64, 57] { assert page[0].mask.contains(20, y) && !page[1].mask.contains(20, y) }
+    assert page[1].mask.contains(20, 60) && page[1].mask.contains(20, 80)
+}

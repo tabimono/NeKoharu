@@ -1,0 +1,85 @@
+/// Recognition: each block's source wording, read from the scan inside its source's frame, with the glyphs of the page's other
+/// blocks there blanked in the crop's median colour: a frame can reach over a neighbour's lettering, which would be read as
+/// this block's. One call reads every page a task holds, but for PaddleOCR-VL, which reads a block at a time.
+namespace pipeline
+
+/// The recognizers, by id in the settings.
+@derive(Copy, Eq, std.Hash, std.Json) @std.Json(rename_all: "kebab-case") pub enum Recognizer { MangaOcrAr, BaberuOcr, HayaiOcr, PaddleOcrVl }
+pub fn Recognizer.name(r: Recognizer) -> str { match r { .MangaOcrAr => "Manga OCR AR", .BaberuOcr => "Baberu OCR", .HayaiOcr => "Hayai OCR", .PaddleOcrVl => "PaddleOCR-VL" } }
+/// The language it reads, as a BCP 47 tag: `und` for one that reads several and doesn't say which.
+priv fn Recognizer.language(r: Recognizer) -> str { match r { .MangaOcrAr | .BaberuOcr => "ja", .HayaiOcr | .PaddleOcrVl => "und" } }
+
+@derive(Eq, Default, std.Json) pub struct RecognizerConfig { pub model: Recognizer = .HayaiOcr }
+
+/// Each of the page's blocks the run works on, and the scan inside its source's frame.
+pub fn block_crops(s: scene.Session, id: scene.Id, only: Option<Vec<scene.Id>>) -> Vec<(scene.Id, pix.Grid<pix.Rgb>)> needs { native.C } fails { scene.Error } {
+    let out: Vec<(scene.Id, pix.Grid<pix.Rgb>)> = []
+    let .Some(picture) = scan(s, id)? else { return out }
+    let .Some(page) = s.project.page(id) else { return out }
+    let masks: Vec<(scene.Id, scene.Rect, Vec<u8>)> = []
+    for (block, b) in page.blocks() {
+        if (try s.coverage(b.mask, picture.w.to_u32(), picture.h.to_u32())) is .Ok(.Some((rect, mask))) { masks.push((block, rect, mask)) }
+    }
+    for (block, b) in blocks(page, only) {
+        let .Some(bounds) = b.source.bounds() else { continue }
+        let .Some(rect) = covering(bounds, picture.w, picture.h) else { continue }
+        let crop = cut(picture, rect)
+        blank(mut crop, rect, block, masks)
+        out.push((block, crop))
+    }
+    out
+}
+
+/// Blanks in `crop`, the scan over `r`, the pixels of the other blocks' `masks` that block `own`'s mask doesn't hold, in the
+/// crop's median colour.
+priv fn blank(mut crop: pix.Grid<pix.Rgb>, r: scene.Rect, own: scene.Id, masks: Vec<(scene.Id, scene.Rect, Vec<u8>)>) {
+    let color = median(crop.data)
+    let others = pix.Grid.filled<bool>(crop.w, crop.h, false)
+    let mine = others.clone()
+    for (id, at, mask) in masks {
+        // Each mask is read only where it lies over the crop.
+        let (left, top) = (at.x - r.x, at.y - r.y)
+        let (x0, x1) = (std.num.max(left, 0), std.num.min(left + at.width.to_i32(), r.width.to_i32()))
+        let (y0, y1) = (std.num.max(top, 0), std.num.min(top + at.height.to_i32(), r.height.to_i32()))
+        for y in y0..std.num.max(y0, y1) { for x in x0..std.num.max(x0, x1) {
+            if mask[(y - top).to_u64() * at.width.to_u64() + (x - left).to_u64()] == 0 { continue }
+            if id == own { mine.put(x.to_u64(), y.to_u64(), true) } else { others.put(x.to_u64(), y.to_u64(), true) }
+        } }
+    }
+    for i in 0..crop.data.len() { if others.data[i] && !mine.data[i] { crop.data[i] = color } }
+}
+/// Each channel's median, the value a sort would put at `len / 2`; white of no colours.
+fn median(colors: Vec<pix.Rgb>) -> pix.Rgb {
+    let counts: Vec<u64> = Vec.filled(768, 0)
+    for c in colors {
+        counts[c.r.to_u64()] += 1
+        counts[256 + c.g.to_u64()] += 1
+        counts[512 + c.b.to_u64()] += 1
+    }
+    let out: [u8; 3] = [255, 255, 255]
+    for channel in 0..3u64 {
+        let seen: u64 = 0
+        for v in 0..256u64 {
+            seen += counts[channel * 256 + v]
+            if seen > colors.len() / 2 {
+                out[channel] = v.to_u8()
+                break
+            }
+        }
+    }
+    pix.Rgb { r: out[0], g: out[1], b: out[2] }
+}
+
+/// The ops writing the `texts` `model` read to their blocks.
+pub fn recognized(page: scene.Page, model: Recognizer, texts: Vec<(scene.Id, str)>) -> Vec<scene.Op> {
+    let ops: Vec<scene.Op> = []
+    for (id, read) in texts {
+        if writable(page, id) is .None { continue }
+        let source = std.json.object()
+        source.push("content", text(read))
+        source.push("language", text(model.language()))
+        ops.push(scene.Op.UpdateLayer { layer: id.text(), patch: pair("source", source.finish()) })
+        ops.push(scene.Op.SetAttribute { layer: id.text(), space: "c2pa", key: "ocr", value: action("c2pa.created", model.name(), .None) })
+    }
+    ops
+}

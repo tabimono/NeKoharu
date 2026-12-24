@@ -80,3 +80,5 @@ Koharu is a local-first manga translator: a Rust workspace with a TypeScript int
 - HarfBuzz is built in the image with FreeType support, since the distribution's is older and sets text differently.
 - `vendor/ui` is a patched copy. Its loop is run by `src/app/main.blood` itself, because a closure that needs services can't pass through `Window.run_with`.
 - Test windows only in a headless compositor, never on the desktop someone is working at. A virtual pointer or keyboard has to stay plugged in for the whole test; one made per click is gone before the app sees it.
+- The reference's libtorch needs glibc 2.43, so models run on the host, not in the image; hide ROCm from it, which crashes on this machine's card. Give a model a page's crops at most at once, or it runs out of memory.
+- Pages are read with `pix.jpeg`, not the `image` package's decoder: a few levels' difference moves the detector's boxes.

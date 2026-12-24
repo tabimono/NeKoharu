@@ -1,0 +1,274 @@
+/// Telea's inpainting by fast marching, ported from OpenCV 4.13.0's `cv::inpaint` with `INPAINT_TELEA` on 8-bit, 3-channel
+/// images: <https://github.com/opencv/opencv/blob/fe38fc608f6acb8b68953438a62305d8318f4fcd/modules/photo/src/inpaint.cpp>
+///
+/// It keeps OpenCV's arithmetic, its queue's order, and its quirks, such as the image gradient's doubled central difference and
+/// its row offset, so it gives OpenCV's result on the same input. The flags and arrival times carry OpenCV's one-pixel border,
+/// and the image is read one pixel in from them.
+namespace pipeline
+
+// The file it's ported from carries this notice, which its license asks a
+// redistribution of its source to keep:
+//
+//                        Intel License Agreement
+//                For Open Source Computer Vision Library
+//
+// Copyright (C) 2000, Intel Corporation, all rights reserved.
+// Third party copyrights are property of their respective icvers.
+//
+// Redistribution and use in source and binary forms, with or without modification,
+// are permitted provided that the following conditions are met:
+//
+//   * Redistribution's of source code must retain the above copyright notice,
+//     this list of conditions and the following disclaimer.
+//
+//   * Redistribution's in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * The name of Intel Corporation may not be used to endorse or promote products
+//     derived from this software without specific prior written permission.
+//
+// This software is provided by the copyright holders and contributors "as is" and
+// any express or implied warranties, including, but not limited to, the implied
+// warranties of merchantability and fitness for a particular purpose are disclaimed.
+// In no event shall the Intel Corporation or contributors be liable for any direct,
+// indirect, incidental, special, exemplary, or consequential damages
+// (including, but not limited to, procurement of substitute goods or services;
+// loss of use, data, or profits; or business interruption) however caused
+// and on any theory of liability, whether in contract, strict liability,
+// or tort (including negligence or otherwise) arising in any way out of
+// the use of this software, even if advised of the possibility of such damage.
+
+/// Known outside the narrow band, the narrow band, unknown, and known but marked while the outer distances are computed.
+priv const KNOWN: u8 = 0
+priv const BAND: u8 = 1
+priv const INSIDE: u8 = 2
+priv const CHANGE: u8 = 3
+
+/// `picture` with the pixels `mask` marks filled from the known pixels within `range` of each.
+fn telea(picture: pix.Grid<pix.Rgb>, mask: pix.Grid<u8>, range: i64) -> pix.Grid<pix.Rgb> {
+    let (cols, rows) = (picture.w + 2, picture.h + 2)
+    // `COPY_MASK_BORDER1_C1` then `SET_BORDER1_C1(mask, 0)`.
+    let unknown = pix.Grid.filled<u8>(cols, rows, KNOWN)
+    for y in 0..mask.h { for x in 0..mask.w { if mask.at(x, y) != 0 { unknown.put(x + 1, y + 1, INSIDE) } } }
+
+    let m = March { w: cols, h: rows, flags: Vec.filled(cols * rows, KNOWN), times: Vec.filled(cols * rows, 1.0e6) }
+    let band = less(cross(unknown), unknown)
+    bare_border(mut band)
+    let heap = Queue {}
+    heap.add(band)
+    for i in 0..band.data.len() {
+        if band.data[i] != 0 {
+            m.flags[i] = BAND
+            m.times[i] = 0.0
+        }
+        if unknown.data[i] != 0 { m.flags[i] = INSIDE }
+    }
+
+    // The arrival times outside the band, within `range`, negated.
+    let outside = less(square(unknown, range), unknown)
+    let outer = Queue {}
+    outer.add(band)
+    outside = less(outside, band)
+    bare_border(mut outside)
+    let flags = std.mem.replace(mut m.flags, outside.data)
+    m.outward(mut outer)
+    m.flags = flags
+
+    let out = picture.clone()
+    m.fill(mut out, range, mut heap)
+    out
+}
+
+/// `subtract`: saturating, as on `uchar`.
+priv fn less(a: pix.Grid<u8>, b: pix.Grid<u8>) -> pix.Grid<u8> { pix.Grid<u8> { w: a.w, h: a.h, data: [if a.data[i] > b.data[i] { a.data[i] - b.data[i] } else { 0 } for i in 0..a.data.len()] } }
+/// `SET_BORDER1_C1` with 0.
+priv fn bare_border(mut g: pix.Grid<u8>) {
+    for x in 0..g.w {
+        g.put(x, 0, 0)
+        g.put(x, g.h - 1, 0)
+    }
+    for y in 0..g.h {
+        g.put(0, y, 0)
+        g.put(g.w - 1, y, 0)
+    }
+}
+/// `cv::dilate` with a 3 × 3 cross: what lies outside adds nothing.
+priv fn cross(g: pix.Grid<u8>) -> pix.Grid<u8> {
+    let out = g.clone()
+    for y in 0..g.h { for x in 0..g.w {
+        let v = g.at(x, y)
+        if y > 0 { v = std.num.max(v, g.at(x, y - 1)) }
+        if y + 1 < g.h { v = std.num.max(v, g.at(x, y + 1)) }
+        if x > 0 { v = std.num.max(v, g.at(x - 1, y)) }
+        if x + 1 < g.w { v = std.num.max(v, g.at(x + 1, y)) }
+        out.put(x, y, v)
+    } }
+    out
+}
+/// `cv::dilate` with a square `2 * range + 1` a side, separably.
+priv fn square(g: pix.Grid<u8>, range: i64) -> pix.Grid<u8> {
+    let by = range.to_u64()
+    let rows = g.clone()
+    for y in 0..g.h { for x in 0..g.w {
+        let v: u8 = 0
+        for l in (if x > by { x - by } else { 0 })..std.num.min(x + by + 1, g.w) { v = std.num.max(v, g.at(l, y)) }
+        rows.put(x, y, v)
+    } }
+    let out = g.clone()
+    for y in 0..g.h { for x in 0..g.w {
+        let v: u8 = 0
+        for k in (if y > by { y - by } else { 0 })..std.num.min(y + by + 1, g.h) { v = std.num.max(v, rows.at(x, k)) }
+        out.put(x, y, v)
+    } }
+    out
+}
+
+/// A queue entry: its arrival time, its pixel, and when it was pushed, `CvHeapElem`. The earliest time comes first and, among
+/// equal times, the first pushed.
+@derive(Copy) priv struct Arrival { time: f32, at: u64, order: u64 }
+priv fn Arrival.before(a: Arrival, b: Arrival) -> bool { a.time < b.time || a.time == b.time && a.order < b.order }
+/// `CvPriorityQueueFloat`, as a binary heap.
+priv struct Queue { heap: Vec<Arrival> = [], next: u64 = 0 }
+/// Every nonzero pixel, in raster order, at time 0.
+priv fn Queue.add(mut q: Queue, g: pix.Grid<u8>) { for i in 0..g.data.len() { if g.data[i] != 0 { q.push(i, 0.0) } } }
+priv fn Queue.push(mut q: Queue, at: u64, time: f32) {
+    let i = q.heap.len()
+    q.heap.push(Arrival { time, at, order: q.next })
+    q.next += 1
+    while i > 0 && q.heap[i].before(q.heap[(i - 1) / 2]) {
+        let up = (i - 1) / 2
+        let held = q.heap[i]
+        q.heap[i] = q.heap[up]
+        q.heap[up] = held
+        i = up
+    }
+}
+priv fn Queue.pop(mut q: Queue) -> Option<u64> {
+    if q.heap.len() == 0 { return .None }
+    let first = q.heap[0]
+    let n = q.heap.len() - 1
+    q.heap[0] = q.heap[n]
+    q.heap.truncate(n)
+    let i: u64 = 0
+    loop {
+        let least = i
+        for child in 2 * i + 1..std.num.min(2 * i + 3, std.num.max(n, 2 * i + 1)) { if q.heap[child].before(q.heap[least]) { least = child } }
+        if least == i { break }
+        let held = q.heap[i]
+        q.heap[i] = q.heap[least]
+        q.heap[least] = held
+        i = least
+    }
+    .Some(first.at)
+}
+
+/// The bordered grid's flags and arrival times.
+priv struct March { w: u64, h: u64, flags: Vec<u8>, times: Vec<f32> }
+
+/// `FastMarching_solve`.
+priv fn March.solve(m: March, p: u64, q: u64) -> f32 {
+    let (a11, a22) = (m.times[p].to_f64(), m.times[q].to_f64())
+    let least = a11.min(a22)
+    let (known1, known2) = (m.flags[p] != INSIDE, m.flags[q] != INSIDE)
+    (if known1 && known2 {
+        if (a11 - a22).abs() >= 1.0 { 1.0 + least } else { (a11 + a22 + (2.0 - (a11 - a22) * (a11 - a22)).sqrt()) * 0.5 }
+    } else if known1 { 1.0 + a11 } else if known2 { 1.0 + a22 } else { 1.0 + least }).to_f32()
+}
+/// OpenCV's `MIN` on floats.
+priv fn smaller(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+/// `min4` of the four quadrants' solutions at `at`.
+priv fn March.arrival(m: March, at: u64) -> f32 {
+    let (up, down, left, right) = (at - m.w, at + m.w, at - 1, at + 1)
+    smaller(smaller(m.solve(up, left), m.solve(down, left)), smaller(m.solve(up, right), m.solve(down, right)))
+}
+/// The 4-neighbours of a pixel that aren't on the border, in OpenCV's order: up, left, down, right.
+priv fn March.neighbours(m: March, at: u64) -> Vec<u64> {
+    let (x, y) = (at % m.w, at / m.w)
+    let out: Vec<u64> = []
+    if y > 1 && x > 0 && x < m.w - 1 { out.push(at - m.w) }
+    if x > 1 && y > 0 && y < m.h - 1 { out.push(at - 1) }
+    if y + 1 < m.h - 1 && x > 0 && x < m.w - 1 { out.push(at + m.w) }
+    if x + 1 < m.w - 1 && y > 0 && y < m.h - 1 { out.push(at + 1) }
+    out
+}
+/// `icvCalcFMM`, negated. OpenCV's own bounds let the last row and column through, which hold no unknown pixel.
+priv fn March.outward(mut m: March, mut heap: Queue) {
+    while heap.pop() is .Some(at) {
+        m.flags[at] = CHANGE
+        for q in m.neighbours(at) {
+            if m.flags[q] != INSIDE { continue }
+            let time = m.arrival(q)
+            m.times[q] = time
+            m.flags[q] = BAND
+            heap.push(q, time)
+        }
+    }
+    for i in 0..m.flags.len() { if m.flags[i] == CHANGE { m.times[i] = 0.0 - m.times[i] } }
+}
+
+/// The arrival times' central or one-sided difference along an axis.
+priv fn slope(next_known: bool, last_known: bool, next: f32, here: f32, last: f32) -> f32 {
+    if next_known && last_known { (next - last) * 0.5 } else if next_known { next - here } else if last_known { here - last } else { 0.0 }
+}
+/// `icvTeleaInpaintFMM`, three-channel.
+priv fn March.fill(mut m: March, mut out: pix.Grid<pix.Rgb>, range: i64, mut heap: Queue) {
+    let (rows, cols) = (m.h.to_i64(), m.w.to_i64())
+    while heap.pop() is .Some(from) {
+        m.flags[from] = KNOWN
+        for at in m.neighbours(from) {
+            if m.flags[at] != INSIDE { continue }
+            let time = m.arrival(at)
+            m.times[at] = time
+            let (i, j) = ((at / m.w).to_i64(), (at % m.w).to_i64())
+            let grad_x = slope(m.flags[at + 1] != INSIDE, m.flags[at - 1] != INSIDE, m.times[at + 1], time, m.times[at - 1])
+            let grad_y = slope(m.flags[at + m.w] != INSIDE, m.flags[at - m.w] != INSIDE, m.times[at + m.w], time, m.times[at - m.w])
+            let zero: [f32; 3] = [0.0, 0.0, 0.0]
+            let (jx, jy, ia) = (zero, zero, zero)
+            let s: [f32; 3] = [1.0e-20, 1.0e-20, 1.0e-20]
+            for k in std.num.max(i - range, 1i64)..std.num.min(i + range + 1, rows - 1) {
+                let km = k - 1 + (if k == 1 { 1i64 } else { 0i64 })
+                let kp = k - 1 - (if k == rows - 2 { 1i64 } else { 0i64 })
+                for l in std.num.max(j - range, 1i64)..std.num.min(j + range + 1, cols - 1) {
+                    let q = (k * cols + l).to_u64()
+                    if m.flags[q] == INSIDE || (l - j) * (l - j) + (k - i) * (k - i) > range * range { continue }
+                    let lm = l - 1 + (if l == 1 { 1i64 } else { 0i64 })
+                    let lp = l - 1 - (if l == cols - 2 { 1i64 } else { 0i64 })
+                    let (rx, ry) = ((j - l).to_f32(), (i - k).to_f32())
+                    let length = (rx * rx + ry * ry).to_f64()
+                    let near = (1.0 / (length * length.sqrt())).to_f32()
+                    let one: f32 = 1.0
+                    let level = (1.0 / (one + (m.times[q] - time).abs()).to_f64()).to_f32()
+                    let along = rx * grad_x + ry * grad_y
+                    if along.abs().to_f64() <= 0.01 { along = 0.000001 }
+                    let weight = (near * level * along).abs()
+                    let (east, west, south, north) = (m.flags[q + 1] != INSIDE, m.flags[q - 1] != INSIDE, m.flags[q + m.w] != INSIDE, m.flags[q - m.w] != INSIDE)
+                    for c in 0..3u64 {
+                        let gx: f32 = if east && west { (level_of(out, km, lp + 1, c) - level_of(out, km, lm - 1, c)).to_f32() * 2.0 }
+                            else if east { (level_of(out, km, lp + 1, c) - level_of(out, km, lm, c)).to_f32() }
+                            else if west { (level_of(out, km, lp, c) - level_of(out, km, lm - 1, c)).to_f32() }
+                            else { 0.0 }
+                        let gy: f32 = if south && north { (level_of(out, kp + 1, lm, c) - level_of(out, km - 1, lm, c)).to_f32() * 2.0 }
+                            else if south { (level_of(out, kp + 1, lm, c) - level_of(out, km, lm, c)).to_f32() }
+                            else if north { (level_of(out, kp, lm, c) - level_of(out, km - 1, lm, c)).to_f32() }
+                            else { 0.0 }
+                        ia[c] = ia[c] + weight * level_of(out, k - 1, l - 1, c).to_f32()
+                        jx[c] = jx[c] - weight * (gx * rx)
+                        jy[c] = jy[c] - weight * (gy * ry)
+                        s[c] = s[c] + weight
+                    }
+                }
+            }
+            let own: [u8; 3] = [0, 0, 0]
+            for c in 0..3u64 {
+                let v = ia[c] / s[c] + (jx[c] + jy[c]) / ((jx[c] * jx[c] + jy[c] * jy[c]).sqrt() + 1.0e-20)
+                // `saturate_cast<uchar>(val + 0.5)`, which rounds the double half to even.
+                own[c] = (v.to_f64() + 0.5).round_ties_even().max(0.0).min(255.0).to_u8()
+            }
+            out.put((j - 1).to_u64(), (i - 1).to_u64(), pix.Rgb { r: own[0], g: own[1], b: own[2] })
+            m.flags[at] = BAND
+            heap.push(at, time)
+        }
+    }
+}
+priv fn level_of(g: pix.Grid<pix.Rgb>, row: i64, col: i64, c: u64) -> i32 { g.at(col.to_u64(), row.to_u64()).channel(c).to_i32() }

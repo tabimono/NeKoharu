@@ -1,8 +1,24 @@
 namespace compare
 
-pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random } {
     let args = std.os.args()
-    provide { native.C } {
+    provide { native.C, native.Torch } {
+    if args[0] == "layout" {
+        layouts_match(args[1], args[2])
+        return
+    }
+    if args[0] == "pictures" {
+        pictures_match(args[1], args[2])
+        return
+    }
+    if args[0] == "stages" {
+        stages_match(args[1], args[2], args[3])
+        return
+    }
+    if args[0] == "models" {
+        models_match(args[1], args[2], args[3])
+        return
+    }
     try { compare(args[0])? } catch {
         e => std.sys.Stdio.eprintln("$e")
     }

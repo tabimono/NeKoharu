@@ -1,0 +1,120 @@
+/// The page stages end to end against the reference: `compare stages KHR STORE FOLDER`, with KHR the project the reference's
+/// `run` example made of its images, and FOLDER an empty one for this app's own project of the same images.
+namespace compare
+
+pub fn stages_match(path: str, store: str, folder: str) needs { native.Torch, native.C, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
+    try {
+        open_torch(store)?
+        let want = scene.Session.open(path, scene.Meta {})?
+        let have = scene.Session.create("$folder/have.khr", want.project.meta.clone())?
+        for i in 0..want.project.order.len() {
+            let .Some(p) = want.project.page(want.project.order[i]) else { continue }
+            let .Some(b) = p.background else { continue }
+            let bytes = want.file(b.file)?
+            let _ = have.edit("Import", [scene.Op.AddFile { bytes }, scene.Op.AddPage { id: "", index: i, size: .None, background: .Some(b.file), within: b.r#region, name: p.name.clone() }])?
+        }
+        let pages = have.project.order.clone()
+        found_on(mut have, pages, store)?
+        read_on(mut have, pages, store)?
+        cleaned_on(mut have, pages, store)?
+        let (same, all): (u64, u64) = (0, 0)
+        for i in 0..pages.len() {
+            let (.Some(a), .Some(b)) = (want.project.page(want.project.order[i]), have.project.page(pages[i])) else { continue }
+            let (theirs, ours) = (flat_layers(a.layers), flat_layers(b.layers))
+            all += std.num.max(theirs.len(), ours.len())
+            for n in 0..std.num.min(theirs.len(), ours.len()) {
+                let (p, q) = (told_layer(theirs[n]), told_layer(ours[n]))
+                let off = pixels_apart(want, theirs[n], have, ours[n])?
+                if lines_alike(p, q, 0.011) && off.is_empty() { same += 1 } else { std.sys.Stdio.eprintln("page $i layer $n $off\n  want $p\n  have $q") }
+            }
+        }
+        std.sys.Stdio.eprintln("$same of $all layers alike")
+        want.close()
+        have.close()
+    } catch {
+        native.Failed { message, .. } => std.sys.Stdio.eprintln(message)
+        std.json.Bad { .. } => std.sys.Stdio.eprintln("a model's file isn't what it should be")
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("a file can't be read")
+        e => std.sys.Stdio.eprintln("$e")
+    }
+}
+priv fn found_on(mut s: scene.Session, pages: Vec<scene.Id>, store: str) needs { native.Torch, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.json.Bad, std.sys.IoError, scene.Error } {
+    let at = snapshot(store, layout.REPOSITORY, layout.REVISION)
+    let detector = layout.Detector.load(std.sys.Fs.read_text("$at/config.json") ?? "", "$at/model.safetensors", native.CPU, native.FLOAT)?
+    let config = pipeline.DetectorConfig {}
+    for id in pages {
+        let .Some(picture) = pipeline.scan(s, id)? else { continue }
+        let found = pipeline.detected(detector.run(picture, config.over(detector.thresholds))?, picture, config)
+        let ops = if s.project.page(id) is .Some(page) { found.ops(page, [], config.model.name()) } else { [] }
+        let _ = s.edit("detect", ops)?
+    }
+    detector.drop()
+}
+priv fn read_on(mut s: scene.Session, pages: Vec<scene.Id>, store: str) needs { native.Torch, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.json.Bad, std.sys.IoError, scene.Error } {
+    let at = snapshot(store, ocr.HAYAI_REPOSITORY, ocr.HAYAI_REVISION)
+    let m = ocr.Hayai.load(std.sys.Fs.read_text("$at/config.json") ?? "", std.sys.Fs.read_text("$at/tokenizer.json") ?? "", "$at/model.safetensors", native.CPU, native.FLOAT)?
+    for id in pages {
+        let crops = pipeline.block_crops(s, id, .None)?
+        let texts = m.read([c.1.clone() for c in crops])?
+        let ops = if s.project.page(id) is .Some(page) { pipeline.recognized(page, .HayaiOcr, [(crops[i].0, texts[i].clone()) for i in 0..texts.len()]) } else { [] }
+        let _ = s.edit("recognize", ops)?
+    }
+    m.drop()
+}
+priv fn cleaned_on(mut s: scene.Session, pages: Vec<scene.Id>, store: str) needs { native.Torch, native.C, std.sys.Clock, std.sys.Random } fails { native.Failed, scene.Error } {
+    let m = inpaint.Lama.load("${snapshot(store, inpaint.LAMA_REPOSITORY, inpaint.LAMA_REVISION)}/lama-manga.safetensors", native.CPU, native.FLOAT)?
+    let config = pipeline.InpainterConfig {}
+    for id in pages {
+        let .Some(work) = pipeline.cleaning(s, id, .None)? else { continue }
+        for window in work.windows(config.model) {
+            let .Some((picture, mask)) = work.shown(window) else { continue }
+            work.paste(window, config.model, m.run(picture, mask)?)
+        }
+        let ops = if s.project.page(id) is .Some(page) { work.ops(page, config.model, config.prompt) } else { [] }
+        let _ = s.edit("inpaint", ops)?
+    }
+    m.drop()
+}
+
+/// Every layer, a block's parts after it, without what's inside each.
+priv fn flat_layers(layers: Vec<scene.Layer>) -> Vec<scene.Layer> {
+    let out: Vec<scene.Layer> = []
+    for l in layers {
+        out.push(scene.Layer { head: l.head.clone(), content: l.content.clone() })
+        for inner in flat_layers(l.children) { out.push(inner.clone()) }
+    }
+    out
+}
+/// The layer's JSON as words, without its ids.
+priv fn told_layer(l: scene.Layer) -> str {
+    let own = l.clone()
+    own.head.id = scene.Id.none()
+    if l.content is .Block(b) {
+        let block = b.get()
+        block.mask.head.id = scene.Id.none()
+        block.cleanup.head.id = scene.Id.none()
+        own.content = scene.Content.Block(Box.new(block))
+    }
+    std.json.encode(own).replace(":", ",").replace("{", ",").replace("}", ",")
+}
+/// How far a block's pictures are from the reference's; empty when they're alike.
+priv fn pixels_apart(want: scene.Session, a: scene.Layer, have: scene.Session, b: scene.Layer) -> str needs { native.C } fails { scene.Error } {
+    let (.Block(p), .Block(q)) = (a.content.clone(), b.content.clone()) else { return "" }
+    let out: Vec<str> = []
+    for (name, x, y, format) in [("mask", p.view().mask.head.id, q.view().mask.head.id, scene.PixelFormat.Gray8), ("clean-up", p.view().cleanup.head.id, q.view().cleanup.head.id, scene.PixelFormat.Rgba8)] {
+        let places: Vec<(i32, i32)> = []
+        for tiles in [want.project.tiles.get_cloned(x) ?? Map.new(), have.project.tiles.get_cloned(y) ?? Map.new()] { for at in tiles.keys() { if !places.contains(at) { places.push(at) } } }
+        let (off, most): (u64, u8) = (0, 0)
+        for (tx, ty) in places {
+            let bare: Vec<u8> = Vec.filled(4096 * format.bytes(), 0)
+            let theirs = if want.tile(x, format, tx, ty)? is .Some(t) { t.pixels.clone() } else { bare.clone() }
+            let ours = if have.tile(y, format, tx, ty)? is .Some(t) { t.pixels.clone() } else { bare }
+            for i in 0..theirs.len() { if theirs[i] != ours[i] {
+                off += 1
+                most = std.num.max(most, pix.apart(theirs[i], ours[i]))
+            } }
+        }
+        if off > 0 { out.push("$name: $off values differ by $most at most;") }
+    }
+    std.text.join(out, " ")
+}

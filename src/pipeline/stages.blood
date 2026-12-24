@@ -1,0 +1,121 @@
+/// What every stage reads of a page, and how it records what a model did.
+namespace pipeline
+
+/// The app's version, which a model's record names.
+pub const VERSION: str = "0.128.0"
+
+@derive(Copy, Eq, Ord, std.Hash, std.Json) @std.Json(rename_all: "snake_case") pub enum Stage { Detect, Recognize, Inpaint, Translate }
+
+/// The page's scan, or the region of it the page shows; `None` when the page is gone or has no scan.
+pub fn scan(s: scene.Session, page: scene.Id) -> Option<pix.Grid<pix.Rgb>> needs { native.C } fails { scene.Error } {
+    let .Some(held) = s.project.page(page) else { return .None }
+    let .Some(background) = held.background else { return .None }
+    let bytes = s.file(background.file)?
+    let .Some(whole) = pictured(bytes) else { fail scene.Error.Rejected("file ${background.file} is not a supported image") }
+    let .Some(r) = background.r#region else { return .Some(whole) }
+    .Some(cut(whole, r))
+}
+/// An image file's pixels, its transparency dropped; `None` when it isn't one this reads.
+pub fn pictured(bytes: Vec<u8>) -> Option<pix.Grid<pix.Rgb>> {
+    if pix.jpeg(bytes.view_of()) is .Some(g) { return .Some(g) }
+    let own = (try image.decode(bytes, image.Caps { max_pixels: 1 << 28 })).ok()?
+    let count = own.w.to_u64() * own.h.to_u64()
+    .Some(pix.Grid { w: own.w.to_u64(), h: own.h.to_u64(), data: [pix.Rgb { r: own.pixels[4 * i], g: own.pixels[4 * i + 1], b: own.pixels[4 * i + 2] } for i in 0..count] })
+}
+/// The pixels of `g` in `r`, which lies inside it.
+fn cut<T: std.Clone>(g: pix.Grid<T>, r: scene.Rect) -> pix.Grid<T> { g.crop(r.x.to_u64(), r.y.to_u64(), r.width.to_u64(), r.height.to_u64()) }
+
+/// The blocks a run works on, in reading order: the page's, or those of them in `only`, but none locked or in a locked
+/// layer, which a run leaves as they are.
+pub fn blocks(page: scene.Page, only: Option<Vec<scene.Id>>) -> Vec<(scene.Id, scene.Block)> {
+    [b.clone() for b in page.blocks() if page.locked_at(b.0) is .None && (only is .None || only is .Some(ids) && ids.contains(b.0))]
+}
+/// Block `id` as the page holds it when a stage writes, if it's still there and neither it nor a layer it's in is locked: a
+/// lock can come on while the stage runs, and the scene refuses a page's whole edit for one locked write.
+pub fn writable(page: scene.Page, id: scene.Id) -> Option<scene.Block> {
+    if page.locked_at(id) is .Some(_) { return .None }
+    let .Some(layer) = page.layer(id) else { return .None }
+    if layer.content is .Block(b) { .Some(b.get()) } else { .None }
+}
+
+fn text(t: str) -> std.json.Value { scene.value_of(std.json.encode(t)) }
+fn number(x: f64) -> std.json.Value { scene.value_of(std.json.encode(x)) }
+
+/// A model's record of what it did, in C2PA's vocabulary.
+pub fn action(did: str, model: str, parameters: Option<std.json.Value>) -> std.json.Value {
+    let agent = std.json.object()
+    agent.push("name", text(model))
+    agent.push("version", text(VERSION))
+    let out = std.json.object()
+    out.push("action", text(did))
+    out.push("softwareAgent", agent.finish())
+    out.push("digitalSourceType", text("http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia"))
+    if parameters is .Some(p) { out.push("parameters", p) }
+    out.finish()
+}
+/// An object of one value.
+fn pair(key: str, value: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    out.push(key, value)
+    out.finish()
+}
+
+/// The pixels `r` touches on a `w` by `h` page; `None` when it touches none.
+fn covering(r: geom.Rect, w: u64, h: u64) -> Option<scene.Rect> {
+    let (x0, y0) = (r.x0.floor().max(0.0), r.y0.floor().max(0.0))
+    let (x1, y1) = (r.x1.ceil().max(0.0).min(w.to_f64()), r.y1.ceil().max(0.0).min(h.to_f64()))
+    if !(x1 > x0 && y1 > y0) { return .None }
+    .Some(scene.Rect { x: x0.to_i32(), y: y0.to_i32(), width: (x1 - x0).to_u32(), height: (y1 - y0).to_u32() })
+}
+
+/// The pixels of `r` whose centres `outline` holds, a row at a time.
+fn held(outline: geom.Path, r: scene.Rect) -> pix.Grid<u8> {
+    let (w, h) = (r.width.to_u64(), r.height.to_u64())
+    let (left, above) = (r.x.to_f64(), r.y.to_f64())
+    // Where the outline crosses each row's middle, and which way.
+    let crossings: Vec<Vec<(f64, i64)>> = Vec.filled(h, [])
+    for line in outline.flatten(0.1) {
+        let a = line[line.len() - 1]
+        for b in line {
+            let (from, to) = (a, b)
+            a = b
+            let down = from.y < to.y
+            let (top, bottom) = if down { (from, to) } else { (to, from) }
+            let first = (top.y - above - 0.5).ceil().max(0.0).to_u64()
+            let end = std.num.min((bottom.y - above - 0.5).ceil().max(0.0).to_u64(), h)
+            for at in first..std.num.max(first, end) {
+                let y = above + at.to_f64() + 0.5
+                let x = top.x + (bottom.x - top.x) * (y - top.y) / (bottom.y - top.y)
+                crossings[at].push((x - left, if down { 1 } else { -1 }))
+            }
+        }
+    }
+    let out = pix.Grid.filled<u8>(w, h, 0)
+    for y in 0..h {
+        let row = crossings[y].clone()
+        row.sort_by({ p, q => pix.order(p.0, q.0) })
+        let winding: i64 = 0
+        for i in 1..std.num.max(row.len(), 1) {
+            winding += row[i - 1].1
+            if winding == 0 { continue }
+            let (from, to) = (column(row[i - 1].0, w), column(row[i].0, w))
+            for x in from..std.num.max(from, to) { out.put(x, y, 255) }
+        }
+    }
+    out
+}
+priv fn column(x: f64, w: u64) -> u64 { (x - 0.5).ceil().max(0.0).min(w.to_f64()).to_u64() }
+
+/// The page pixels `mask`, over `r`, sets.
+fn masked(r: scene.Rect, mask: pix.Grid<u8>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for i in 0..mask.data.len() { if mask.data[i] != 0 { out.push((r.x.to_u64() + i % mask.w, r.y.to_u64() + i / mask.w)) } }
+    out
+}
+/// Whether the page pixel at `x`, `y` is in `r`.
+fn inside(r: scene.Rect, x: u64, y: u64) -> bool {
+    let (x, y) = (x.to_i64(), y.to_i64())
+    x >= r.x.to_i64() && x < r.x.to_i64() + r.width.to_i64() && y >= r.y.to_i64() && y < r.y.to_i64() + r.height.to_i64()
+}
+/// `mask`, over `r`, set on `target`.
+fn stamp(mut target: pix.Grid<u8>, r: scene.Rect, mask: pix.Grid<u8>) { for (x, y) in masked(r, mask) { target.put(x, y, 255) } }

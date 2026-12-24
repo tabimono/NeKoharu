@@ -532,3 +532,6 @@ int64_t kh_font_outline(int64_t font, uint32_t glyph) {
   hb_font_draw_glyph((hb_font_t *)(intptr_t)font, glyph, pen, r);
   return kh_done(r);
 }
+
+/* Whether Unicode has the character as a letter or a number. */
+uint8_t kh_text_letter_or_number(uint32_t c) { return (U_MASK(u_charType((UChar32)c)) & (U_GC_L_MASK | U_GC_N_MASK)) != 0; }

@@ -1,0 +1,46 @@
+/// Blurs and gradients, as imageproc 0.27 computes them.
+namespace pix
+
+/// A Gaussian blur, each pass cut to whole levels.
+pub fn blurred(g: Grid<u8>, sigma: f32) -> Grid<u8> {
+    let radius = (2.0 * sigma).ceil().to_u64()
+    let kernel: Vec<f32> = Vec.filled(2 * radius + 1, 0.0)
+    for i in 0..radius + 1 {
+        let x = i.to_f32()
+        let v = 1.0 / (sigma * (2.0 * std.f32.PI).sqrt()) * (0.0 - x * x / (2.0 * (sigma * sigma))).exp()
+        kernel[radius + i] = v
+        kernel[radius - i] = v
+    }
+    let sum: f32 = 0.0
+    for v in kernel { sum += v }
+    kernel = [v / sum for v in kernel]
+    pass(pass(g, kernel, true), kernel, false)
+}
+priv fn pass(g: Grid<u8>, kernel: Vec<f32>, across: bool) -> Grid<u8> {
+    let half = (kernel.len() / 2).to_i64()
+    let last = if across { g.w.to_i64() - 1 } else { g.h.to_i64() - 1 }
+    let out: Vec<u8> = Vec.with_capacity(g.data.len())
+    for y in 0..g.h { for x in 0..g.w {
+        let sum: f32 = 0.0
+        for i in 0..kernel.len() {
+            let at = std.num.max(0, std.num.min((if across { x } else { y }).to_i64() + i.to_i64() - half, last)).to_u64()
+            sum += (if across { g.at(at, y) } else { g.at(x, at) }).to_f32() * kernel[i]
+        }
+        out.push(sum.max(0.0).min(255.0).to_u8())
+    } }
+    Grid { w: g.w, h: g.h, data: out }
+}
+
+/// How fast the values grow rightward and downward, by Sobel's kernels.
+pub fn gradients(g: Grid<u8>) -> Vec<(i32, i32)> {
+    let out: Vec<(i32, i32)> = Vec.with_capacity(g.data.len())
+    for y in 0..g.h { for x in 0..g.w {
+        let (up, down) = (if y > 0 { y - 1 } else { 0 }, std.num.min(y + 1, g.h - 1))
+        let (left, right) = (if x > 0 { x - 1 } else { 0 }, std.num.min(x + 1, g.w - 1))
+        let (a, b, c) = (g.at(left, up).to_i32(), g.at(x, up).to_i32(), g.at(right, up).to_i32())
+        let (d, e) = (g.at(left, y).to_i32(), g.at(right, y).to_i32())
+        let (f, i, j) = (g.at(left, down).to_i32(), g.at(x, down).to_i32(), g.at(right, down).to_i32())
+        out.push((c - a + 2 * (e - d) + j - f, f - a + 2 * (i - b) + j - c))
+    } }
+    out
+}

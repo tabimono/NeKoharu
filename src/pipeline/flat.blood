@@ -1,0 +1,242 @@
+/// The fill tiers that rebuild a lettering's surroundings without the inpainting model. Each reads a ring of unmasked pixels
+/// just past the lettering's grown mask, inside its balloon or panel, and the first tier that can rebuild the ring fills the
+/// mask: one colour for plain paper, and Telea's fast marching for a smooth gradient. Everything else goes to the model: a
+/// lettering crossing its balloon's outline, a line or art against it, and screentone, which LaMa redrew cleanly on Give My
+/// Regards to Black Jack where tiles of the page, as Leptonica paints them, had copied art over Blue Archive's colour pages.
+///
+/// Most lettering has one colour all round, told without its balloon. The rest on plain paper is read again around each
+/// separate piece of its mask, since detection can mask a stray piece on other paper or on a balloon's line, and a glyph can
+/// lie against art. What its paper doesn't reach goes to the model alone.
+namespace pipeline
+
+/// How far past the grown mask its surroundings are read.
+priv const RING: u8 = 4
+/// How far inside a balloon's outline its paper is read, past the line.
+priv const EDGE: i64 = 3
+/// The fewest ring pixels a fill is judged from.
+priv const RING_PIXELS: u64 = 16
+/// The most any pixel of the whole ring may stray from its median, in any channel, for the lettering to have one colour all
+/// round.
+priv const PLAIN: u8 = 16
+/// The share of a lettering's mask that must lie inside its balloon.
+priv const INSIDE_BALLOON: f64 = 0.9
+/// The most the ring may stray from its fit, on average, in any channel, to be one colour or a gradient.
+priv const FLAT: f64 = 10.0
+/// A ring pixel this far from its fit, in any channel, is a line or art.
+priv const LINE_CONTRAST: f64 = 64.0
+/// How far Telea reads known pixels around each one it fills.
+priv const RADIUS: i64 = 5
+
+/// Where a lettering sits: its balloon's outline, and its panel's bounds on the page.
+struct Place { balloon: Option<geom.Path> = .None, panel: Option<scene.Rect> = .None }
+
+/// Where a lettering's paper lies: in its balloon, whose pixels of `rect` around the lettering are found once for all its
+/// pieces, or in its panel.
+priv struct Reach { rect: scene.Rect, balloon: Option<pix.Grid<u8>>, panel: Option<scene.Rect> }
+/// Whether the page pixel at `x`, `y` is in the balloon, if there's one.
+priv fn Reach.holds(r: Reach, x: i64, y: i64) -> bool {
+    let .Some(g) = r.balloon else { return true }
+    let (cx, cy) = (x - r.rect.x.to_i64(), y - r.rect.y.to_i64())
+    cx >= 0 && cy >= 0 && cx < g.w.to_i64() && cy < g.h.to_i64() && g.at(cx.to_u64(), cy.to_u64()) != 0
+}
+/// Whether paper is read at the page pixel `x`, `y`: in the balloon, away from its outline, or in the panel.
+priv fn Reach.reads(r: Reach, x: u64, y: u64) -> bool {
+    if r.balloon is .None && r.panel is .Some(p) { return inside(p, x, y) }
+    let (x, y) = (x.to_i64(), y.to_i64())
+    r.holds(x, y) && r.holds(x + EDGE, y) && r.holds(x - EDGE, y) && r.holds(x, y + EDGE) && r.holds(x, y - EDGE)
+}
+
+/// The tier that filled a lettering, as its C2PA action records it.
+@derive(Copy, Eq) enum Fill { Color, Smooth }
+enum Verdict {
+    Filled(Fill)
+    /// What the model redraws, over the lettering's rectangle: its mask, or the part of it no tier could rebuild.
+    Model(pix.Grid<u8>)
+}
+/// What a mask lies on, as the pixels around it tell: a line or art against the mask, or the mask mostly outside its
+/// balloon, is art, and too few pixels to tell leave it unread.
+priv enum Paper { Color(pix.Rgb), Smooth, Art, Unread }
+
+/// A page's scan as the tiers fill it, and every lettering's grown mask.
+struct Sheet { picture: pix.Grid<pix.Rgb>, covered: pix.Grid<u8> }
+
+/// Fills the lettering whose grown mask is `mask` over `rect`, as far as the tiers can rebuild what's around it.
+fn Sheet.fill(mut s: Sheet, rect: scene.Rect, mask: pix.Grid<u8>, place: Place) -> Verdict {
+    let ring = s.around(rect, mask, RING)
+    if s.plain(ring) is .Some(color) {
+        for (x, y) in masked(rect, mask) { s.picture.put(x, y, color) }
+        return .Filled(.Color)
+    }
+    let wide = grown_rect(rect, RING.to_i64() + EDGE, s.picture.w, s.picture.h)
+    let reach = Reach { rect: wide, balloon: if place.balloon is .Some(outline) { .Some(held(outline, wide)) } else { .None }, panel: place.panel }
+    match s.paper(rect, mask, ring, reach) {
+        .Color(color) => s.piecewise(rect, mask, color, reach)
+        .Smooth => {
+            s.smooth(rect, mask)
+            .Filled(.Smooth)
+        }
+        // The mask as it is: the clean-up keeps the model's redraw under the mask only, so a border would only hide the art
+        // between glyphs from LaMa, which washed its fills out.
+        .Art | .Unread => .Model(mask.clone())
+    }
+}
+
+/// Fills each piece of a lettering on `color` paper from its own paper, but for what that doesn't reach.
+priv fn Sheet.piecewise(mut s: Sheet, rect: scene.Rect, mask: pix.Grid<u8>, color: pix.Rgb, reach: Reach) -> Verdict {
+    let left = pix.Grid.filled<u8>(mask.w, mask.h, 0)
+    for (own, piece) in pieces(rect, mask) {
+        let ring = s.around(own, piece, RING)
+        let found = s.paper(own, piece, ring, reach)
+        if found is .Smooth {
+            s.smooth(own, piece)
+            continue
+        }
+        // An unread piece is hemmed in by the rest of its lettering, whose paper it's on.
+        let paint = if found is .Color(c) { c } else { color }
+        let (reached, unreached): (Vec<(u64, u64)>, Vec<(u64, u64)>) = if found is .Art { ([], masked(own, piece)) } else { s.split(own, piece, paint, reach) }
+        for (x, y) in reached { s.picture.put(x, y, paint) }
+        for (x, y) in unreached { left.put(x - rect.x.to_u64(), y - rect.y.to_u64(), 255) }
+    }
+    // With a pixel around it, where a line running against it goes on.
+    if left.count() > 0 { .Model(pix.dilate(left, .LInf, 1)) } else { .Filled(.Color) }
+}
+
+/// The one colour all of `ring` is, if it is.
+priv fn Sheet.plain(s: Sheet, ring: Vec<(u64, u64)>) -> Option<pix.Rgb> {
+    if ring.len() < RING_PIXELS { return .None }
+    let colors = s.colors(ring)
+    let middle = median(colors)
+    for c in colors { if !c.near(middle, PLAIN) { return .None } }
+    .Some(middle)
+}
+
+/// What `mask` over `rect` lies on, as the part of its `ring` that `reach` reads tells.
+priv fn Sheet.paper(s: Sheet, rect: scene.Rect, mask: pix.Grid<u8>, ring: Vec<(u64, u64)>, reach: Reach) -> Paper {
+    let (within, all): (u64, u64) = (0, 0)
+    for (x, y) in masked(rect, mask) {
+        if reach.holds(x.to_i64(), y.to_i64()) { within += 1 }
+        all += 1
+    }
+    if within.to_f64() < INSIDE_BALLOON * all.to_f64() { return .Art }
+    let near: Vec<(u64, u64)> = [p for p in ring if reach.reads(p.0, p.1)]
+    if near.len() < RING_PIXELS { return .Unread }
+    let colors = s.colors(near)
+    let middle = median(colors)
+    if strays(near, colors, Plane { channels: [[middle.r.to_f64(), 0.0, 0.0], [middle.g.to_f64(), 0.0, 0.0], [middle.b.to_f64(), 0.0, 0.0]] }) { return .Color(middle) }
+    if strays(near, colors, fitted(near, colors)) { .Smooth } else { .Art }
+}
+
+/// The pixels of `mask` over `rect` that its `color` paper reaches, and those it doesn't: the ones outside the balloon, and
+/// the ones a line or art goes on under from outside the mask, a balloon's line too, which the ring leaves out.
+priv fn Sheet.split(s: Sheet, rect: scene.Rect, mask: pix.Grid<u8>, color: pix.Rgb, reach: Reach) -> (Vec<(u64, u64)>, Vec<(u64, u64)>) {
+    let met: Vec<(u64, u64)> = [p for p in s.around(rect, mask, 1) if s.unlike(p, color, LINE_CONTRAST)]
+    let outer = grown_rect(rect, 1, s.picture.w, s.picture.h)
+    let (left, top) = (outer.x.to_u64(), outer.y.to_u64())
+    let ink = pix.Grid.filled<u8>(outer.width.to_u64(), outer.height.to_u64(), 0)
+    // Under the mask, a line's soft edges too.
+    for p in masked(rect, mask) { if s.unlike(p, color, LINE_CONTRAST / 2.0) { ink.put(p.0 - left, p.1 - top, 255) } }
+    for p in met { ink.put(p.0 - left, p.1 - top, 255) }
+    let labels = pix.regions(ink, true, 0)
+    let crossing: Vec<bool> = Vec.filled(pix.labels(labels) + 1, false)
+    for p in met { crossing[labels.at(p.0 - left, p.1 - top).to_u64()] = true }
+    let (reached, unreached): (Vec<(u64, u64)>, Vec<(u64, u64)>) = ([], [])
+    for p in masked(rect, mask) {
+        if reach.holds(p.0.to_i64(), p.1.to_i64()) && !crossing[labels.at(p.0 - left, p.1 - top).to_u64()] { reached.push(p) } else { unreached.push(p) }
+    }
+    (reached, unreached)
+}
+priv fn Sheet.unlike(s: Sheet, p: (u64, u64), color: pix.Rgb, by: f64) -> bool {
+    let c = s.picture.at(p.0, p.1)
+    pix.apart(c.r, color.r).to_f64() > by || pix.apart(c.g, color.g).to_f64() > by || pix.apart(c.b, color.b).to_f64() > by
+}
+priv fn Sheet.colors(s: Sheet, pixels: Vec<(u64, u64)>) -> Vec<pix.Rgb> { [s.picture.at(p.0, p.1) for p in pixels] }
+
+/// The pixels within `by` of the mask that no mask covers.
+priv fn Sheet.around(s: Sheet, rect: scene.Rect, mask: pix.Grid<u8>, by: u8) -> Vec<(u64, u64)> {
+    let outer = grown_rect(rect, by.to_i64(), s.picture.w, s.picture.h)
+    let near = pix.Grid.filled<u8>(outer.width.to_u64(), outer.height.to_u64(), 0)
+    let (dx, dy) = ((rect.x - outer.x).to_u64(), (rect.y - outer.y).to_u64())
+    for y in 0..mask.h { for x in 0..mask.w { near.put(x + dx, y + dy, mask.at(x, y)) } }
+    [p for p in masked(outer, pix.dilate(near, .LInf, by)) if s.covered.at(p.0, p.1) == 0]
+}
+
+/// Telea's fill from the mask's boundary, every lettering around held out of what it reads.
+priv fn Sheet.smooth(mut s: Sheet, rect: scene.Rect, mask: pix.Grid<u8>) {
+    let window = grown_rect(rect, RADIUS + 1, s.picture.w, s.picture.h)
+    let filled = telea(cut(s.picture, window), cut(s.covered, window), RADIUS)
+    for (x, y) in masked(rect, mask) { s.picture.put(x, y, filled.at(x - window.x.to_u64(), y - window.y.to_u64())) }
+}
+
+/// The separate pieces of `mask` over `rect`, each over its own rectangle.
+priv fn pieces(rect: scene.Rect, mask: pix.Grid<u8>) -> Vec<(scene.Rect, pix.Grid<u8>)> {
+    let labels = pix.regions(mask, true, 0)
+    // Each piece's edges in `mask`, the right and bottom ones inclusive. Labels number the pieces from 1.
+    let edges: Vec<[u64; 4]> = []
+    for y in 0..labels.h { for x in 0..labels.w {
+        let label = labels.at(x, y).to_u64()
+        if label == 0 { continue }
+        while edges.len() < label { edges.push([std.u64.MAX, std.u64.MAX, 0, 0]) }
+        let e = edges[label - 1]
+        edges[label - 1] = [std.num.min(e[0], x), std.num.min(e[1], y), std.num.max(e[2], x), std.num.max(e[3], y)]
+    } }
+    let out: Vec<(scene.Rect, pix.Grid<u8>)> = []
+    for i in 0..edges.len() {
+        let e = edges[i]
+        let (w, h) = (e[2] - e[0] + 1, e[3] - e[1] + 1)
+        let own = labels.crop(e[0], e[1], w, h)
+        out.push((scene.Rect { x: rect.x + e[0].to_i32(), y: rect.y + e[1].to_i32(), width: w.to_u32(), height: h.to_u32() }, pix.Grid<u8> { w, h, data: [pix.on(l.to_u64() == i + 1) for l in own.data] }))
+    }
+    out
+}
+
+/// Whether the ring strays little enough from what's fitted to it, by the mean absolute difference of its worst channel and
+/// the largest in any.
+priv fn strays(ring: Vec<(u64, u64)>, colors: Vec<pix.Rgb>, fit: Plane) -> bool {
+    let sums: [f64; 3] = [0.0, 0.0, 0.0]
+    let most: f64 = 0.0
+    for i in 0..ring.len() { for c in 0..3u64 {
+        let stray = (colors[i].channel(c).to_f64() - fit.at(ring[i].0, ring[i].1, c)).abs()
+        sums[c] = sums[c] + stray
+        most = most.max(stray)
+    } }
+    sums[0].max(sums[1]).max(sums[2]) / ring.len().to_f64() < FLAT && most <= LINE_CONTRAST
+}
+/// A plane through each channel: its value at the centre, and its slopes along x and y.
+priv struct Plane { x: f64 = 0.0, y: f64 = 0.0, channels: [[f64; 3]; 3] }
+priv fn Plane.at(p: Plane, x: u64, y: u64, channel: u64) -> f64 {
+    let c = p.channels[channel]
+    c[0] + c[1] * (x.to_f64() - p.x) + c[2] * (y.to_f64() - p.y)
+}
+/// The least-squares plane through each channel, about the ring's centre.
+priv fn fitted(ring: Vec<(u64, u64)>, colors: Vec<pix.Rgb>) -> Plane {
+    let count = ring.len().to_f64()
+    let zero: [f64; 3] = [0.0, 0.0, 0.0]
+    let plane = Plane { channels: [zero, zero, zero] }
+    for (x, y) in ring {
+        plane.x += x.to_f64() / count
+        plane.y += y.to_f64() / count
+    }
+    let (xx, xy, yy): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    let sums: [[f64; 3]; 3] = [zero, zero, zero]
+    for i in 0..ring.len() {
+        let (dx, dy) = (ring[i].0.to_f64() - plane.x, ring[i].1.to_f64() - plane.y)
+        xx += dx * dx
+        xy += dx * dy
+        yy += dy * dy
+        for c in 0..3u64 {
+            let value = colors[i].channel(c).to_f64()
+            let sum = sums[c]
+            sums[c] = [sum[0] + value, sum[1] + value * dx, sum[2] + value * dy]
+        }
+    }
+    // About the centre, the constant term separates from the slopes.
+    let det = xx * yy - xy * xy
+    for c in 0..3u64 {
+        let sum = sums[c]
+        plane.channels[c] = if det.abs() < 2.220446049250313e-16 { [sum[0] / count, 0.0, 0.0] } else { [sum[0] / count, (sum[1] * yy - sum[2] * xy) / det, (sum[2] * xx - sum[1] * xy) / det] }
+    }
+    plane
+}
+
+/// `r` grown by `by` on every side, within a `w` by `h` page.
+priv fn grown_rect(r: scene.Rect, by: i64, w: u64, h: u64) -> scene.Rect { edges(r).grow(by, by).meet(Edges { left: 0, top: 0, right: w.to_i64(), bottom: h.to_i64() }).rect() }

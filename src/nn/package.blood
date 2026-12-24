@@ -1,0 +1,6 @@
+/// A network's weights and layers, on libtorch.
+Package {
+    name: "nn"
+    caps: []
+    deps: [Dep { name: "native" }]
+}

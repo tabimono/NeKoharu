@@ -228,6 +228,7 @@ pub fn Outline.new(data: str) -> Outline fails { std.Malformed } {
     let _ = geom.Path.from_svg(data)?
     Outline { data: data.clone() }
 }
+pub fn Outline.of(path: geom.Path) -> Outline { Outline { data: path.to_svg() } }
 pub fn Outline.data(o: Outline) -> str { o.data.clone() }
 pub fn Outline.path(o: Outline) -> geom.Path { geom.Path.from_svg(o.data) ?? geom.Path {} }
 

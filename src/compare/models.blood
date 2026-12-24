@@ -1,0 +1,115 @@
+/// The models that read and repaint lettering against the reference: `compare models DIR STORE NAME`, with DIR holding what the
+/// reference made of each crop, STORE its downloads, and NAME the model.
+namespace compare
+
+priv fn snapshot(store: str, repository: str, revision: str) -> str { "$store/huggingface/models/${repository.replace("/", "--")}/snapshots/$revision" }
+
+/// The crops the reference read, and what it made of each.
+priv fn crops_of(dir: str, name: str) -> Vec<(pix.Grid<pix.Rgb>, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<(pix.Grid<pix.Rgb>, str)> = []
+    let (page, stem) = (pix.Grid.filled(1, 1, pix.Rgb { r: 0, g: 0, b: 0 }), "")
+    for line in std.sys.Fs.read_text("$dir/$name.tsv")?.split("\n") {
+        if line.is_empty() { continue }
+        let halves: Vec<str> = [h.clone() for h in line.split("\t")]
+        // A text's own line break.
+        if halves.len() == 1 && out.len() > 0 {
+            let last = out.len() - 1
+            out[last].1 = "${out[last].1}\n$line"
+            continue
+        }
+        let w = words(halves[0])
+        if w[0] != stem {
+            page = picture("$dir/${w[0]}.rgb")?
+            stem = w[0].clone()
+        }
+        let at: Vec<u64> = [(w[i].parse_i64() ?? 0).to_u64() for i in 1..5u64]
+        out.push((page.crop(at[0], at[1], at[2], at[3]), halves[1].clone()))
+    }
+    out
+}
+
+/// A few crops at a time, as a page has, which bounds the memory a run takes.
+priv fn batches(crops: Vec<pix.Grid<pix.Rgb>>) -> Vec<Vec<pix.Grid<pix.Rgb>>> {
+    [[crops[i].clone() for i in at * 8..std.num.min(at * 8 + 8, crops.len())] for at in 0..(crops.len() + 7) / 8]
+}
+
+pub fn models_match(dir: str, store: str, name: str) needs { native.Torch, native.C, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    try {
+        open_torch(store)?
+        if name == "lama" {
+            lama_matches(dir, store)?
+            return
+        }
+        let all = crops_of(dir, name)?
+        let crops: Vec<pix.Grid<pix.Rgb>> = [c.0.clone() for c in all]
+        let start = std.sys.Clock.now()
+        let found: Vec<str> = if name == "hayai" {
+            let at = snapshot(store, ocr.HAYAI_REPOSITORY, ocr.HAYAI_REVISION)
+            let m = ocr.Hayai.load(std.sys.Fs.read_text("$at/config.json")?, std.sys.Fs.read_text("$at/tokenizer.json")?, "$at/model.safetensors", native.CPU, native.FLOAT)?
+            start = std.sys.Clock.now()
+            let out: Vec<str> = []
+            for part in batches(crops) { for t in m.read(part)? { out.push(t.clone()) } }
+            out
+        } else if name == "manga" {
+            let at = snapshot(store, ocr.MANGA_REPOSITORY, ocr.MANGA_REVISION)
+            let m = ocr.Manga.load(std.sys.Fs.read_text("$at/vocab.json")?, "$at/model.safetensors", native.CPU, native.FLOAT)?
+            start = std.sys.Clock.now()
+            let out: Vec<str> = []
+            for part in batches(crops) { for t in m.read(part)? { out.push(t.clone()) } }
+            out
+        } else if name == "baberu" {
+            let at = snapshot(store, ocr.BABERU_REPOSITORY, ocr.BABERU_REVISION)
+            let m = ocr.Baberu.load(std.sys.Fs.read_text("$at/tokenizer/vocab.json")?, "$at/model.safetensors", native.CPU, native.FLOAT)?
+            start = std.sys.Clock.now()
+            let out: Vec<str> = []
+            for part in batches(crops) { for t in m.read(part)? { out.push(t.clone()) } }
+            out
+        } else {
+            let at = snapshot(store, ocr.FONTS_REPOSITORY, ocr.FONTS_REVISION)
+            let m = ocr.FontReader.load(std.sys.Fs.read_text("$at/kernels.json")?, "$at/model.safetensors", native.CPU, native.FLOAT)?
+            start = std.sys.Clock.now()
+            [styles(row) for row in m.read(crops)?]
+        }
+        let took = (std.sys.Clock.now() - start) / 1000000
+        let same: u64 = 0
+        for i in 0..all.len() {
+            let wanted = all[i].1.clone()
+            if wanted == found[i] || name == "fonts" && lines_alike(wanted, found[i], 0.0002) { same += 1 } else { std.sys.Stdio.eprintln("$i ${crops[i].w} x ${crops[i].h}\n  want $wanted\n  have ${found[i]}") }
+        }
+        std.sys.Stdio.eprintln("$name: $same of ${all.len()} crops alike, $took ms")
+    } catch {
+        native.Failed { message, .. } => std.sys.Stdio.eprintln(message)
+        std.json.Bad { at, expected, .. } => std.sys.Stdio.eprintln("a file wants $expected at $at")
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("a file can't be read")
+        std.Malformed { at } => std.sys.Stdio.eprintln("a file isn't text at $at")
+    }
+}
+/// The styles any font has, as the reference writes them.
+priv fn styles(row: Vec<f32>) -> str {
+    let out: Vec<str> = []
+    for i in 0..row.len() { if row[i] > 0.0 { out.push("${ocr.KERNELS[i]} ${row[i]}") } }
+    std.text.join(out, " ")
+}
+
+priv fn lama_matches(dir: str, store: str) needs { native.Torch, native.C, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { native.Failed, std.sys.IoError } {
+    let m = inpaint.Lama.load("${snapshot(store, inpaint.LAMA_REPOSITORY, inpaint.LAMA_REVISION)}/lama-manga.safetensors", native.CPU, native.FLOAT)?
+    for entry in std.sys.Fs.list(dir)? {
+        if !entry.name.ends_with(".mask") { continue }
+        let stem = entry.name.replace(".mask", "")
+        let page = picture("$dir/$stem.rgb")?
+        let mask = pix.Grid { w: page.w, h: page.h, data: std.sys.Fs.read("$dir/$stem.mask")? }
+        for (kind, page, mask) in [("lama", page.clone(), mask.clone()), ("lama_part", page.crop(100, 100, 501, 603), mask.crop(100, 100, 501, 603))] {
+            let start = std.sys.Clock.now()
+            let have = pix.bytes(m.run(page, mask)?)
+            let took = (std.sys.Clock.now() - start) / 1000000
+            let want = std.sys.Fs.read("$dir/$stem.$kind")?
+            let (off, most): (u64, u8) = (0, 0)
+            for i in 0..want.len() {
+                let far = pix.apart(want[i], have[i])
+                most = std.num.max(most, far)
+                if far > 0 { off += 1 }
+            }
+            std.sys.Stdio.eprintln("$stem $kind: $off of ${want.len()} values differ, by $most at most, $took ms")
+        }
+    }
+}

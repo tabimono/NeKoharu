@@ -1,13 +1,19 @@
 /// Checks this app against what the Rust Koharu made of the same project: run
-/// `cargo run -p koharu-renderer --example golden DIR`, then this with DIR. Goes when the Rust code goes.
+/// `cargo run -p koharu-renderer --example golden DIR`, then this with DIR. Each
+/// model's comparison says in its file what it takes. Goes when the Rust code goes.
 Package {
     name: "compare"
     entry: "compare.main"
     deps: [
         Dep { name: "geom" },
         Dep { name: "image", source: .Blood },
+        Dep { name: "inpaint", allow_ffi: true },
+        Dep { name: "layout", allow_ffi: true },
         Dep { name: "native", allow_ffi: true },
+        Dep { name: "ocr", allow_ffi: true },
         Dep { name: "page", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "pipeline", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "pix" },
         Dep { name: "scene", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
     ]
 }

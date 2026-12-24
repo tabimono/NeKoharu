@@ -1,0 +1,516 @@
+/// Hayai OCR v2.7 Supernova: crop-level OCR for Japanese, Chinese, Korean, and English text. A SigLIP2 NaFlex encoder's 2x2
+/// patch blocks are merged into one token each by a projector that also reads them in both writing directions, then a small
+/// GQA transformer decoder reads them over a shared visual and textual prefix, with every encoder depth fused into its visual
+/// tokens, block-causal attention, and 2D multimodal RoPE.
+///
+/// The network follows `modeling_hayai.py`, the images `processing_hayai.py`, and the settings `configuration_hayai.py` of
+/// https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova/tree/b00317ed69fccee5f787187d913fcf8a96f37f65.
+/// Upstream generates through `_FastEngine`, an inference copy of the modules' math with fused weights; this port follows the
+/// modules and `_reference_generate`, which compute the same result. Upstream skips the last decoder layer's vision queries,
+/// whose outputs nothing reads; this port runs them, which leaves the logits the same.
+/// The vision encoder, `google/siglip2-base-patch16-naflex`, follows
+/// https://github.com/huggingface/transformers/blob/598d8ba8baaec7fec5a22da0e2844c7bf4ea20e1/src/transformers/models/siglip2/modeling_siglip2.py
+/// and that commit's `configuration_siglip2.py`, whose defaults every value of it is.
+namespace ocr
+
+pub const HAYAI_REPOSITORY: str = "JustANormalTinkerer/hayai-ocr-v2.7-supernova";
+pub const HAYAI_REVISION: str = "b00317ed69fccee5f787187d913fcf8a96f37f65";
+
+/// Upstream `generate`'s default; it decodes greedily and ignores its `num_beams` and `repetition_penalty` arguments.
+priv const NEW_TOKENS: i64 = 128;
+priv const RMS_EPS: f64 = 0.000001;
+
+priv const VISION: i64 = 768;
+priv const VISION_FFN: i64 = 3072;
+priv const VISION_LAYERS: i64 = 12;
+priv const VISION_HEADS: i64 = 12;
+priv const PATCH: i64 = 16;
+/// NaFlex keeps a square base grid of position embeddings that is interpolated per image instead of forcing a fixed input
+/// resolution.
+priv const POSITIONS: i64 = 16;
+priv const VISION_EPS: f64 = 0.000001;
+
+/// Decoder constants of `VisualCausalOCRDecoder`; upstream hardcodes them in its layer construction rather than exposing them
+/// through the config file.
+priv const QUERY_HEADS: i64 = 8;
+priv const KEY_VALUE_HEADS: i64 = 2;
+priv const HEAD: i64 = 64;
+priv const LN_THETA: f64 = 9.210340371976184;
+/// `DSCProjector`'s `downscale_factor`: each 2x2 block of patches becomes one decoder token.
+priv const DOWNSCALE: i64 = 2;
+/// `VisualCausalFlow`'s heads: half read the merged grid row by row, half column by column from the right.
+priv const FLOW_HEADS: i64 = 8;
+/// `HayaiConfig`'s default `text_rope_offset`, which the released `config.json` leaves out: text positions start here, past
+/// the visual grid's.
+priv const TEXT_ROPE_OFFSET: f64 = 64.0;
+
+@derive(std.Json) priv struct HayaiConfig { vocab_size: i64, d_model: i64, d_vision: i64, d_ffn: i64, n_layers: i64, n_vision_layers: i64, downscale_factor: i64, num_ids_classes: i64 }
+
+pub struct Hayai {
+    place: native.Place
+    kind: native.Kind
+    config: HayaiConfig
+    words: Vocabulary
+    bos: i64
+    eos: i64
+    pad: i64
+    patches: nn.Linear
+    positions: native.Tensor
+    vision: Vec<VisionLayer>
+    post_norm: nn.LayerNorm
+    projector: Projector
+    fusion: DepthFusion
+    embeddings: native.Tensor
+    layers: Vec<DecoderLayer>
+    final_norm: nn.RmsNorm
+    output_head: nn.Linear
+    owned: Vec<native.Tensor>
+}
+
+/// Loads the checkpoint from the texts of its `config.json` and `tokenizer.json`, and its weights file.
+pub fn Hayai.load(config: str, tokenizer: str, weights: str, place: native.Place, kind: native.Kind) -> Hayai needs { native.Torch, native.C } fails { native.Failed, std.json.Bad } {
+    let c = std.json.decode<HayaiConfig>(config)?
+    if c.d_vision != VISION || c.d_model != QUERY_HEADS * HEAD || c.n_layers < 1 || c.n_vision_layers != VISION_LAYERS || c.downscale_factor != DOWNSCALE {
+        fail native.Failed { code: 1, message: "Hayai OCR's configuration isn't the one this network is built to" }
+    }
+    let words = Vocabulary.read(tokenizer)?
+    let (.Some(bos), .Some(eos), .Some(pad)) = (words.id("<bos>"), words.id("<eos>"), words.id("<pad>")) else { fail native.Failed { code: 1, message: "Hayai OCR's tokenizer lacks <bos>, <eos>, or <pad>" } }
+    if words.len().to_i64() != c.vocab_size { fail native.Failed { code: 1, message: "Hayai OCR's vocabulary isn't as long as its decoder's outputs" } }
+    let w = nn.Weights.open(weights, place, kind)?
+    let encoder = "vision_encoder.vision_model"
+    let patches = w.linear("$encoder.embeddings.patch_embedding", 3 * PATCH * PATCH, VISION)
+    let positions = w.take("$encoder.embeddings.position_embedding.weight", [POSITIONS * POSITIONS, VISION])
+    let vision = [vision_layer(mut w, "$encoder.encoder.layers.$i") for i in 0..VISION_LAYERS]
+    let post_norm = w.layer_norm("$encoder.post_layernorm", VISION, VISION_EPS)
+    // Upstream's `Siglip2MultiheadAttentionPoolingHead`, which the encoder builds as `vision_use_head` is on, and the IDS
+    // classification head, trained alongside the decoder: Hayai reads the last hidden state, so neither runs.
+    for name in ["head.probe", "head.attention.in_proj_weight", "head.attention.in_proj_bias", "head.attention.out_proj.weight", "head.attention.out_proj.bias", "head.layernorm.weight", "head.layernorm.bias", "head.mlp.fc1.weight", "head.mlp.fc1.bias", "head.mlp.fc2.weight", "head.mlp.fc2.bias"] { w.skip("$encoder.$name") }
+    w.skip("decoder.ids_norm.weight")
+    w.skip("decoder.ids_head.weight")
+    let d = c.d_model
+    let projector = projector(mut w, "decoder.projector", d)
+    let fusion = depth_fusion(mut w, "decoder.depth_fusion", c)
+    let embeddings = w.take("decoder.token_embeddings.weight", [c.vocab_size, d])
+    let layers = [decoder_layer(mut w, "decoder.layers.$i", d, c.d_ffn) for i in 0..c.n_layers]
+    let final_norm = w.rms_norm("decoder.final_norm", d, RMS_EPS)
+    let output_head = w.linear_plain("decoder.output_head", d, c.vocab_size)
+    let owned = w.finish()?
+    Hayai { place, kind, config: c, words, bos, eos, pad, patches, positions, vision, post_norm, projector, fusion, embeddings, layers, final_norm, output_head, owned }
+}
+pub fn Hayai.drop(move h: Hayai) needs { native.Torch } { for t in h.owned { t.drop() } }
+
+/// The text of each crop, the crops decoded together.
+pub fn Hayai.read(h: Hayai, crops: Vec<pix.Grid<pix.Rgb>>) -> Vec<str> needs { native.Torch, native.C } fails { native.Failed } {
+    if crops.len() == 0 { return [] }
+    native.torch_begin()
+    let ids = h.generate(crops)
+    native.torch_end()?
+    [h.words.text(row) for row in ids]
+}
+
+/// A patch grid's rows and columns.
+@derive(Copy, Eq, Show) priv struct Shape { h: i64, w: i64 }
+priv fn Shape.count(s: Shape) -> i64 { s.h * s.w }
+
+/// Greedy decoding for each crop, the crops decoded together. Every crop is padded to the batch's longest, so their prefixes
+/// are the same length.
+priv fn Hayai.generate(h: Hayai, crops: Vec<pix.Grid<pix.Rgb>>) -> Vec<Vec<i64>> needs { native.Torch, native.C } {
+    let rows = crops.len().to_i64()
+    let shapes: Vec<Shape> = [patch_grid(crop.h.to_i64(), crop.w.to_i64()) for crop in crops]
+    let patches: i64 = 1
+    for s in shapes { patches = std.num.max(patches, s.count()) }
+    let pixels = native.stack([patchified(crops[i], shapes[i], h.place).pad_with([0, 0, 0, patches - shapes[i].count()], 0.0) for i in 0..crops.len()], 0).as_kind(h.kind)
+    // Padded patches are masked as keys; their own rows are never read, since the projector gathers inside each crop's grid.
+    let key_mask = h.key_mask([s.count() for s in shapes], patches)
+    let hidden = h.embedded(pixels, shapes, patches)
+    // Each layer's input, the embeddings first, as the depths Hayai fuses, and the last hidden state.
+    let states: Vec<native.Tensor> = []
+    for layer in h.vision {
+        states.push(hidden)
+        let mark = native.torch_mark()
+        hidden = layer.run(hidden, key_mask).only(mark)
+    }
+    let features = h.post_norm.run(hidden)
+    let merged: Vec<Shape> = [Shape { h: (s.h + DOWNSCALE - 1) / DOWNSCALE, w: (s.w + DOWNSCALE - 1) / DOWNSCALE } for s in shapes]
+    let seen: i64 = 1
+    for s in merged { seen = std.num.max(seen, s.count()) }
+    let blocks = native.longs_of(blocks_of(shapes, merged, patches, seen), [rows * seen * DOWNSCALE * DOWNSCALE], h.place)
+    let tokens = h.projector.run(features, blocks, merged, seen, h.place)
+    // One residual onto the visual tokens for each decoder layer.
+    let residuals = h.fusion.run(states, blocks, seen)
+    let hidden = native.cat([tokens, native.full([rows, 1], h.bos.to_f64(), native.LONG, h.place).embedded(h.embeddings)], 1)
+
+    // Block-causal prefill mask: bidirectional across visual tokens, causal onto the text token (upstream
+    // `generate_block_causal_mask`).
+    let future = native.cat([native.full([seen, 1], -std.f64.INFINITY, h.kind, h.place), native.zeros([1, 1], h.kind, h.place)], 0)
+    let prefill = native.cat([native.zeros([seen + 1, seen], h.kind, h.place), future], 1).unsqueeze(0).unsqueeze(0)
+    // Tokens past a crop's own merged grid only pad the batch; upstream masks them as keys in prefill and in every decoding
+    // step.
+    let vision_keys = h.key_mask([s.count() for s in merged], seen)
+    let prefill = if vision_keys.is_none() { prefill } else { prefill.add(h.with_text(vision_keys, rows, 1)) }
+
+    // Text tokens use plain 1D RoPE from `TEXT_ROPE_OFFSET`; positions 0 to NEW_TOKENS cover every decoding step.
+    let inverse = native.arange(0, HEAD / 4, native.FLOAT, h.place).mul_n(2.0).div_n((HEAD / 2).to_f64()).mul_n(LN_THETA).exp().reciprocal()
+    let positions = native.arange(0, NEW_TOKENS + 1, native.FLOAT, h.place).add_n(TEXT_ROPE_OFFSET).unsqueeze(1).matmul(inverse.unsqueeze(0))
+    let angles = native.cat([positions, positions], -1)
+    let (text_cos, text_sin) = (angles.cos(), angles.sin())
+    // Each crop's angles: its merged grid's, then its padding tokens', which upstream leaves at cos=1 / sin=0 (no rotation),
+    // then the first text position's.
+    let cos: Vec<native.Tensor> = []
+    let sin: Vec<native.Tensor> = []
+    for s in merged {
+        // Interleaved 2D rotary angles over this image's patch grid (upstream `_get_2d_visual_freqs`).
+        let down = native.arange(0, s.h, native.FLOAT, h.place).unsqueeze(1).matmul(inverse.unsqueeze(0)).unsqueeze(1).expand([s.h, s.w, -1])
+        let across = native.arange(0, s.w, native.FLOAT, h.place).unsqueeze(1).matmul(inverse.unsqueeze(0)).unsqueeze(0).expand([s.h, s.w, -1])
+        let grid = native.cat([down, across], -1).flatten(0, 1)
+        let padding = seen - s.count()
+        cos.push(native.cat([grid.cos(), native.full([padding, HEAD / 2], 1.0, native.FLOAT, h.place), text_cos.narrow(0, 0, 1)], 0))
+        sin.push(native.cat([grid.sin(), native.zeros([padding, HEAD / 2], native.FLOAT, h.place), text_sin.narrow(0, 0, 1)], 0))
+    }
+    let (cos, sin) = (native.stack(cos, 0), native.stack(sin, 0))
+
+    let base = native.torch_mark()
+    let caches: Vec<Cache> = []
+    for i in 0..h.layers.len() {
+        // Upstream `_reference_generate` adds each layer's depth residual to the visual tokens before the layer runs.
+        hidden = native.cat([hidden.narrow(1, 0, seen).add(residuals.at(0, i.to_i64())), hidden.narrow(1, seen, 1)], 1)
+        let (next, cache) = h.layers[i].run(hidden, prefill, cos, sin, .None)
+        hidden = next
+        caches.push(cache)
+    }
+    let first = h.next(hidden).longs()
+    native.keep(base, held(caches))
+    let finished: Vec<bool> = [h.stops(token) for token in first]
+    let out: Vec<Vec<i64>> = [if h.stops(token) { [] } else { [token] } for token in first]
+    for step in 1..NEW_TOKENS {
+        if native.torch_failed() || !any(finished, false) { break }
+        // A finished crop is fed its stop token, and its answer is kept.
+        let current: Vec<i64> = [if row.len() > 0 { row[row.len() - 1] } else { h.eos } for row in out]
+        let hidden = native.longs_of(current, [rows, 1], h.place).embedded(h.embeddings)
+        let (cos, sin) = (text_cos.narrow(0, step, 1).unsqueeze(0), text_sin.narrow(0, step, 1).unsqueeze(0))
+        let mask = if vision_keys.is_none() { native.NONE } else { h.with_text(vision_keys, rows, step + 1) }
+        for i in 0..h.layers.len() {
+            let (next, cache) = h.layers[i].run(hidden, mask, cos, sin, .Some(caches[i]))
+            hidden = next
+            caches[i] = cache
+        }
+        let next = h.next(hidden).longs()
+        native.keep(base, held(caches))
+        for row in 0..next.len() {
+            if finished[row] { continue }
+            if h.stops(next[row]) { finished[row] = true } else { out[row].push(next[row]) }
+        }
+    }
+    out
+}
+priv fn held(caches: Vec<Cache>) -> Vec<native.Tensor> {
+    let out: Vec<native.Tensor> = []
+    for c in caches {
+        out.push(c.key)
+        out.push(c.value)
+    }
+    out
+}
+priv fn any(all: Vec<bool>, wanted: bool) -> bool {
+    for v in all { if v == wanted { return true } }
+    false
+}
+priv fn Hayai.stops(h: Hayai, token: i64) -> bool { token == h.eos || token == h.pad }
+/// The likeliest token after the final sequence position; generation consumes nothing else.
+priv fn Hayai.next(h: Hayai, hidden: native.Tensor) -> native.Tensor needs { native.Torch } {
+    h.output_head.run(h.final_norm.run(hidden.at(1, hidden.size(1) - 1))).argmax_over(-1, false)
+}
+
+/// An additive SDPA bias, `[rows, 1, 1, all]`, forbidding each row's keys past its `valid` first; none when every row has all.
+priv fn Hayai.key_mask(h: Hayai, valid: Vec<i64>, all: i64) -> native.Tensor needs { native.Torch } {
+    let bias: Vec<f32> = []
+    let short = false
+    for n in valid {
+        if n < all { short = true }
+        for i in 0..all { bias.push(if i < n { 0.0 } else { -std.f32.MAX }) }
+    }
+    if short { native.floats_of(bias, [valid.len().to_i64(), 1, 1, all], h.place).as_kind(h.kind) } else { native.NONE }
+}
+/// `keys` with `n` more, the text's, which every row sees.
+priv fn Hayai.with_text(h: Hayai, keys: native.Tensor, rows: i64, n: i64) -> native.Tensor needs { native.Torch } { native.cat([keys, native.zeros([rows, 1, 1, n], h.kind, h.place)], 3) }
+
+/// Patch embeddings plus each image's position embeddings, resized to its patch grid (upstream `resize_positional_embeddings`,
+/// which loops over the batch). NaFlex patchifies on the host, so the upstream convolution collapses to a linear layer over
+/// flattened patches.
+priv fn Hayai.embedded(h: Hayai, pixels: native.Tensor, shapes: Vec<Shape>, patches: i64) -> native.Tensor needs { native.Torch } {
+    let base = h.positions.reshape([POSITIONS, POSITIONS, VISION]).permute([2, 0, 1]).unsqueeze(0).as_kind(native.FLOAT)
+    let positions: Vec<native.Tensor> = []
+    for s in shapes {
+        // Antialiased bilinear interpolation of the square base grid to this image's patch shape, as upstream: a grid side under
+        // 16 shrinks. Padded patches get none, as upstream adds them only to a crop's own.
+        positions.push(base.bilinear_smooth(s.h, s.w).as_kind(h.kind).reshape([VISION, s.count()]).transpose(0, 1).pad_with([0, 0, 0, patches - s.count()], 0.0))
+    }
+    h.patches.run(pixels).add(native.stack(positions, 0))
+}
+
+@derive(Copy) priv struct VisionLayer { norm1: nn.LayerNorm, query: nn.Linear, key: nn.Linear, value: nn.Linear, out: nn.Linear, norm2: nn.LayerNorm, fc1: nn.Linear, fc2: nn.Linear }
+priv fn vision_layer(mut w: nn.Weights, name: str) -> VisionLayer needs { native.Torch } {
+    VisionLayer {
+        norm1: w.layer_norm("$name.layer_norm1", VISION, VISION_EPS)
+        query: w.linear("$name.self_attn.q_proj", VISION, VISION)
+        key: w.linear("$name.self_attn.k_proj", VISION, VISION)
+        value: w.linear("$name.self_attn.v_proj", VISION, VISION)
+        out: w.linear("$name.self_attn.out_proj", VISION, VISION)
+        norm2: w.layer_norm("$name.layer_norm2", VISION, VISION_EPS)
+        fc1: w.linear("$name.mlp.fc1", VISION, VISION_FFN)
+        fc2: w.linear("$name.mlp.fc2", VISION_FFN, VISION)
+    }
+}
+priv fn VisionLayer.run(l: VisionLayer, hidden: native.Tensor, mask: native.Tensor) -> native.Tensor needs { native.Torch } {
+    let mark = native.torch_mark()
+    let shape = [hidden.size(0), hidden.size(1), VISION_HEADS, VISION / VISION_HEADS]
+    let x = l.norm1.run(hidden)
+    let q = l.query.run(x).view(shape.to_vec()).transpose(1, 2)
+    let k = l.key.run(x).view(shape.to_vec()).transpose(1, 2)
+    let v = l.value.run(x).view(shape.to_vec()).transpose(1, 2)
+    let hidden = hidden.add(l.out.run(native.attention(q, k, v, mask, false).transpose(1, 2).contiguous().reshape([shape[0], shape[1], VISION]))).only(mark)
+    // Upstream activation is `gelu_pytorch_tanh`.
+    let inner = l.fc1.run(l.norm2.run(hidden)).gelu_tanh()
+    native.keep(mark, [hidden, inner])
+    hidden.add(l.fc2.run(inner))
+}
+
+/// Upstream `DSCProjector`: each 2x2 block of patches becomes one token, mixed with its 3x3 neighbours, then read in both
+/// orders by `VisualCausalFlow`.
+@derive(Copy) priv struct Projector {
+    norm: nn.LayerNorm, linear1: nn.Linear, linear2: nn.Linear, dw_weight: native.Tensor, dw_bias: native.Tensor
+    flow_norm: nn.RmsNorm, wqkv: nn.Linear, wo: nn.Linear, flow_gate: native.Tensor, out_norm: nn.RmsNorm
+}
+priv fn projector(mut w: nn.Weights, name: str, d: i64) -> Projector needs { native.Torch } {
+    let unshuffled = VISION * DOWNSCALE * DOWNSCALE
+    Projector {
+        norm: w.layer_norm("$name.norm", unshuffled, 0.00001)
+        linear1: w.linear_plain("$name.mlp.0", unshuffled, d)
+        linear2: w.linear_plain("$name.mlp.2", d, d)
+        dw_weight: w.take("$name.dw_weight", [9, d])
+        dw_bias: w.take("$name.dw_bias", [d])
+        flow_norm: w.rms_norm("$name.causal_flow.norm", d, RMS_EPS)
+        wqkv: w.linear_plain("$name.causal_flow.wqkv", d, 3 * d)
+        wo: w.linear_plain("$name.causal_flow.wo", d, d)
+        flow_gate: w.take("$name.causal_flow.flow_gate", [d])
+        out_norm: w.rms_norm("$name.out_norm", d, RMS_EPS)
+    }
+}
+/// Upstream `gather_patches`: the flat patch index of the r x r neighbours of every merged token, clamped into the grid, which
+/// replicate-pads its bottom and right edges, which depth fusion pools by too. Tokens past a crop's own grid gather clamped
+/// garbage that the decoder masks.
+priv fn blocks_of(shapes: Vec<Shape>, merged: Vec<Shape>, patches: i64, length: i64) -> Vec<i64> {
+    let index: Vec<i64> = []
+    for row in 0..shapes.len() {
+        let (s, wide) = (shapes[row], std.num.max(merged[row].w, 1))
+        for token in 0..length { for dy in 0..DOWNSCALE { for dx in 0..DOWNSCALE {
+            let y = clamped(token / wide * DOWNSCALE + dy, s.h - 1)
+            let x = clamped(token % wide * DOWNSCALE + dx, s.w - 1)
+            index.push(row.to_i64() * patches + y * s.w + x)
+        } } }
+    }
+    index
+}
+priv fn clamped(v: i64, most: i64) -> i64 { std.num.max(std.num.min(v, most), 0) }
+/// The tokens of `[rows, patches, VISION]` patch features laid out row-major on their grids, padded to `length`.
+priv fn Projector.run(p: Projector, features: native.Tensor, blocks: native.Tensor, merged: Vec<Shape>, length: i64, place: native.Place) -> native.Tensor needs { native.Torch } {
+    let rows = features.size(0)
+    let r = DOWNSCALE * DOWNSCALE
+    // Channel c * r * r + k, as `F.pixel_unshuffle` orders them.
+    let tokens = features.reshape([rows * features.size(1), VISION]).pick(0, blocks).view([rows, length, r, VISION]).transpose(2, 3).reshape([rows, length, VISION * r])
+    let tokens = p.linear2.run(p.linear1.run(p.norm.run(tokens)).gelu())
+    let d = tokens.size(2)
+    // Upstream `_dw_gather_mix_compiled`: each token plus a depthwise 3x3 filter over its neighbours on the merged grid,
+    // clamped into it, so the grid's edges replicate.
+    let index: Vec<i64> = []
+    for row in 0..merged.len() {
+        let s = merged[row]
+        let wide = std.num.max(s.w, 1)
+        for token in 0..length {
+            let (y, x) = (token / wide, token % wide)
+            for dy in -1i64..2 { for dx in -1i64..2 {
+                // Upstream clamps the one before at the grid's start only.
+                let ny = if dy < 0 { std.num.max(y - 1, 0) } else { std.num.min(y + dy, std.num.max(s.h - 1, 0)) }
+                let nx = if dx < 0 { std.num.max(x - 1, 0) } else { std.num.min(x + dx, std.num.max(s.w - 1, 0)) }
+                index.push(row.to_i64() * length + ny * s.w + nx)
+            } }
+        }
+    }
+    let near = tokens.reshape([rows * length, d]).pick(0, native.longs_of(index, [rows * length * 9], place)).view([rows, length, 9, d])
+    let tokens = near.at(2, 4).add(near.mul(p.dw_weight).sum_over([2], false).add(p.dw_bias))
+    // Upstream `VisualCausalFlow`: gated attention over the merged grid, half its heads reading rows left to right, half
+    // columns right to left, each token seeing only what comes before it.
+    let qkv = p.wqkv.run(p.flow_norm.run(tokens)).view([rows, length, 3, FLOW_HEADS, d / FLOW_HEADS]).permute([2, 0, 3, 1, 4])
+    let mask = dual_causal_mask(merged, length, place).as_kind(tokens.kind())
+    let attended = native.attention(qkv.at(0, 0), qkv.at(0, 1), qkv.at(0, 2), mask, false).transpose(1, 2).contiguous().reshape([rows, length, d])
+    p.out_norm.run(tokens.add(p.wo.run(attended).mul(p.flow_gate)))
+}
+/// Upstream `VisualCausalFlow.build_dual_causal_mask`, `[rows, FLOW_HEADS, tokens, tokens]`: the first half of the heads lets a
+/// token see the grid's tokens up to it row by row, the second half column by column from the right. A token past its crop's
+/// grid sees the first, so no row is empty.
+priv fn dual_causal_mask(merged: Vec<Shape>, length: i64, place: native.Place) -> native.Tensor needs { native.Torch } {
+    let mask: Vec<f32> = Vec.with_capacity(merged.len() * 2 * (length * length).to_u64())
+    for s in merged {
+        let (high, wide) = (std.num.max(s.h, 1), std.num.max(s.w, 1))
+        let valid = high * wide
+        for vertical in [false, true] { for query in 0..length { for key in 0..length {
+            let before = if vertical { (wide - 1 - query % wide) * high + query / wide >= (wide - 1 - key % wide) * high + key / wide } else { query >= key }
+            mask.push(if before && key < valid || query >= valid && key == 0 { 0.0 } else { -std.f32.INFINITY })
+        } } }
+    }
+    let rows = merged.len().to_i64()
+    native.floats_of(mask, [rows, 2, 1, length, length], place).expand([rows, 2, FLOW_HEADS / 2, length, length]).reshape([rows, FLOW_HEADS, length, length])
+}
+
+/// Upstream `StaticDepthFusion`: each encoder depth, pooled over the projector's 2x2 blocks, normalized, and projected, mixed by
+/// a softmax of each decoder layer's weights and scaled per channel. `[layers, rows, tokens, d_model]`.
+priv struct DepthFusion { norms: Vec<nn.RmsNorm>, wo: nn.Linear, gamma: native.Tensor, depth_logits: native.Tensor }
+priv fn depth_fusion(mut w: nn.Weights, name: str, c: HayaiConfig) -> DepthFusion needs { native.Torch } {
+    let norms = [w.rms_norm("$name.norms.$i", VISION, RMS_EPS) for i in 0..VISION_LAYERS]
+    DepthFusion { norms, wo: w.linear_plain("$name.wo", VISION, c.d_model), gamma: w.take("$name.gamma", [c.n_layers, c.d_model]), depth_logits: w.take("$name.depth_logits", [c.n_layers, VISION_LAYERS]) }
+}
+priv fn DepthFusion.run(f: DepthFusion, states: Vec<native.Tensor>, blocks: native.Tensor, length: i64) -> native.Tensor needs { native.Torch } {
+    let projected: Vec<native.Tensor> = []
+    for i in 0..states.len() {
+        let rows = states[i].size(0)
+        let mark = native.torch_mark()
+        // Upstream `_pool_2x2_enc_state`.
+        let pooled = states[i].reshape([rows * states[i].size(1), VISION]).pick(0, blocks).view([rows, length, DOWNSCALE * DOWNSCALE, VISION]).sum_over([2], false).mul_n(0.25)
+        projected.push(f.wo.run(f.norms[i].run(pooled)).only(mark))
+    }
+    let projected = native.stack(projected, 0)
+    let alpha = f.depth_logits.softmax_as(-1, native.FLOAT).as_kind(projected.kind())
+    native.einsum(c"jl,lbnd->jbnd", [alpha, projected]).mul(f.gamma.unsqueeze(1).unsqueeze(1))
+}
+
+@derive(Copy) priv struct Cache { key: native.Tensor, value: native.Tensor }
+@derive(Copy) priv struct DecoderLayer {
+    attn_norm: nn.RmsNorm, w_q: nn.Linear, w_k: nn.Linear, w_v: nn.Linear, w_o: nn.Linear, q_norm: nn.RmsNorm, k_norm: nn.RmsNorm, attn_scale: native.Tensor
+    ffn_norm: nn.RmsNorm, w_gate: nn.Linear, w_up: nn.Linear, w_down: nn.Linear, ffn_scale: native.Tensor
+}
+priv fn decoder_layer(mut w: nn.Weights, name: str, d: i64, ffn: i64) -> DecoderLayer needs { native.Torch } {
+    DecoderLayer {
+        attn_norm: w.rms_norm("$name.attn_norm", d, RMS_EPS)
+        w_q: w.linear_plain("$name.attn.w_q", d, QUERY_HEADS * HEAD)
+        w_k: w.linear_plain("$name.attn.w_k", d, KEY_VALUE_HEADS * HEAD)
+        w_v: w.linear_plain("$name.attn.w_v", d, KEY_VALUE_HEADS * HEAD)
+        w_o: w.linear_plain("$name.attn.w_o", QUERY_HEADS * HEAD, d)
+        q_norm: w.rms_norm("$name.attn.q_norm", HEAD, RMS_EPS)
+        k_norm: w.rms_norm("$name.attn.k_norm", HEAD, RMS_EPS)
+        attn_scale: w.take("$name.attn_res_scale", [d])
+        ffn_norm: w.rms_norm("$name.ffn_norm", d, RMS_EPS)
+        w_gate: w.linear_plain("$name.ffn.w_gate", d, ffn)
+        w_up: w.linear_plain("$name.ffn.w_up", d, ffn)
+        w_down: w.linear_plain("$name.ffn.w_down", ffn, d)
+        ffn_scale: w.take("$name.ffn_res_scale", [d])
+    }
+}
+priv fn DecoderLayer.run(l: DecoderLayer, hidden: native.Tensor, mask: native.Tensor, cos: native.Tensor, sin: native.Tensor, past: Option<Cache>) -> (native.Tensor, Cache) needs { native.Torch } {
+    let x = l.attn_norm.run(hidden)
+    let (rows, length) = (x.size(0), x.size(1))
+    let q = rotated(l.q_norm.run(l.w_q.run(x).view([rows, length, QUERY_HEADS, HEAD])), cos, sin).transpose(1, 2)
+    let k = rotated(l.k_norm.run(l.w_k.run(x).view([rows, length, KEY_VALUE_HEADS, HEAD])), cos, sin).transpose(1, 2)
+    let v = l.w_v.run(x).view([rows, length, KEY_VALUE_HEADS, HEAD]).transpose(1, 2)
+    if past is .Some(c) {
+        k = native.cat([c.key, k], 2)
+        v = native.cat([c.value, v], 2)
+    }
+    // Native GQA lets CUDA select flash or memory-efficient SDPA kernels instead of physically repeating K/V heads like the
+    // reference code.
+    let attended = native.attention(q, k, v, mask, false).transpose(1, 2).contiguous().reshape([rows, length, QUERY_HEADS * HEAD])
+    let hidden = hidden.add(l.attn_scale.mul(l.w_o.run(attended)))
+    let x = l.ffn_norm.run(hidden)
+    (hidden.add(l.ffn_scale.mul(l.w_down.run(l.w_gate.run(x).silu().mul(l.w_up.run(x))))), Cache { key: k, value: v })
+}
+/// An interleaved (even/odd pairs) rotary embedding over the last dimension (upstream `apply_rotary_emb_2d`). Angles have shape
+/// `[rows, sequence, HEAD / 2]` and broadcast across heads.
+priv fn rotated(x: native.Tensor, cos: native.Tensor, sin: native.Tensor) -> native.Tensor needs { native.Torch } {
+    let kind = x.kind()
+    let sizes = x.sizes()
+    let (cos, sin) = (cos.unsqueeze(2), sin.unsqueeze(2))
+    let pairs = x.as_kind(native.FLOAT).reshape([sizes[0], sizes[1], sizes[2], HEAD / 2, 2])
+    let (even, odd) = (pairs.at(-1, 0), pairs.at(-1, 1))
+    native.stack([even.mul(cos).sub(odd.mul(sin)), even.mul(sin).add(odd.mul(cos))], -1).reshape(sizes).as_kind(kind)
+}
+
+/// Pixels as `[patches, 3 * PATCH²]`, the patches in order of row and column, then their pixels in order of row, column, and
+/// channel, [0, 255] taken to [-1, 1].
+priv fn patchified(crop: pix.Grid<pix.Rgb>, s: Shape, place: native.Place) -> native.Tensor needs { native.Torch } {
+    let picture = pix.resized(crop, (s.w * PATCH).to_u64(), (s.h * PATCH).to_u64(), .Bilinear)
+    native.tensor_of(pix.bytes(picture).view_of(), [s.h, PATCH, s.w, PATCH, 3], native.BYTE, place, native.BYTE)
+        .permute([0, 2, 1, 3, 4]).reshape([s.count(), -1]).as_kind(native.FLOAT).mul_n(2.0 / 255.0).sub_n(1.0)
+}
+
+/// The fewest patches a crop is upscaled to.
+priv const MIN_PATCHES: i64 = 64;
+/// How far a crop is upscaled toward the budget before `MIN_PATCHES` rules.
+priv const MAX_SCALE: f64 = 4.0;
+/// The patch grid a crop is resized to, under the patch budget `HayaiModel.ocr` asks for by default, `max_patches="auto"`.
+priv fn patch_grid(h: i64, w: i64) -> Shape { target(h, w, budget(h, w)) }
+
+/// Upstream `_select_best_max_patches`: the patch budget, of 128, 192, 256, 384, and 512, that suits a crop's size and shape,
+/// with upstream's thresholds. The smallest budget wins when a larger one gives the same patches, as `MAX_SCALE` caps the crop;
+/// a short crop takes 128 or 192 while it's still upscaled enough; a crop that isn't square takes 512 when the 384 budget would
+/// leave it small, by its shape; and any other crop the 256 budget would leave small takes 384.
+priv fn budget(h: i64, w: i64) -> i64 {
+    let (high, wide) = (std.num.max(h, 1).to_f64(), std.num.max(w, 1).to_f64())
+    // Each budget's patches, and the scale it upsizes the crop by.
+    let patches: Vec<i64> = []
+    let scales: Vec<f64> = []
+    for budget in [128i64, 192, 256, 384, 512] {
+        let s = target(h, w, budget)
+        patches.push(s.count())
+        scales.push(((s.h * PATCH).to_f64() / high).min((s.w * PATCH).to_f64() / wide))
+    }
+    let (s128, s192, s256, s384) = (scales[0], scales[1], scales[2], scales[3])
+    if patches[0] == patches[4] { return 128 }
+    let aspect = high.max(wide) / high.min(wide)
+    let ratio = wide / high
+    let square = ratio >= 0.77 && ratio <= 1.30
+    let level = ratio > 1.30
+    if !square && (!level && s128 >= 1.65 && aspect < 3.8 || level && s128 >= 2.35 && aspect < 3.2) { return 128 }
+    // Upstream nests its 512 rule in the non-square case, so the branch it writes for square crops (`s384 < 0.75`) never runs.
+    if !square && (s384 < 1.05 || aspect >= 5.5 && s384 < 1.55 || aspect >= 7.5 && s384 < 2.0) { return 512 }
+    if patches[3] > patches[2] && (s256 < 1.28 || square && s256 < 2.2 || level && s256 < 1.45 || aspect >= 3.8 && s256 < 1.75 || aspect >= 5.0 && s256 < 2.2) { return 384 }
+    if patches[1] == patches[0] { return 128 }
+    if patches[2] == patches[1] { return 192 }
+    if !square && (!level && s192 >= 1.55 && aspect < 3.6 || level && s192 >= 1.85 && aspect < 3.0) { return 192 }
+    256
+}
+/// Upstream `_naflex_target_size`: the largest scale, up to `MAX_SCALE`, whose size rounded up to whole patches fits `budget`
+/// patches, and for a crop that leaves under `MIN_PATCHES`, the largest that fits `MIN_PATCHES`.
+priv fn target(h: i64, w: i64, budget: i64) -> Shape {
+    let scale = largest(h, w, 0.00001, MAX_SCALE, budget)
+    if at_scale(h, w, scale).count() < MIN_PATCHES { scale = largest(h, w, scale, 100.0, std.num.min(MIN_PATCHES, budget)) }
+    at_scale(h, w, scale)
+}
+priv fn at_scale(h: i64, w: i64, scale: f64) -> Shape {
+    Shape { h: std.num.max((h.to_f64() * scale / PATCH.to_f64()).ceil().to_i64(), 1), w: std.num.max((w.to_f64() * scale / PATCH.to_f64()).ceil().to_i64(), 1) }
+}
+priv fn largest(h: i64, w: i64, from: f64, to: f64, budget: i64) -> f64 {
+    let (low, high) = (from, to)
+    while high - low >= 0.00001 {
+        let scale = 0.5 * (low + high)
+        if at_scale(h, w, scale).count() <= budget { low = scale } else { high = scale }
+    }
+    low
+}
+
+test "each crop takes the budget and size upstream picks for it" {
+    // Height, width, budget, and resized height and width, as upstream's functions give them.
+    let crops: Vec<(i64, i64, i64, i64, i64)> = [
+        // Capped at four times either way, so the smallest budget.
+        (32, 32, 128, 128, 128)
+        // Short vertical dialogue, still well upscaled at 128.
+        (150, 50, 128, 288, 96), (200, 60, 192, 384, 128), (64, 180, 192, 128, 368), (60, 200, 256, 144, 448), (300, 80, 256, 480, 128)
+        // A dense square block and a long strip.
+        (1024, 1024, 384, 304, 304), (400, 100, 384, 608, 160)
+        // Square crops never take 512, however small 384 leaves them.
+        (2000, 2000, 384, 304, 304)
+        // A wide line, a tall column, and a block 384 leaves small.
+        (120, 900, 512, 128, 960), (900, 120, 512, 960, 128), (700, 300, 512, 544, 240)
+    ]
+    for (h, w, wanted, high, wide) in crops { assert budget(h, w) == wanted && patch_grid(h, w) == Shape { h: high / PATCH, w: wide / PATCH } }
+    // Tiny images are upscaled to the minimum patch count.
+    assert target(4, 4, 256) == Shape { h: 8, w: 8 }
+}
