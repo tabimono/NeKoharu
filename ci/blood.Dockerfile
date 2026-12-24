@@ -14,7 +14,7 @@ RUN set -e; get() { curl -fsSL "$1" -o "$2"; echo "$3  $2" | sha256sum -c --quie
     unzip -q /tmp/wgpu.zip 'include/*' lib/libwgpu_native.so -d /usr/local; rm /tmp/wgpu.zip; \
     get https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz /tmp/hb.tar.xz e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb; \
     tar xf /tmp/hb.tar.xz -C /tmp; cd /tmp/harfbuzz-15.2.0/src; mkdir -p /usr/include/harfbuzz; cp hb.h hb-*.h /usr/include/harfbuzz; \
-    clang++ -std=c++17 -O2 -fPIC -shared -fno-exceptions -fno-rtti -DHAVE_PTHREAD -DHB_HAS_FREETYPE -DHB_HAS_RASTER -DHAVE_PNG -I/usr/include/freetype2 harfbuzz-world.cc -lfreetype -lpng -Wl,-soname,libharfbuzz.so.0 -o /usr/local/lib/libharfbuzz.so.0; \
+    clang++ -std=c++17 -O2 -fPIC -shared -fno-exceptions -fno-rtti -DHAVE_PTHREAD -DHAVE_UNISTD_H -DHAVE_SYS_MMAN_H -DHAVE_MMAP -DHB_HAS_FREETYPE -DHB_HAS_RASTER -DHAVE_PNG -I/usr/include/freetype2 harfbuzz-world.cc -lfreetype -lpng -Wl,-soname,libharfbuzz.so.0 -o /usr/local/lib/libharfbuzz.so.0; \
     ln -s libharfbuzz.so.0 /usr/local/lib/libharfbuzz.so; rm -r /tmp/hb.tar.xz /tmp/harfbuzz-15.2.0; \
     get https://github.com/curl/curl/releases/download/curl-8_24_0/curl-8.24.0.tar.xz /tmp/curl.tar.xz fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174; \
     tar xf /tmp/curl.tar.xz -C /tmp; cd /tmp/curl-8.24.0; \
