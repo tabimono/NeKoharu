@@ -181,7 +181,7 @@ priv fn State.sign_in(s: State, mut v: ui.View<Msg>, vendor: str, on: bool) {
     let name = s.vendor_name(vendor)
     v.col("plan", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
         v.text("name", s.words.t("settings.providers.subscription"), ink(mut v, t.muted, font(10.0)))
-        if s.signing is .Some((own, prompt)) && own == vendor { return s.waiting(mut v, prompt) }
+        if s.signing is .Some((own, prompt)) && own == vendor { return s.waiting(mut v, vendor, prompt) }
         let label = s.words.t(if on { "settings.providers.signOut" } else { "settings.providers.signIn" })
         v.row("button", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: if on { s.warning(mut v) } else { s.outline(mut v) } }) { mut v =>
             v.on_click(if on { .SignOut(vendor.clone()) } else { .SignIn(vendor.clone()) })
@@ -194,7 +194,7 @@ priv fn State.outline(s: State, mut v: ui.View<Msg>) -> ui.StyleId {
     let t = s.theme
     v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(if t.dark { t.input } else { t.border }), bg: .Some(t.field()), hover_bg: .Some(t.hover()), pad: ui.Insets.xy(10.0, 0.0) })
 }
-priv fn State.waiting(s: State, mut v: ui.View<Msg>, prompt: Option<accounts.Prompt>) {
+priv fn State.waiting(s: State, mut v: ui.View<Msg>, vendor: str, prompt: Option<accounts.Prompt>) {
     let t = s.theme
     let (url, code) = if prompt is .Some(p) { (p.url.clone(), p.code.clone()) } else { ("", "") }
     v.col("waiting", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.all(10.0), style: v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(t.border), bg: .Some(t.thin(t.well, 0.4)) }) }) { mut v =>
@@ -204,7 +204,11 @@ priv fn State.waiting(s: State, mut v: ui.View<Msg>, prompt: Option<accounts.Pro
                 v.text("text", code, ink(mut v, t.fg, ui.Font.sized(16.0, ui.FACE_MONO)))
             }
         }
-        v.text_box("hint", s.words.t(if url == "" { "settings.providers.signingIn" } else if code != "" { "settings.providers.deviceCodeHint" } else { "settings.providers.browserHint" }), .Fill, .Hug, ink(mut v, t.muted, font(11.0)))
+        // The provider's own program, which signs the user in.
+        if [true for d in s.downloads if d.state == .Running && d.name.starts_with(vendor)].len() > 0 {
+            let a: view Activity = s.activity
+            s.going(mut v, "download", a.download, "", a.percent, a.done, (a.left.clone(), a.right.clone()), false)
+        } else { v.text_box("hint", s.words.t(if url == "" { "settings.providers.signingIn" } else if code != "" { "settings.providers.deviceCodeHint" } else { "settings.providers.browserHint" }), .Fill, .Hug, ink(mut v, t.muted, font(11.0))) }
         v.row("ways", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
             if url != "" { pressable(mut v, "open", s.words.t("settings.providers.openPage"), .Hug, 28.0, s.outline(mut v), ink(mut v, t.fg, medium(12.8)), .Browse(url.clone())) }
             pressable(mut v, "cancel", s.words.t("common.cancel"), .Hug, 28.0, v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.hover()), pad: ui.Insets.xy(10.0, 0.0) }), ink(mut v, t.fg, medium(12.8)), .StopSignIn)

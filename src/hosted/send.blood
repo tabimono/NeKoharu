@@ -3,10 +3,13 @@ namespace hosted
 
 /// The model's answer to `q`, over `send`. One that doesn't fit the form is sent back once, with what it's to fit.
 pub fn Line.ask(l: Line, q: llm.Request, send: Call -> Came) -> llm.Answer needs { std.sys.Random } fails { Missed } {
-    let first = l.read(send(l.call(q, .None)?))?
+    settled(q, { again => try { l.read(send(l.call(q, again)?))? } })?
+}
+fn settled(q: llm.Request, read: Option<Said> -> Result<Read, Missed>) -> llm.Answer fails { Missed } {
+    let first = taken(read(.None))?
     if fitting(first, q.keys)? { return answer(first, first) }
     let said = Said { model: true, pieces: if first.text == "" { [] } else { [.Text(first.text.clone())] }, items: first.items.clone() }
-    let second = l.read(send(l.call(q, .Some(said))?))?
+    let second = taken(read(.Some(said)))?
     if fitting(second, q.keys)? { return answer(second, first) }
     let shown = [c for c in second.text.chars()]
     let head = if shown.len() > 200 {
@@ -15,6 +18,12 @@ pub fn Line.ask(l: Line, q: llm.Request, send: Call -> Came) -> llm.Answer needs
         "$s…"
     } else { second.text }
     fail Missed { why: .Misfit, message: "the answer does not satisfy the output schema (${unfit(second.text, q.keys)}): $head" }
+}
+priv fn taken(move r: Result<Read, Missed>) -> Read fails { Missed } {
+    match move r {
+        .Ok(own) => own
+        .Err(m) => fail m
+    }
 }
 /// The tokens are the first request's, the one the page made.
 priv fn answer(r: Read, first: Read) -> llm.Answer {

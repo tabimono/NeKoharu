@@ -1,0 +1,209 @@
+/// The program running, and a session of it for each request.
+namespace antigravity
+
+/// A model's program, started for its first request and again for the next one after it ends.
+pub struct Agent { priv place: Place, priv running: Vec<Running> }
+pub fn Agent.new(p: Place) -> Agent { Agent { place: p.clone(), running: [] } }
+pub fn Agent.close(move a: Agent) needs { std.sys.Fs, std.sys.Process } {
+    let Agent { running, .. } = move a
+    running.drain_with { move r => r.close() }
+}
+/// Ends the program, until the next request.
+pub fn Agent.end(mut a: Agent) needs { std.sys.Fs, std.sys.Process } { while move a.running.try_pop() is .Some(r) { r.close() } }
+
+/// What came of an exchange with the program: `ended` once there's no more to come from it.
+priv struct Broke { message: str, unsigned: bool = false, ended: bool = false }
+priv fn Broke.missed(b: Broke) -> hosted.Missed { hosted.Missed { why: .Failed, message: "ProviderError: ${if b.unsigned { "Antigravity isn't signed in" } else { "Antigravity: ${b.message}" }}" } }
+
+/// `ask` in a session of its own, closed once it's answered.
+pub fn Agent.hear(mut a: Agent, ask: hosted.Ask, goes: () -> bool) -> Result<hosted.Heard, hosted.Missed> needs { std.sys.Fs, std.sys.Random, std.sys.Process } {
+    if a.running.len() == 0 {
+        let .Some(program) = a.place.installed() else { return .Err(Broke { message: "its CLI isn't installed" }.missed()) }
+        match move Running.start(a.place, program, goes) {
+            .Ok(r) => a.running.push(move r)
+            .Err(b) => return .Err(b.missed())
+        }
+    }
+    let got = a.running[0].asked(ask, goes)
+    if got is .Err(b) && b.ended { a.end() }
+    match got {
+        .Ok(h) => .Ok(h)
+        .Err(b) => .Err(if b.message == REFUSED { hosted.Missed { why: .Blocked, message: REFUSED } } else { b.missed() })
+    }
+}
+priv const REFUSED: str = "the model refused to answer"
+
+/// The models the program offers the account, by id and name; none until it's signed in.
+pub fn Place.models(p: Place, goes: () -> bool) -> Vec<(str, str)> needs { std.sys.Fs, std.sys.Random, std.sys.Process } fails { Refused } {
+    let .Some(program) = p.installed() else { return [] }
+    match move Running.start(p, program, goes) {
+        .Ok(own) => {
+            let r = move own
+            let opened = r.open("", goes)
+            if opened is .Ok((session, _)) { r.shut(session) }
+            r.close()
+            match opened {
+                .Ok((_, reply)) => {
+                    for o in items(reply, "configOptions") {
+                        if word(o, "id") == "model" { return [(word(m, "value"), word(m, "name")) for m in items(o, "options")] }
+                    }
+                    fail Refused { message: "Antigravity listed no models" }
+                }
+                .Err(b) => {
+                    if b.unsigned { return [] }
+                    fail Refused { message: b.message }
+                }
+            }
+        }
+        .Err(b) => fail Refused { message: b.message }
+    }
+}
+
+/// A running program and its folder. Its input closes with Koharu, however Koharu ends, which ends it too.
+priv struct Running { child: std.sys.IoChild, folder: str, heard: std.bytes.Bytes, sent: u64 = 0 }
+
+/// Starts `program` in a new folder, whose `gemini` it has in place of the user's `~/.gemini`: their rules, hooks and MCP servers
+/// stay out of it, and the conversations it saves out of their history. Their sign-in is in the OS credential store, where the
+/// program finds it.
+priv fn Running.start(p: Place, program: str, goes: () -> bool) -> Result<Running, Broke> needs { std.sys.Fs, std.sys.Random, std.sys.Process } {
+    let temp = p.set("TMPDIR")
+    let folder = "${if temp == "" { "/tmp" } else { temp }}/koharu-${std.enc.hex_str((try std.sys.Random.bytes(12)).ok() ?? [])}"
+    if (try std.sys.Fs.create_dir_mode(folder, 0o700)) is .Err(e) { return .Err(Broke { message: "${e.kind}" }) }
+    // The sign-in answers, not a key of the user's environment.
+    let command = p.command(program, ["acp", "--disable-telemetry", "--gemini-dir=$folder/gemini"], [("GEMINI_API_KEY", ""), ("GOOGLE_API_KEY", "")])
+    match move (try std.sys.spawn_io(command, std.sys.SpawnOptions { stderr: .Null, ..std.sys.SpawnOptions.piped() })) {
+        .Ok(child) => {
+            let r = Running { child: move child, folder, heard: std.bytes.Bytes.new() }
+            let hello = r.call("initialize", "{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"auth\":{\"terminal\":false}},\"clientInfo\":{\"name\":\"koharu\",\"version\":\"0.128.0\"}}", goes, { _ => .None })
+            if hello is .Err(b) {
+                r.close()
+                return .Err(b)
+            }
+            .Ok(move r)
+        }
+        .Err(e) => {
+            let _ = try std.sys.Fs.remove_tree(folder)
+            .Err(Broke { message: "${e.kind}" })
+        }
+    }
+}
+priv fn Running.close(move r: Running) needs { std.sys.Fs, std.sys.Process } {
+    let Running { child, folder, .. } = move r
+    child.abort()
+    let _ = try std.sys.Fs.remove_tree(folder)
+}
+
+/// A new session with `system` as its system prompt: its id, and what the program says of it.
+priv fn Running.open(mut r: Running, system: str, goes: () -> bool) -> Result<(str, std.json.Value), Broke> {
+    let reply = r.call("session/new", "{\"cwd\":${text(r.folder)},\"mcpServers\":[],\"_meta\":{\"antigravity\":{\"systemPrompt\":{\"append\":${text(system)}}}}}", goes, { _ => .None })
+    match reply {
+        .Ok(v) => .Ok((word(v, "sessionId"), v))
+        .Err(b) => .Err(b)
+    }
+}
+/// Closes `session`, whether or not it's through; what the program says of that is passed over with whatever comes next.
+priv fn Running.shut(mut r: Running, session: str) {
+    r.sent += 1
+    let _ = r.write("{\"jsonrpc\":\"2.0\",\"id\":${r.sent},\"method\":\"session/close\",\"params\":{\"sessionId\":${text(session)}}}\n")
+}
+
+priv fn Running.asked(mut r: Running, ask: hosted.Ask, goes: () -> bool) -> Result<hosted.Heard, Broke> {
+    match r.open(ask.system, goes) {
+        .Ok((session, _)) => {
+            let got = r.said(session, ask, goes)
+            r.shut(session)
+            got
+        }
+        .Err(b) => .Err(b)
+    }
+}
+priv fn Running.said(mut r: Running, session: str, ask: hosted.Ask, goes: () -> bool) -> Result<hosted.Heard, Broke> {
+    let own = text(session)
+    for (option, value) in ask.options {
+        if r.call("session/set_config_option", "{\"sessionId\":$own,\"configId\":${text(option)},\"value\":${text(value)}}", goes, { _ => .None }) is .Err(b) { return .Err(b) }
+    }
+    let answer = ""
+    // A tool it reaches for ends the reply, as a page's text isn't to be trusted with one.
+    let ended = r.call("session/prompt", "{\"sessionId\":$own,\"prompt\":${ask.prompt}}", goes, { said =>
+        if word(said, "sessionId") != session { return .None }
+        let update = member(said, "update") ?? .Null
+        match word(update, "sessionUpdate") {
+            "agent_message_chunk" => {
+                let content = member(update, "content") ?? .Null
+                if word(content, "type") == "text" { answer.push(word(content, "text")) }
+                .None
+            }
+            "tool_call" | "tool_call_update" => .Some("Internal error: \"it reached for a tool\"")
+            _ => .None
+        }
+    })
+    match ended {
+        .Ok(end) => match word(end, "stopReason") {
+            "refusal" => .Err(Broke { message: REFUSED })
+            why => .Ok(hosted.Heard { text: answer, cut: why == "max_tokens" })
+        }
+        .Err(b) => .Err(b)
+    }
+}
+
+/// Asks for `method` and waits for what comes of it, with `hears` told what the program says meanwhile, which can end the wait.
+/// What the program asks for itself, such as a permission, is refused.
+priv fn Running.call(mut r: Running, method: str, params: str, goes: () -> bool, hears: std.json.Value -> Option<str>) -> Result<std.json.Value, Broke> {
+    r.sent += 1
+    let id = r.sent
+    if !r.write("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${text(method)},\"params\":$params}\n") { return .Err(ended()) }
+    loop {
+        let line = match r.line(goes) {
+            .Ok(own) => own
+            .Err(b) => return .Err(b)
+        }
+        let bytes: [u8] = line
+        let .Ok(v) = try std.json.decode_value_bytes(bytes, 128) else { continue }
+        if member(v, "method") is .Some(_) {
+            if member(v, "id") is .Some(asked) {
+                if !r.write("{\"jsonrpc\":\"2.0\",\"id\":${std.json.encode(asked)},\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}\n") { return .Err(ended()) }
+            } else if hears(member(v, "params") ?? .Null) is .Some(why) { return .Err(Broke { message: why }) }
+            continue
+        }
+        if (member(v, "id") ?? .Null).as_i64() != .Some(id.to_i64()) { continue }
+        let .Some(e) = member(v, "error") else { return .Ok(member(v, "result") ?? .Null) }
+        let data = if member(e, "data") is .Some(own) { ": ${std.json.encode_pretty(own)}" } else { "" }
+        return .Err(Broke { message: "${word(e, "message")}$data", unsigned: (member(e, "code") ?? .Null).as_i64() == .Some(-32000) })
+    }
+}
+priv fn ended() -> Broke { Broke { message: "the program ended", ended: true } }
+priv fn Running.write(mut r: Running, line: str) -> bool {
+    let bytes: [u8] = line
+    (try r.child.write_all(bytes)) is .Ok(_)
+}
+/// The program's next line.
+priv fn Running.line(mut r: Running, goes: () -> bool) -> Result<str, Broke> {
+    let from: u64 = 0
+    loop {
+        let all = r.heard.view_of()
+        while from < all.len() && all[from] != '\n' { from += 1 }
+        if from < all.len() {
+            let line = std.text.from_utf8_lossy(all[..from])
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(all[from + 1..])
+            r.heard = rest
+            return .Ok(line)
+        }
+        if !goes() { return .Err(Broke { message: "stopped" }) }
+        match try r.child.read_stdout_within(mut r.heard, 100_000_000) {
+            .Ok(0) => return .Err(ended())
+            .Err(std.sys.IoError { kind, .. }) => if kind != .TimedOut { return .Err(ended()) }
+            _ => ()
+        }
+    }
+}
+
+priv fn text(s: str) -> str { std.json.encode(s) }
+/// `v`'s member `key`, unless it's null.
+priv fn member(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    let .Object { .. } = v else { return .None }
+    let .Ok(m) = try v.get(key) else { return .None }
+    if m is .Null { .None } else { .Some(m.clone()) }
+}
+priv fn word(v: std.json.Value, key: str) -> str { if member(v, key) is .Some(.Str { value }) { value } else { "" } }
+priv fn items(v: std.json.Value, key: str) -> Vec<std.json.Value> { if member(v, key) is .Some(.List { items }) { [items[i].clone() for i in 0..items.len()] } else { [] } }

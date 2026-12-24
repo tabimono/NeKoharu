@@ -1,0 +1,11 @@
+/// Antigravity, the user's Google AI plan through its CLI, their own or one Koharu downloads: Koharu starts its `acp` and speaks
+/// the Agent Client Protocol to it, and never sees its sign-in. <https://antigravity.google/docs/ide/extensions/acp>
+Package {
+    name: "antigravity"
+    caps: [.Fs, .Clock, .Random, .Env, .Process]
+    deps: [
+        Dep { name: "hosted", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "native", allow_ffi: true },
+        Dep { name: "runtime", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env] },
+    ]
+}

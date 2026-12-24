@@ -1,0 +1,90 @@
+/// The program, the user's own `agy` or the one Koharu downloads, and the user's sign-in to it.
+namespace antigravity
+
+/// Where the program is looked for, and what it's started with.
+@derive(Eq) pub struct Place { priv store: str, priv env: Vec<(str, str)> }
+pub fn Place.new(store: str) -> Place needs { std.sys.Env } { Place { store: store.clone(), env: std.sys.Env.vars() } }
+
+/// Why it can't be run.
+@derive(Eq, Show) pub struct Refused { pub message: str }
+
+fn Place.set(p: Place, name: str) -> str {
+    for (own, value) in p.env { if own == name { return value.clone() } }
+    ""
+}
+
+/// The user's own program: on the `PATH`, or where its installer puts it, which an app the desktop started may not have there.
+priv fn Place.own(p: Place) -> Option<str> needs { std.sys.Fs } {
+    for folder in "${p.set("PATH")}:${p.set("HOME")}/.local/bin".split(":") {
+        let path = "$folder/agy"
+        if folder != "" && (try std.sys.Fs.stat(path)) is .Ok(s) && s.kind is .File && s.mode & 0o111 != 0 { return .Some(path) }
+    }
+    .None
+}
+/// The program, if this machine has one: the user's own, or Koharu's.
+fn Place.installed(p: Place) -> Option<str> needs { std.sys.Fs } { if p.own() is .Some(path) { .Some(path) } else { runtime.antigravity(p.store) } }
+
+/// `program`, its settings from Koharu in place of the user's.
+fn Place.command(p: Place, program: str, args: Vec<str>, more: Vec<(str, str)>) -> std.sys.Command {
+    let env: Vec<(str, str)> = [("AGY_CLI_DISABLE_AUTO_UPDATE", "true")]
+    for m in more { env.push(m.clone()) }
+    let own = [name.clone() for (name, _) in env]
+    for (name, value) in p.env { if !own.contains(name.clone()) { env.push((name.clone(), value.clone())) } }
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    c.env = .Some(["$name=$value" for (name, value) in env])
+    c
+}
+
+/// Whether the user is signed in to the program, if this machine has one.
+pub fn Place.connected(p: Place, goes: () -> bool) -> bool needs { std.sys.Fs, std.sys.Process } { if p.installed() is .Some(program) { p.signed_in(program, goes) } else { false } }
+priv fn Place.signed_in(p: Place, program: str, goes: () -> bool) -> bool needs { std.sys.Process } { (try p.run(program, ["login", "--status"], goes)) is .Ok(true) }
+
+/// Has the program sign the user in, which opens the browser itself, downloaded first unless this machine has it; false when it
+/// was called off.
+pub fn Place.sign_in(p: Place, mut store: runtime.Store, tell: runtime.Transfer -> bool, goes: () -> bool) -> bool needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Refused } {
+    let program = if p.own() is .Some(path) { path } else {
+        let why = ""
+        let got = try { store.antigravity(tell)? } catch {
+            native.Failed { message, .. } => {
+                why = message.clone()
+                ""
+            }
+            std.sys.IoError { kind, .. } => {
+                why = "$kind"
+                ""
+            }
+        }
+        if !goes() { return false }
+        if why != "" { fail Refused { message: why } }
+        got
+    }
+    // The user's other Antigravity programs share their sign-in.
+    if p.signed_in(program, goes) { return true }
+    p.run(program, ["login"], goes)?
+}
+/// Signs the user out of the program, and so of their other Antigravity programs.
+pub fn Place.sign_out(p: Place, goes: () -> bool) needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let .Some(program) = p.installed() else { fail Refused { message: "Antigravity's CLI isn't installed" } }
+    let _ = p.run(program, ["logout"], goes)?
+}
+
+/// Runs `program` to its end, and fails with what it says when it does; false when it was called off, which ends it.
+priv fn Place.run(p: Place, program: str, args: Vec<str>, goes: () -> bool) -> bool needs { std.sys.Process } fails { Refused } {
+    // A browser it opens outlives it.
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, own_group: false, ..std.sys.SpawnOptions.piped() }
+    let child = std.sys.spawn_io(p.command(program, args, []), how) catch { e => fail Refused { message: "Antigravity: ${e.kind}" } }
+    let end: Option<std.sys.Exit> = .None
+    while end is .None {
+        if !goes() {
+            child.abort()
+            return false
+        }
+        end = (try child.wait_within(100_000_000)).ok() ?? .Some(.Unknown)
+    }
+    let said = std.bytes.Bytes.new()
+    while said.len() < 65536 && ((try child.read_stderr_within(mut said, 20_000_000)).ok() ?? 0) > 0 {}
+    child.abort()
+    if end != .Some(.Code { code: 0 }) { fail Refused { message: "Antigravity: ${std.text.from_utf8_lossy(said.view_of()).trim()}" } }
+    true
+}

@@ -129,7 +129,7 @@ fn State.activity_card(s: State, mut v: ui.View<Msg>) {
 }
 
 /// Work under way: its name and how far it is, over its bar.
-priv fn State.going(s: State, mut v: ui.View<Msg>, key: str, label: str, detail: str, percent: str, done: f32, foot: (str, str), stops: bool) {
+fn State.going(s: State, mut v: ui.View<Msg>, key: str, label: str, detail: str, percent: str, done: f32, foot: (str, str), stops: bool) {
     let t = s.theme
     v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.all(12.0) }) { mut v =>
         v.col("mark", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>

@@ -2,7 +2,13 @@ namespace accounts
 
 /// The accounts kept in `folder`, such as `~/.koharu`: the servers in its settings, and the keys and sign-ins among its
 /// secrets, each under its provider's name.
-@derive(Eq) pub struct Accounts { pub folder: str }
+@derive(Eq) pub struct Accounts {
+    pub folder: str
+    /// Where Antigravity's program is, and what a download of it is put in.
+    pub antigravity: antigravity.Place
+    priv store: str
+}
+pub fn Accounts.new(folder: str, store: str) -> Accounts needs { std.sys.Env } { Accounts { folder: folder.clone(), antigravity: antigravity.Place.new(store), store: store.clone() } }
 
 /// Why a provider can't be reached.
 @derive(Eq, Show) pub struct Refused { pub message: str }
@@ -33,7 +39,9 @@ pub fn Accounts.keep(a: Accounts, vendor: str, value: str) needs { native.C, std
     try { if value == "" { a.vault().remove(vendor)? } else { a.vault().set(vendor, value)? } } catch { secrets.Refused { message } => fail Refused { message: message.clone() } }
 }
 /// Whether `vendor` has its key or its sign-in.
-pub fn Accounts.connected(a: Accounts, vendor: str) -> bool needs { native.C, std.sys.Fs, std.sys.Random } fails { Refused } { a.secret(vendor)? is .Some(_) }
+pub fn Accounts.connected(a: Accounts, vendor: str, goes: () -> bool) -> bool needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Process } fails { Refused } { if vendor == ANTIGRAVITY { a.antigravity.connected(goes) } else { a.secret(vendor)? is .Some(_) } }
+/// The provider whose program keeps its sign-in itself.
+pub const ANTIGRAVITY: str = "antigravity"
 
 /// `vendor`'s server as the settings have it, its address without a slash at its end.
 priv fn Accounts.endpoint(a: Accounts, vendor: str) -> Endpoint needs { std.sys.Fs } fails { Refused } {
@@ -54,7 +62,7 @@ priv fn Accounts.line(a: Accounts, net: native.Net, c: hosted.Catalog, vendor: s
     let own = a.endpoint(vendor)?
     let l = hosted.Line { model: c.model(vendor, id), base: own.base_url ?? "" }
     if own.context_window is .Some(n) && vendor == "openai-compatible" { l.model.limit = .Some(n) }
-    if means(vendor) is .Plan {
+    if means(vendor) is .Plan && vendor != ANTIGRAVITY {
         let .Some(plan) = a.plan(net, vendor, goes)? else { return .None }
         l.key = plan.key
         l.account = plan.account
@@ -62,7 +70,7 @@ priv fn Accounts.line(a: Accounts, net: native.Net, c: hosted.Catalog, vendor: s
         if l.base == "" { l.base = plan.base }
         return .Some(l)
     }
-    let key = a.secret(vendor)?
+    let key: Option<str> = if vendor == ANTIGRAVITY { .Some("") } else { a.secret(vendor)? }
     if key is .None && l.needs_key() { return .None }
     l.key = key ?? ""
     .Some(l)
@@ -88,7 +96,11 @@ pub fn limit(l: hosted.Line, net: native.Net, c: hosted.Catalog, goes: () -> boo
 }
 
 /// The models `vendor` lists; none when it needs a key, a sign-in or an address and has none.
-pub fn Accounts.models(a: Accounts, net: native.Net, c: hosted.Catalog, vendor: str, goes: () -> bool) -> Vec<hosted.Model> needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+pub fn Accounts.models(a: Accounts, net: native.Net, c: hosted.Catalog, vendor: str, goes: () -> bool) -> Vec<hosted.Model> needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Refused } {
+    if vendor == ANTIGRAVITY {
+        let named = try { a.antigravity.models(goes)? } catch { antigravity.Refused { message } => fail Refused { message: message.clone() } }
+        return [hosted.Model { name: name.clone(), ..c.model(vendor, id) } for (id, name) in named]
+    }
     let .Some(l) = a.line(net, c, vendor, "", goes)? else { return [] }
     if vendor == "openai-compatible" && l.base == "" { return [] }
     let once = vendor == "chatgpt" || vendor == "grok" || vendor == "lmstudio"

@@ -1,0 +1,12 @@
+namespace app
+
+test "a key typed over its dots stays the key" {
+    assert undotted("", "s", 1) == "s"
+    // A letter at the end, one in the middle, and a paste over two dots.
+    assert undotted("abc", "•••d", 10) == "abcd"
+    assert undotted("abc", "•X••", 4) == "aXbc"
+    assert undotted("abcd", "•XY•", 5) == "aXYd"
+    // Taken out before the caret, and all of it.
+    assert undotted("abc", "••", 3) == "ac"
+    assert undotted("abc", "", 0) == ""
+}

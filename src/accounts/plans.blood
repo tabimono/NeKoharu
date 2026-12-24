@@ -180,7 +180,11 @@ priv fn granted(t: Tokens, old: Option<str>) -> Grok needs { std.sys.Clock } fai
 
 /// Signs in to `vendor` with the user's plan, showing `prompt` what they must do, until they did it or `goes` ends; whether
 /// they did.
-pub fn Accounts.sign_in(a: Accounts, net: native.Net, vendor: str, prompt: Prompt -> (), goes: () -> bool) -> bool needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net } fails { Refused } {
+pub fn Accounts.sign_in(a: Accounts, net: native.Net, vendor: str, prompt: Prompt -> (), tell: runtime.Transfer -> bool, goes: () -> bool) -> bool needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Process } fails { Refused } {
+    if vendor == ANTIGRAVITY {
+        let store = runtime.Store.at(a.store, 6_000_000)
+        return try { a.antigravity.sign_in(mut store, tell, goes)? } catch { antigravity.Refused { message } => fail refused(message) }
+    }
     let had = match vendor {
         "chatgpt" => browsed(net, prompt, goes)?
         "copilot" => github(net, prompt, goes)?
@@ -192,7 +196,8 @@ pub fn Accounts.sign_in(a: Accounts, net: native.Net, vendor: str, prompt: Promp
     true
 }
 /// Signs out of `vendor`, which revokes the sign-in where it can be asked to; it's deleted whether or not that went through.
-pub fn Accounts.sign_out(a: Accounts, net: native.Net, vendor: str, goes: () -> bool) needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+pub fn Accounts.sign_out(a: Accounts, net: native.Net, vendor: str, goes: () -> bool) needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Refused } {
+    if vendor == ANTIGRAVITY { return try { a.antigravity.sign_out(goes)? } catch { antigravity.Refused { message } => fail refused(message) } }
     if a.secret(vendor)? is .Some(text) {
         if vendor == "chatgpt" && (try record<ChatGpt>(text)) is .Ok(r) {
             for (token, hint) in [(r.refresh_token.clone(), "refresh_token"), (r.access_token.clone(), "access_token")] {

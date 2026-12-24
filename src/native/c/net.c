@@ -179,6 +179,8 @@ int64_t kh_archive_open(const uint8_t *path, size_t n) {
   kh_put_i64(r, (int64_t)(intptr_t)a);
   return kh_done(r);
 }
+/* Whether the file `next` came to is a program. */
+static _Thread_local bool runs;
 int64_t kh_archive_next(int64_t h) {
   struct archive *a = (struct archive *)(intptr_t)h;
   kh_result *r = kh_result_new();
@@ -199,6 +201,7 @@ int64_t kh_archive_next(int64_t h) {
   if (had) uselocale(had);
   if (code < ARCHIVE_WARN) return kh_fail(r, 1, archive_error_string(a) ? archive_error_string(a) : "the archive is damaged");
   if (code == ARCHIVE_EOF) return kh_done(r);
+  runs = archive_entry_perm(e) & 0100;
   kh_put_text(r, name, strlen(name));
   kh_put_text(r, link ? link : "", link ? strlen(link) : 0);
   return kh_done(r);
@@ -213,6 +216,7 @@ int64_t kh_archive_read(int64_t h, const uint8_t *path, size_t n) {
     out = fopen(name, "wb");
     free(name);
     if (!out) return kh_fail(r, 1, "the file can't be written");
+    if (runs) fchmod(fileno(out), 0755);
   }
   static const size_t LUMP = 1 << 18;
   char *lump = malloc(LUMP);

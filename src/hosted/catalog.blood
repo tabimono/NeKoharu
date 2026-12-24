@@ -73,5 +73,6 @@ pub fn Catalog.model(c: Catalog, vendor: str, id: str) -> Model {
     for (seller, own) in [("moonshot", parts[parts.len() - 1].clone()), ("openrouter", id.clone())] {
         if c.vendors.get_view(seller) is .Some(rows) && rows.lookup(own) is .Some(r) && r.echoes { row.echoes = true }
     }
+    if vendor == "antigravity" { row.limit = .Some(WINDOW) }
     Model { vendor: vendor.clone(), id: id.clone(), name: if row.name == "" { id.clone() } else { row.name.clone() }, images: row.images, limit: row.limit, levels: c.reasoning.lookup(row.reasoning) ?? Map.new(), row }
 }

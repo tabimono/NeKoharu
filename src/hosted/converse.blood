@@ -1,0 +1,53 @@
+/// A request as a conversation with a program that has no settings for its form: a session's options, its system prompt, and its
+/// one prompt.
+namespace hosted
+
+/// The longest prompt sent, in bytes. Antigravity cuts one off at about 191 KiB, its newest message first, and says nothing.
+priv const PROMPT: u64 = 160_000
+/// The tokens a conversation may hold so that it fits `PROMPT`, at about four bytes each. The models' own windows are far longer.
+const WINDOW: i64 = 40_000
+
+/// `options` has the model first, which sets the thinking levels there are. `prompt` is a list of content blocks, as JSON.
+pub struct Ask { pub options: Vec<(str, str)>, pub system: str, pub prompt: str }
+/// What came of it, and whether it was cut off.
+pub struct Heard { pub text: str, pub cut: bool }
+
+/// The model's answer to `q`, over `hear`, as `Line.ask` has it over the network.
+pub fn Line.converse(l: Line, q: llm.Request, hear: Ask -> Result<Heard, Missed>) -> llm.Answer fails { Missed } {
+    settled(q, { again =>
+        match l.asks(q, again) {
+            .Ok(ask) => match hear(ask) {
+                .Ok(h) => .Ok(Read { text: h.text, items: "", end: if h.cut { .Length } else { .Stop }, prompt: 0, output: 0 })
+                .Err(m) => .Err(m)
+            }
+            .Err(m) => .Err(m)
+        }
+    })?
+}
+
+/// The conversation as one prompt: its images, and its last message after a transcript of the earlier ones, as a session starts
+/// empty.
+priv fn Line.asks(l: Line, q: llm.Request, again: Option<Said>) -> Result<Ask, Missed> {
+    let (system, turns) = said(q, again)
+    let held: Vec<str> = if system == "" { [] } else { [system] }
+    if q.keys.len() > 0 { held.push("$TOLD${schema(q.keys)}") }
+    let blocks: Vec<str> = []
+    let (earlier, last) = ("", "")
+    for i in 0..turns.len() {
+        let text = ""
+        for p in turns[i].pieces {
+            match p {
+                .Text(own) => text.push(own)
+                .Image(bytes) => blocks.push(object([("type", "\"image\""), ("data", hosted.text(base64(bytes))), ("mimeType", hosted.text(mime(bytes)))]))
+            }
+        }
+        let role = if turns[i].model { "assistant" } else { "user" }
+        if i + 1 == turns.len() { last = text } else { earlier.push("<$role>\n$text\n</$role>\n") }
+    }
+    if earlier != "" { last = "<conversation>\n$earlier</conversation>\n\n$last" }
+    if last.len() > PROMPT { return .Err(Missed { why: .TooLong, message: "RequestError: the prompt is too long for Antigravity: ${last.len()} bytes, where it reads $PROMPT" }) }
+    blocks.push(object([("type", "\"text\""), ("text", hosted.text(last))]))
+    let options: Vec<(str, str)> = [("model", l.model.id.clone())]
+    if q.reasoning is .Some(r) { options.push(("thought_level", r.word())) }
+    .Ok(Ask { options, system: std.text.join(held, "\n\n"), prompt: list(blocks) })
+}

@@ -1,5 +1,6 @@
 /// The requests the original sends to providers for the same questions, what it makes of the same replies, and of the same
-/// lists of models: `compare hosted CASES OUTCOMES KEYS`, with OUTCOMES what the reference's `hosted` example wrote.
+/// lists of models: `compare hosted CASES OUTCOMES KEYS`, with OUTCOMES what the reference's `hosted` example wrote. Those of
+/// Antigravity's go to the `agy` on the `PATH`.
 namespace compare
 
 @derive(std.Json) priv struct Case {
@@ -24,7 +25,7 @@ namespace compare
 @derive(std.Json) priv struct Outcome { spec: Spec = Spec {}, text: Option<str> = .None, input_tokens: Option<i64> = .None, why: str = "", error: str = "", requests: Vec<Sent> = [], models: Vec<Named> = [] }
 @derive(std.Json, Eq) priv struct Named { reference: str, name: str, images: bool }
 
-pub fn hosted_match(cases: str, wants: str, keys: str) needs { native.C, std.sys.Fs, std.sys.Stdio, std.sys.Random } {
+pub fn hosted_match(cases: str, wants: str, keys: str) needs { native.C, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Env, std.sys.Process } {
     try {
         let catalog = hosted.Catalog.load()?
         let held = if keys == "-" { std.json.Value.Null } else { std.json.decode<std.json.Value>(read(keys)?)? }
@@ -46,7 +47,7 @@ pub fn hosted_match(cases: str, wants: str, keys: str) needs { native.C, std.sys
     }
 }
 
-priv fn outcome(catalog: hosted.Catalog, c: Case, keys: std.json.Value) -> Outcome needs { std.sys.Random } {
+priv fn outcome(catalog: hosted.Catalog, c: Case, keys: std.json.Value) -> Outcome needs { std.sys.Fs, std.sys.Random, std.sys.Env, std.sys.Process } {
     let .Ok(named) = try (if c.list == "" { c.model.clone() } else { "${c.list}/" }).split_once("/") else { return Outcome { error: "no vendor" } }
     let out = Outcome {}
     let window = named.before == "openai-compatible"
@@ -57,12 +58,20 @@ priv fn outcome(catalog: hosted.Catalog, c: Case, keys: std.json.Value) -> Outco
         line.key = ((try record.get(if named.before == "copilot" { "token" } else { "access_token" })).ok() ?? .Null).as_str() ?? ""
         if named.before == "chatgpt" { line.account = "acc" }
     }
-    if line.key == "" && line.needs_key() {
+    let program = named.before == accounts.ANTIGRAVITY
+    if line.key == "" && line.needs_key() && !program {
         out.error = "${named.before} has no API key or sign-in"
         return out
     }
     let sent: Vec<Sent> = []
     let reply = hosted.Came { status: c.status, headers: [(h[0].clone(), h[1].clone()) for h in c.headers], body: c.body.clone() }
+    if c.list != "" && program {
+        match try antigravity.Place.new("").models({ => true }) {
+            .Ok(all) => out.models = [Named { reference: "${c.list}/$id", name: name.clone(), images: true } for (id, name) in all]
+            .Err(e) => out.error = e.message
+        }
+        return out
+    }
     if c.list != "" {
         let got = try line.models(catalog, { call =>
             sent.push(Sent { method: call.method.clone(), url: call.url.clone(), headers: [[name.clone(), value.clone()] for (name, value) in call.headers], body: call.body.clone() })
@@ -84,10 +93,12 @@ priv fn outcome(catalog: hosted.Catalog, c: Case, keys: std.json.Value) -> Outco
     let images: Vec<Vec<u8>> = if c.image == "" { [] } else { [std.enc.base64_decode_vec(c.image, .Standard) catch { _ => [] }] }
     messages.push(llm.Message { role: .User, text: if c.image == "" { c.user.clone() } else { "${llm.image_mark()}${c.user}" } })
     let q = llm.Request { messages, images, temperature: c.temperature, reasoning: c.reasoning, keys: c.keys.clone() }
-    let got = try line.ask(q, { call =>
+    let agent = antigravity.Agent.new(antigravity.Place.new(""))
+    let got = if program { try line.converse(q, { ask => agent.hear(ask, { => true }) }) } else { try line.ask(q, { call =>
         sent.push(Sent { method: call.method.clone(), url: call.url.clone(), headers: [[name.clone(), value.clone()] for (name, value) in call.headers], body: call.body.clone() })
         reply.clone()
-    })
+    }) }
+    agent.close()
     match got {
         .Ok(a) => {
             if a.end is .CutOff && llm.json_in(a.text) is .None {

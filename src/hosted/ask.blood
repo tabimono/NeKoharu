@@ -68,10 +68,11 @@ fn schema(keys: Vec<str>) -> str {
     let texts = object([(k.clone(), "{\"type\":\"string\"}") for k in keys])
     "{\"type\":\"object\",\"properties\":$texts,\"required\":${std.json.encode(keys)},\"additionalProperties\":false}"
 }
-/// What tells a model the answer's form in words.
+/// What tells a model the answer's form in words, before the form.
+const TOLD: str = "Respond with ONLY a single JSON object that conforms to this JSON Schema. Do not include any prose, explanation, or markdown code fences.\n"
 fn told(keys: Vec<str>) -> str {
     let texts = object([(k.clone(), "{\"type\":\"string\"}") for k in keys])
-    "Respond with ONLY a single JSON object that conforms to this JSON Schema. Do not include any prose, explanation, or markdown code fences.\n{\"additionalProperties\":false,\"properties\":$texts,\"required\":${std.json.encode(keys)},\"type\":\"object\"}"
+    "$TOLD{\"additionalProperties\":false,\"properties\":$texts,\"required\":${std.json.encode(keys)},\"type\":\"object\"}"
 }
 
 priv enum Piece { Text(str), Image(Vec<u8>) }

@@ -44,10 +44,35 @@ fn Store.release(mut s: Store, r: Release, variant: str, needed: Vec<str>, tell:
         let archive = "$staged/$PLATFORM-$variant.tar.gz"
         std.sys.Fs.make_dir_all(staged)?
         fetch("https://github.com/${r.repository}/releases/download/${r.tag}/$PLATFORM-$variant.tar.gz", archive, id, tell)?
-        unpack(archive, staged)?
+        unpack(archive, staged) { name => name.ends_with(".so") || name.contains(".so.") }?
         std.sys.Fs.remove(archive)?
     } })?
     at
+}
+/// Antigravity's CLI, as Google releases it, by its version and build: <https://antigravity.google/docs/changelog>. It's a program
+/// the user signs in to and not a library a device needs, so it's downloaded for the sign-in.
+priv const ANTIGRAVITY: str = "1.6.1-5833254750781440"
+/// The program in the store: this release, or the one an earlier Koharu downloaded.
+pub fn antigravity(root: str) -> Option<str> needs { std.sys.Fs } {
+    let all = "$root/antigravity"
+    let there: Vec<str> = [ANTIGRAVITY]
+    for e in (try std.sys.Fs.list(all)).ok() ?? [] { if e.name != ANTIGRAVITY && !e.name.starts_with(".") { there.push(e.name.clone()) } }
+    for version in there { if holds("$all/$version", ["antigravity"]) { return .Some("$all/$version/antigravity") } }
+    .None
+}
+/// The program of this release, downloaded first if the store doesn't have it.
+pub fn Store.antigravity(mut s: Store, tell: Transfer -> bool) -> str needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
+    let at = "${s.root}/antigravity/$ANTIGRAVITY"
+    s.sent += 1
+    let id = s.sent
+    put(at, at, { folder => holds(folder, ["antigravity"]) }, { staged => {
+        let archive = "$staged/antigravity.tar.gz"
+        std.sys.Fs.make_dir_all(staged)?
+        fetch("https://storage.googleapis.com/antigravity-public/antigravity-cli/$ANTIGRAVITY/linux-x64/cli_linux_x64.tar.gz", archive, id, tell)?
+        unpack(archive, staged) { name => name == "antigravity" }?
+        std.sys.Fs.remove(archive)?
+    } })?
+    "$at/antigravity"
 }
 /// The platform Koharu's releases name this one.
 const PLATFORM: str = "x86_64-unknown-linux-gnu"
@@ -81,14 +106,14 @@ priv fn put(scope: str, target: str, whole: str -> bool, write: str -> () fails 
 }
 priv fn folder_of(path: str) -> str { path[..path.len() - name_of(path).len() - 1].clone() }
 
-/// Writes the libraries of `archive` into `folder`. A path that leaves it is left out.
-priv fn unpack(archive: str, folder: str) needs { native.C, std.sys.Fs } fails { native.Failed, std.sys.IoError } {
+/// Writes the files of `archive` whose names are `wanted` into `folder`. A path that leaves it is left out.
+priv fn unpack(archive: str, folder: str, wanted: str -> bool) needs { native.C, std.sys.Fs } fails { native.Failed, std.sys.IoError } {
     let a = native.Archive.open(archive)?
     defer a.close()
     while a.next()? is .Some(file) {
         let path = if file.path.starts_with("./") { file.path[2..file.path.len()].clone() } else { file.path.clone() }
         let name = name_of(path)
-        if path.starts_with("/") || path.split("/").contains("..") || !(name.ends_with(".so") || name.contains(".so.")) { continue }
+        if path.starts_with("/") || path.split("/").contains("..") || !wanted(name) { continue }
         let at = "$folder/$path"
         std.sys.Fs.make_dir_all(folder_of(at))?
         if file.link == "" { a.save(at)? } else if !file.link.contains("/") { std.sys.Fs.symlink(file.link, at)? }

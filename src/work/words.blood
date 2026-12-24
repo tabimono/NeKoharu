@@ -15,6 +15,8 @@ struct Words {
     /// One once a provider was asked, and the tokens the models asked hold, by where they are.
     reach: Vec<Reach> = []
     limits: Vec<(str, Option<i64>)> = []
+    /// One once Antigravity's program was asked.
+    agent: Vec<antigravity.Agent> = []
 }
 /// What the providers are asked with.
 struct Reach { net: native.Net, catalog: hosted.Catalog }
@@ -23,8 +25,9 @@ fn Reach.new() -> Reach needs { native.C } fails { native.Failed } { Reach { net
 /// The provider of the models that run here.
 priv const KOHARU: str = "koharu/"
 
-fn Words.settle(mut w: Words, config: Option<pipeline.PipelineConfig>) needs { native.Llama, native.C } {
+fn Words.settle(mut w: Words, config: Option<pipeline.PipelineConfig>) needs { native.Llama, native.C, std.sys.Fs, std.sys.Process } {
     w.limits.clear()
+    if w.agent.len() > 0 && !(config is .Some(c) && c.translator.model.starts_with("${accounts.ANTIGRAVITY}/")) { w.agent[0].end() }
     if config is .None { while w.reach.try_pop() is .Some(r) { r.net.close() } }
     let kept: Vec<(str, bool, llm.Local)> = []
     while move w.models.try_pop() is .Some((name, eyes, local)) {
@@ -32,6 +35,12 @@ fn Words.settle(mut w: Words, config: Option<pipeline.PipelineConfig>) needs { n
         if used { kept.push((name, eyes, move local)) } else { local.close() }
     }
     w.models = move kept
+}
+
+fn Words.close(move w: Words) needs { native.Llama, native.C, std.sys.Fs, std.sys.Process } {
+    w.settle(.None)
+    let Words { agent, .. } = move w
+    agent.drain_with { move a => a.close() }
 }
 
 /// The model `reference` names, `koharu/ID` with a size after a colon or in its default one, loaded with `room` for tokens,
@@ -68,7 +77,7 @@ fn Words.recognize(mut w: Words, l: Lanes, mut store: runtime.Store, job: Job, m
     l.hand(.Words, job, mut s, { now => if now.project.page(job.page) is .Some(p) { pipeline.recognized(p, .PaddleOcrVl, texts) } else { [] } })?
 }
 
-fn Words.translate(mut w: Words, l: Lanes, mut store: runtime.Store, job: Job, mut s: scene.Session) needs { native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError, scene.Error, pipeline.Missed, Stopped } {
+fn Words.translate(mut w: Words, l: Lanes, mut store: runtime.Store, job: Job, mut s: scene.Session) needs { native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { native.Failed, std.sys.IoError, scene.Error, pipeline.Missed, Stopped } {
     let config = job.config.translator.clone()
     // Before the model loads, so a page with nothing to translate doesn't wait for it.
     if pipeline.turn(s, job.page, job.blocks, config, false)? is .None { return }
@@ -106,13 +115,18 @@ priv fn Words.provider(mut w: Words, l: Lanes, job: Job, reference: str) -> host
     w.limits.push((at, line.model.limit.clone()))
     line
 }
-priv fn Words.asked(mut w: Words, l: Lanes, job: Job, mind: Mind, q: llm.Request) -> pipeline.Reply needs { native.Llama, native.C, std.sys.Clock, std.sys.Random } {
+priv fn Words.asked(mut w: Words, l: Lanes, job: Job, mind: Mind, q: llm.Request) -> pipeline.Reply needs { native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
     match mind {
         .Here(m) => try { pipeline.Reply.Answer(w.models[m].2.ask(q, { _ => l.goes(job.run) })?) } catch {
             llm.TooLong { message } => pipeline.Reply.TooLong(message.clone())
             native.Failed { message, .. } => pipeline.Reply.Failed(message.clone())
         }
-        .There(line) => try { pipeline.Reply.Answer(line.ask(q, { call => call.send(w.reach[0].net, { => l.goes(job.run) }) })?) } catch { hosted.Missed { why, message } => match why {
+        .There(line) => try {
+            if line.model.vendor == accounts.ANTIGRAVITY {
+                if w.agent.len() == 0 { w.agent.push(antigravity.Agent.new(l.accounts.antigravity)) }
+                pipeline.Reply.Answer(line.converse(q, { ask => w.agent[0].hear(ask, { => l.goes(job.run) }) })?)
+            } else { pipeline.Reply.Answer(line.ask(q, { call => call.send(w.reach[0].net, { => l.goes(job.run) }) })?) }
+        } catch { hosted.Missed { why, message } => match why {
             .TooLong => pipeline.Reply.TooLong(message.clone())
             .Blocked => pipeline.Reply.Blocked(message.clone())
             .Misfit => pipeline.Reply.Misfit(message.clone())
