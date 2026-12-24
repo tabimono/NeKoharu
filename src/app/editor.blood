@@ -1,0 +1,299 @@
+/// The window with a project: its pages, the canvas, its layers, and the bars around them.
+namespace app
+
+fn mods_of(m: ui.Mods) -> Keys { Keys { shift: m.shift, ctrl: m.cmd, alt: m.opt, logo: m.ctrl } }
+
+/// A shortcut by the key that types `letter` on a US layout, or in its place on a Russian one.
+priv fn chord(mut v: ui.View<Msg>, letter: u32, mods: ui.Mods, act: Act) {
+    v.key(ui.KeyIn.Char { ch: letter }, mods, .Act(act))
+    for ch in "йцукенгшщзхъфывапролджэячсмитьбю".chars() { if latin(ch) == letter { v.key(ui.KeyIn.Char { ch }, mods, .Act(act)) } }
+}
+
+priv fn tool_key(mut v: ui.View<Msg>, letter: u32, tool: Tool) {
+    for shift in [false, true] {
+        v.key(ui.KeyIn.Char { ch: if shift { letter - 32 } else { letter } }, ui.Mods { shift }, .Pick(tool))
+        for ch in "йцукенгшщзхъфывапролджэячсмитьбю".chars() { if latin(ch) == letter { v.key(ui.KeyIn.Char { ch: if shift { ch - 32 } else { ch } }, ui.Mods { shift }, .Pick(tool)) } }
+    }
+}
+
+fn editor(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let o: view Project = s.open[0]
+    let ctrl = ui.Mods { cmd: true }
+    chord(mut v, 'z', ctrl, .Undo)
+    chord(mut v, 'z', ui.Mods { cmd: true, shift: true }, .Redo)
+    chord(mut v, 'a', ctrl, .SelectAll)
+    chord(mut v, 'd', ctrl, .Deselect)
+    chord(mut v, '0', ctrl, .Fit)
+    chord(mut v, '1', ctrl, .ActualSize)
+    chord(mut v, '=', ctrl, .ZoomIn)
+    chord(mut v, '+', ui.Mods { cmd: true, shift: true }, .ZoomIn)
+    chord(mut v, '-', ctrl, .ZoomOut)
+    if o.typing.len() == 0 {
+        tool_key(mut v, 'v', .Select)
+        tool_key(mut v, 't', .Text)
+        tool_key(mut v, 'h', .Hand)
+    }
+    v.col("editor", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        s.title_bar(mut v)
+        v.row("middle", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            s.rail(mut v)
+            s.canvas(mut v)
+            s.layers(mut v)
+        }
+        s.status(mut v)
+    }
+    if s.menu is .Some(menu) { s.dropped(mut v, menu) }
+}
+
+priv fn State.title_bar(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let o: view Project = s.open[0]
+    v.stack("bar", ui.Box { w: .Fill, h: .Fixed { pt: s.room.top }, style: v.style(ui.Style { bg: .Some(t.title) }) }) { mut v =>
+        v.row("name", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+            v.text("project", o.name, ink(mut v, t.fg, medium(11.0)))
+            if o.page is .Some(id) {
+                v.text("page", "/ ${s.words.with("navigator.pageNumber", "number", "${number(o.session.project, id)}")}", ink(mut v, t.muted, font(11.0)))
+            }
+        }
+        v.row("menus", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 2.0, pad: ui.Insets { left: 8.0 } }) { mut v =>
+            for (menu, key) in MENUS {
+                let on = s.menu == .Some(menu)
+                let style = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(9.0, 0.0), bg: if on { .Some(t.hover()) } else { .None }, hover_bg: .Some(t.hover()) })
+                pressable(mut v, key, s.words.t(key), .Hug, 26.0, style, ink(mut v, t.fg, font(11.0)), .Menu(if on { .None } else { .Some(menu) }))
+            }
+        }
+        v.col("line", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => rule(mut v, t, "rule", false) }
+    }
+}
+
+const MENUS: [(Menu, str); 3] = [(.File, "menu.file"), (.Edit, "menu.edit"), (.View, "menu.view")]
+
+priv fn number(p: scene.Project, id: scene.Id) -> u64 { (p.order.index_of(id) ?? 0) + 1 }
+
+/// The open menu's entries, under its name.
+priv fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
+    let t = s.theme
+    let o: view Project = s.open[0]
+    let left: f32 = 8.0
+    for (other, key) in MENUS {
+        if other == menu { break }
+        left += v.measure_text(s.words.t(key), font(11.0)) + 20.0
+    }
+    let (back, on) = (o.session.undo_label() is .Some(_), o.session.redo_label() is .Some(_))
+    let entries: Vec<(str, str, Act, bool)> = match menu {
+        .File => [("menu.closeProject", "", .CloseProject, true)]
+        .Edit => [("menu.undo", "Ctrl+Z", .Undo, back), ("menu.redo", "Ctrl+Shift+Z", .Redo, on), ("menu.selectAllLayers", "Ctrl+A", .SelectAll, true)]
+        .View => [("menu.zoomIn", "Ctrl++", .ZoomIn, true), ("menu.zoomOut", "Ctrl+-", .ZoomOut, true), ("menu.fit", "Ctrl+0", .Fit, true), ("menu.actualSize", "Ctrl+1", .ActualSize, true)]
+    }
+    v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Menu(.None))
+        v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Menu(.None))
+        v.decorative()
+        v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top: s.room.top - 4.0 } }) { mut v =>
+            let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 8.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets.all(4.0) })
+            v.col("card", ui.Box { w: .Fixed { pt: 230.0 }, style: card }) { mut v =>
+                for (key, keys, act, enabled) in entries {
+                    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: if enabled { .Some(t.hover()) } else { .None }, opacity: if enabled { 1.0 } else { 0.45 } }) }) { mut v =>
+                        if enabled { v.on_click(.Act(act)) }
+                        v.text_box("name", s.words.t(key), .Fill, .Hug, ink(mut v, t.fg, font(12.0)))
+                        v.text("keys", keys, ink(mut v, t.muted, font(10.0)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The pages.
+priv fn State.rail(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let o: view Project = s.open[0]
+    let p: view scene.Project = o.session.project
+    v.row("rail", ui.Box { w: .Fixed { pt: s.room.rail }, h: .Fill, style: v.style(ui.Style { bg: .Some(t.title) }) }) { mut v =>
+        v.col("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                v.text("title", s.words.t("navigator.pages"), ink(mut v, t.fg, semibold(11.0)))
+                v.text("count", "${p.order.len()}", ink(mut v, t.muted, font(10.0)))
+            }
+            if p.order.len() == 0 {
+                v.col("none", ui.Box { w: .Fill, pad: ui.Insets.all(12.0) }) { mut v => v.text("title", s.words.t("navigator.emptyTitle"), ink(mut v, t.muted, font(11.0))) }
+                return
+            }
+            v.scroll("pages", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets.xy(6.0, 2.0) }) { mut v =>
+                for i in 0..p.order.len() {
+                    let id = p.order[i]
+                    let .Some(on) = p.page(id) else { continue }
+                    let picked = o.page == .Some(id)
+                    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(5.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: if picked { .Some(t.accent) } else { .None }, hover_bg: .Some(if picked { t.accent } else { t.hover() }) }) }) { mut v =>
+                        v.on_click(.Page(id))
+                        v.col("box", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 64.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(t.well), radius: 3.0 }) }) { mut v =>
+                            if o.thumbs.get_cloned(id) is .Some(own) && !own.image.is_none() { v.image("image", ui.Size { w: own.width, h: own.height }, own.image) }
+                        }
+                        v.col("about", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                            v.text("name", s.words.with("navigator.pageNumber", "number", "${i + 1}"), ink(mut v, if picked { t.on_accent } else { t.fg }, medium(11.0)))
+                            v.text("size", "${on.size.width} × ${on.size.height}", ink(mut v, t.muted, font(9.0)))
+                            let (done, all) = translated(on.layers)
+                            if all > 0 { v.text("done", "$done / $all", ink(mut v, t.muted, font(9.0))) }
+                        }
+                    }
+                }
+            }
+        }
+        rule(mut v, t, "rule", true)
+    }
+}
+
+/// How many of the blocks in `layers` have a translation, and how many there are.
+priv fn translated(layers: Vec<scene.Layer>) -> (u64, u64) {
+    let (done, all): (u64, u64) = (0, 0)
+    for layer in layers {
+        if layer.content is .Block(b) {
+            all += 1
+            if b.view().translation.get() is .Some(text) && text.content.text().trim() != "" { done += 1 }
+        }
+        let (d, a) = translated(layer.children)
+        done += d
+        all += a
+    }
+    (done, all)
+}
+
+priv fn State.canvas(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let o: view Project = s.open[0]
+    let typing = o.typing.len() > 0
+    v.stack("canvas", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.canvas), clip_children: true }) }) { mut v =>
+        if o.page is .Some(_) && ui.ExternalSlot.new(o.slot) is .Some(slot) {
+            v.image("page", ui.Size { w: (s.room.width.to_f64() / s.room.scale).to_f32(), h: (s.room.height.to_f64() / s.room.scale).to_f32() }, ui.ImageId.external(slot))
+        }
+        v.col("tools", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 12.0, top: 12.0 } }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: 44.0 }, gap: 4.0, pad: ui.Insets.all(6.0), style: v.style(ui.Style { bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 10.0, shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.12 }) }) { mut v =>
+                for (tool, i, key) in [(Tool.Select, Icon.MousePointer2, "tools.select"), (Tool.Text, Icon.Type, "tools.text"), (Tool.Hand, Icon.Hand, "tools.pan")] {
+                    icon_button(mut v, t, key, i, s.words.t(key), 32.0, s.tool == tool, t.muted, .Pick(tool))
+                }
+            }
+        }
+    }
+    v.on_input { move e =>
+        let (x, y, keys) = (e.x, e.y, mods_of(e.mods))
+        match e.kind {
+            .Down { button, clicks } => .Send(.Down { x, y, hand: button is .Middle, clicks, keys })
+            .Move => .Send(.Move { x, y })
+            .Up { .. } => .Send(.Up)
+            .Cancel => .Send(.Up)
+            .Leave => .Send(.Leave)
+            .Wheel { dx, dy, .. } => .Send(.Wheel { x, y, dx, dy, keys })
+            .Key { key, .. } => if (if typing { typing_takes(key, e.mods) } else { key is .Space || key is .Escape }) { .Send(.Key { key, keys }) } else { .Pass }
+            .KeyUp { key } => if key is .Space { .Send(.KeyUp(key)) } else { .Pass }
+            .Text { text } => if typing { .Send(.Text(text)) } else { .Pass }
+            .Composing { text, caret } => if typing { .Send(.Composing { text, caret }) } else { .Pass }
+            .Blur => .Send(.KeyUp(.Space))
+            _ => .Pass
+        }
+    }
+}
+
+/// The page's layers, topmost first.
+priv fn State.layers(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let o: view Project = s.open[0]
+    v.row("side", ui.Box { w: .Fixed { pt: s.room.side }, h: .Fill, style: v.style(ui.Style { bg: .Some(t.panel) }) }) { mut v =>
+        rule(mut v, t, "rule", true)
+        v.col("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v => v.text("title", s.words.t("layers.title"), ink(mut v, t.fg, semibold(12.0))) }
+            rule(mut v, t, "line", false)
+            let .Some(id) = o.page else { return }
+            let .Some(on) = o.session.project.page(id) else { return }
+            if on.layers.len() == 0 {
+                v.col("none", ui.Box { w: .Fill, pad: ui.Insets.all(16.0) }) { mut v => v.text("title", s.words.t("layers.empty"), ink(mut v, t.muted, font(11.0))) }
+                return
+            }
+            let texts: Vec<scene.Id> = []
+            lettered(on.layers, mut texts)
+            v.scroll("rows", ui.Box { w: .Fill, h: .Fill, gap: 1.0, pad: ui.Insets.all(6.0) }) { mut v => s.rows(mut v, on.layers, 0, texts) }
+        }
+    }
+}
+
+/// The page's texts, in the order they're drawn, which numbers them.
+priv fn lettered(layers: Vec<scene.Layer>, mut out: Vec<scene.Id>) {
+    for layer in layers {
+        if layer.kind() is .Text || layer.kind() is .Block { out.push(layer.head.id) }
+        lettered(layer.children, mut out)
+    }
+}
+
+priv fn State.rows(s: State, mut v: ui.View<Msg>, layers: Vec<scene.Layer>, depth: u64, texts: Vec<scene.Id>) {
+    for i in 0..layers.len() {
+        let layer: view scene.Layer = layers[layers.len() - 1 - i]
+        s.layer(mut v, layer, depth, texts)
+        s.rows(mut v, layer.children, depth + 1, texts)
+    }
+}
+
+priv fn State.layer(s: State, mut v: ui.View<Msg>, layer: scene.Layer, depth: u64, texts: Vec<scene.Id>) {
+    let t = s.theme
+    let id = layer.head.id
+    let picked = s.open[0].selection.contains(id)
+    let (i, kind): (Icon, str) = match layer.kind() {
+        .Group => (.Folder, "group")
+        .Image => (.Image, "image")
+        .Raster => (.Brush, "raster")
+        .Shape => (.Shapes, "shape")
+        .Text => (.Type, "text")
+        .Mask => (.SquareDashed, "mask")
+        .Panel => (.PanelsTopLeft, "panel")
+        .Balloon => (.MessageCircle, "balloon")
+        .Block => (.ScanText, "block")
+    }
+    let kind_name = s.words.t("layers.kinds.$kind")
+    let name = layer.head.name.clone()
+    let written = if layer.lettering() is .Some(text) { text.content.text().replace("\n", " ").trim().clone() } else { "" }
+    if name == "" { name = written }
+    if name == "" && (try texts.index_of(id)) is .Ok(n) { name = s.words.with("layers.textName", "index", "${n + 1}") }
+    if name == "" { name = kind_name.clone() }
+    let color = if picked { t.on_accent } else { t.fg }
+    v.row(id.text(), ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: depth.to_f32() * 10.0 + 8.0, right: 4.0 }, style: v.style(ui.Style { radius: 6.0, bg: if picked { .Some(t.accent) } else { .None }, hover_bg: .Some(if picked { t.accent } else { t.hover() }), opacity: if layer.head.visible { 1.0 } else { 0.5 } }) }) { mut v =>
+        icon(mut v, "icon", i, 14.0, if picked { t.on_accent } else { t.muted })
+        v.col("about", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            v.text_box("name", name, .Fill, .Fixed { pt: 15.0 }, ink(mut v, color, medium(11.0)))
+            v.text_box("kind", kind_name, .Fill, .Hug, ink(mut v, t.muted, font(9.0)))
+        }
+        if layer.head.locked { icon(mut v, "lock", .Lock, 12.0, t.muted) }
+        icon_button(mut v, t, "eye", if layer.head.visible { .Eye } else { .EyeOff }, s.words.with(if layer.head.visible { "layers.hide" } else { "layers.show" }, "name", name), 26.0, false, t.muted, .Show(id))
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button, clicks } => if !(button is .Left) { .Pass } else if clicks == 2 { .Send(.Letter(id)) } else { .Send(.Layer { id, add: e.mods.cmd || e.mods.shift }) }
+            _ => .Pass
+        }
+    }
+}
+
+/// The zoom and the page's size.
+priv fn State.status(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let o: view Project = s.open[0]
+    v.col("status", ui.Box { w: .Fill, h: .Fixed { pt: s.room.bottom }, style: v.style(ui.Style { bg: .Some(t.title) }) }) { mut v =>
+        rule(mut v, t, "rule", false)
+        v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            if o.page is .Some(_) {
+                let percent = (o.view.shown_zoom() * 100.0).to_f32()
+                let place = ((percent - 10.0) / 790.0).max(0.0).min(1.0)
+                let track = 120.0
+                v.stack("slider", ui.Box { w: .Fixed { pt: track }, h: .Fixed { pt: 16.0 } }) { mut v =>
+                    v.col("track", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.input), radius: 2.0 }) }) }
+                    v.row("thumb", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: place * (track - 12.0) } }) { mut v =>
+                        v.rect("dot", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, style: v.style(ui.Style { bg: .Some(t.primary), radius: 6.0 }) })
+                    }
+                }
+                v.describe(0, s.words.t("status.zoom"))
+                v.on_drag { e => if e.kind is .Start || e.kind is .Move { .Some(.Zoom((((e.ratio_x() * 790.0) / 5.0).round() * 5.0) + 10.0)) } else { .None } }
+                v.text("zoom", "${percent.round().to_u64()}%", ink(mut v, t.fg, font(10.0)))
+                if o.page is .Some(id) && o.session.project.page(id) is .Some(on) { v.text("size", "${on.size.width} × ${on.size.height}", ink(mut v, t.muted, font(10.0))) }
+            }
+        }
+    }
+}

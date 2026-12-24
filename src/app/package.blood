@@ -2,8 +2,13 @@
 Package {
     name: "app"
     entry: "app.main"
+    caps: [.Fs, .Clock, .Random, .Env, .Process, .Stdio]
     deps: [
+        Dep { name: "canvas", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "geom" },
         Dep { name: "native", allow_ffi: true },
+        Dep { name: "page", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "scene", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "ui", allow_ffi: true },
         Dep { name: "ui.tokens" },
     ]

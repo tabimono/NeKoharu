@@ -1,0 +1,225 @@
+/// Presses, turns of the wheel and keys on the canvas.
+namespace app
+
+/// A key's letter on a US layout, for one that types Cyrillic, as a shortcut's keys are those that type it there.
+fn latin(ch: u32) -> u32 {
+    let from = "йцукенгшщзхъфывапролджэячсмитьбю"
+    let to: [u8] = "qwertyuiop[]asdfghjkl;'zxcvbnm,."
+    let i: u64 = 0
+    for c in from.chars() {
+        if c == ch || c == ch + 32 { return to[i].to_u32() }
+        i += 1
+    }
+    ch
+}
+
+/// Whether typing takes a key, rather than the window.
+fn typing_takes(key: ui.KeyIn, m: ui.Mods) -> bool {
+    match key {
+        .Char { ch } => {
+            let letter = latin(ch)
+            m.cmd && !m.opt && (letter == 'z' || !m.shift && (letter == 'a' || letter == 'c' || letter == 'x' || letter == 'v' || letter == 'y'))
+        }
+        .Left => !m.opt
+        .Right => !m.opt
+        .Up => !m.opt
+        .Down => !m.opt
+        .PageUp => false
+        .PageDown => false
+        .F { .. } => false
+        .Hotkey { .. } => false
+        .Tab => !m.cmd
+        _ => true
+    }
+}
+
+priv fn State.on_page(s: State, x: f32, y: f32) -> geom.Point { s.open[0].view.to_page(geom.Point { x: x.to_f64() * s.room.scale, y: y.to_f64() * s.room.scale }) }
+
+fn State.on_canvas(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Clock } fails { scene.Error, native.Failed } {
+    if s.open.len() == 0 { return }
+    s.busy = std.sys.Clock.now()
+    match move msg {
+        .Down { x, y, hand, clicks, keys } => {
+            s.menu = .None
+            if hand || s.space || s.tool is .Hand {
+                s.drag = .Pan { x, y }
+                return
+            }
+            if s.open[0].frame.len() == 0 { return }
+            let at = s.on_page(x, y)
+            let extend = keys.shift
+            if s.open[0].typing.len() > 0 && s.open[0].typing[0].covers(at, s.open[0].view.length(SLACK)) {
+                s.open[0].typing[0].press(mut s.renderer[0].library, s.meta(), at, extend, clicks)?
+                s.drag = .Select
+                return s.shown(mut c)
+            }
+            s.finish()?
+            let found = canvas.hit(s.renderer[0], s.open[0].frame[0], s.open[0].controls, at)
+            let letters = found is .Some(on) && (on.kind is .Text || on.kind is .Block)
+            if found is .Some(on) && letters && (s.tool is .Text || clicks == 2) {
+                if s.tool is .Select { s.back = .Some(.Select) }
+                s.letter(on.layer, .Some(at), if s.tool is .Select { 1 } else { clicks }, mut c)?
+                s.drag = .Select
+                return
+            }
+            if s.tool is .Text { return }
+            let add = keys.shift || keys.ctrl
+            if !add { s.open[0].selection.clear() }
+            if found is .Some(on) { toggle(mut s.open[0].selection, on.layer) }
+        }
+        .Move { x, y } => {
+            s.over = .Some((x, y))
+            match s.drag {
+                .Pan { x: from_x, y: from_y } => {
+                    s.open[0].view.pan((x - from_x).to_f64() * s.room.scale, (y - from_y).to_f64() * s.room.scale)
+                    s.drag = .Pan { x, y }
+                }
+                .Select => if s.open[0].typing.len() > 0 {
+                    let was = s.open[0].typing[0].version
+                    let at = s.on_page(x, y)
+                    s.open[0].typing[0].follow(at)
+                    if s.open[0].typing[0].version != was { s.shown(mut c) }
+                }
+                .None => {
+                    if s.open[0].frame.len() == 0 || s.open[0].typing.len() > 0 { return }
+                    let found = canvas.hit(s.renderer[0], s.open[0].frame[0], s.open[0].controls, s.on_page(x, y))
+                    s.open[0].hover = .None
+                    if found is .Some(on) && !(s.tool is .Hand) && (s.tool is .Select || on.kind is .Text || on.kind is .Block) { s.open[0].hover = .Some(on.layer) }
+                }
+            }
+        }
+        .Up => s.drag = .None
+        .Leave => {
+            s.over = .None
+            s.open[0].hover = .None
+        }
+        .Wheel { x, y, dx, dy, keys } => {
+            let k = SCROLL / NOTCH
+            let scale = s.room.scale
+            if keys.ctrl { return s.open[0].view.wheel_zoom(geom.Point { x: x.to_f64() * scale, y: y.to_f64() * scale }, (dy * k).to_f64()) }
+            let (across, down) = if keys.shift && dx == 0.0 { (dy, dx) } else { (dx, dy) }
+            s.open[0].view.pan(0.0 - (across * k).to_f64() * scale, 0.0 - (down * k).to_f64() * scale)
+        }
+        .Key { key, keys } => {
+            if s.open[0].typing.len() > 0 { s.typed(key, keys, mut c)? }
+            else if key is .Space { s.space = true }
+            else if key is .Escape { s.open[0].selection.clear() }
+        }
+        .KeyUp(key) => if key is .Space { s.space = false }
+        .Text(text) => if s.open[0].typing.len() > 0 {
+            s.open[0].typing[0].insert(mut s.renderer[0].library, s.meta(), text)?
+            s.shown(mut c)
+        }
+        .Composing { text, caret } => if s.open[0].typing.len() > 0 {
+            s.open[0].typing[0].compose(mut s.renderer[0].library, s.meta(), text, caret)?
+            s.shown(mut c)
+        }
+        _ => ()
+    }
+}
+
+priv fn State.meta(s: State) -> scene.Meta { s.open[0].session.project.meta.clone() }
+
+/// The pointer's shape on the canvas.
+fn State.cursor(s: State) -> ui.PointerCursor {
+    if s.drag is .Pan { .. } { return .Grabbing }
+    let .Some((x, y)) = s.over else { return .Default }
+    if s.space || s.tool is .Hand { return .Grab }
+    let typing = s.open[0].typing.len() > 0 && s.open[0].typing[0].covers(s.on_page(x, y), s.open[0].view.length(SLACK))
+    if typing || s.tool is .Text && s.open[0].hover is .Some(_) { .Text } else { .Default }
+}
+
+/// The text changed or its caret moved: the caret shows, and blinks from now.
+fn State.shown(mut s: State, mut c: ui.Cmds<Msg>) {
+    s.beat += 1
+    s.blinks = true
+    c.after(BLINK, .Blink(s.beat))
+}
+
+/// Types into what `id` letters: at the page point pressed, or with all of it selected. A block without a translation starts
+/// one in its source's place and style.
+fn State.letter(mut s: State, id: scene.Id, at: Option<geom.Point>, clicks: u32, mut c: ui.Cmds<Msg>) needs { native.C } fails { scene.Error, native.Failed } {
+    s.finish()?
+    if s.open.len() == 0 || s.renderer.len() == 0 { return }
+    let .Some(on) = s.open[0].page else { return }
+    let found: Option<scene.Text> = .None
+    if s.open[0].session.project.page(on) is .Some(held) && held.layer(id) is .Some(layer) {
+        found = layer.lettering()
+        if layer.content is .Block(b) && found is .None { found = .Some(b.view().source.blank()) }
+    }
+    let .Some(text) = found else { return }
+    let meta = s.open[0].session.project.meta.clone()
+    let typing = canvas.Typing.start(mut s.renderer[0].library, meta, id, text)?
+    if at is .Some(p) { typing.press(mut s.renderer[0].library, meta, p, false, clicks)? } else { typing.select_all() }
+    s.open[0].typing = [move typing]
+    s.open[0].selection = [id]
+    s.open[0].hover = .None
+    if s.tool != .Text && s.back is .None { s.back = .Some(s.tool) }
+    s.tool = .Text
+    s.shown(mut c)
+    c.focus(canvas_id())
+}
+
+/// Ends typing and keeps what was typed, as one step.
+fn State.finish(mut s: State) needs { native.C } fails { scene.Error } {
+    if s.open.len() == 0 { return }
+    let .Some(typing) = move s.open[0].typing.try_pop() else { return }
+    if s.back is .Some(tool) { s.tool = tool }
+    s.back = .None
+    s.drag = .None
+    let id = typing.layer
+    if typing.finished() is .Some(text) {
+        s.open[0].session.set_rich_text("set_text", id, text)?
+        if s.open[0].page is .Some(on) && s.open[0].thumbs.get_cloned(on) is .Some(t) { let _ = s.open[0].thumbs.replace(on, Thumb { stale: true, ..t }) }
+    }
+}
+
+/// A key while typing, as Photoshop's Type tool takes them.
+fn State.typed(mut s: State, key: ui.KeyIn, keys: Keys, mut c: ui.Cmds<Msg>) needs { native.C } fails { scene.Error, native.Failed } {
+    let meta = s.open[0].session.project.meta.clone()
+    let (shift, unit, scope): (bool, canvas.Unit, canvas.Scope) = (keys.shift, if keys.ctrl { .Word } else { .Grapheme }, if keys.ctrl { .Text } else { .Line })
+    let vertical = s.open[0].typing[0].vertical()
+    match key {
+        .Escape => {
+            s.open[0].typing.clear()
+            if s.back is .Some(tool) { s.tool = tool }
+            s.back = .None
+            return
+        }
+        .Enter => {
+            if keys.ctrl {
+                s.finish()?
+                return c.after(std.time.millis(400), .Thumb)
+            }
+            s.open[0].typing[0].insert(mut s.renderer[0].library, meta, "\n")?
+        }
+        .Space => s.open[0].typing[0].insert(mut s.renderer[0].library, meta, " ")?
+        .Tab => s.open[0].typing[0].insert(mut s.renderer[0].library, meta, "\t")?
+        .Backspace => s.open[0].typing[0].delete(mut s.renderer[0].library, meta, .Back, unit)?
+        .Delete => s.open[0].typing[0].delete(mut s.renderer[0].library, meta, .Forward, unit)?
+        // Along a column the caret runs down; across, columns run right to left.
+        .Left => if vertical { s.open[0].typing[0].line(.Forward, shift) } else { s.open[0].typing[0].step(.Back, unit, shift)? }
+        .Right => if vertical { s.open[0].typing[0].line(.Back, shift) } else { s.open[0].typing[0].step(.Forward, unit, shift)? }
+        .Up => if vertical { s.open[0].typing[0].step(.Back, unit, shift)? } else { s.open[0].typing[0].line(.Back, shift) }
+        .Down => if vertical { s.open[0].typing[0].step(.Forward, unit, shift)? } else { s.open[0].typing[0].line(.Forward, shift) }
+        .Home => s.open[0].typing[0].edge(.Back, scope, shift)
+        .End => s.open[0].typing[0].edge(.Forward, scope, shift)
+        .Char { ch } => {
+            let letter = latin(ch)
+            if letter == 'a' { s.open[0].typing[0].select_all() }
+            else if letter == 'v' { s.pasting = true }
+            else if letter == 'y' || letter == 'z' && shift { s.open[0].typing[0].retrace(mut s.renderer[0].library, meta, .Forward)? }
+            else if letter == 'z' { s.open[0].typing[0].retrace(mut s.renderer[0].library, meta, .Back)? }
+            else {
+                let text = s.open[0].typing[0].selected_text()
+                if text != "" { s.copied = .Some(text) }
+                if letter == 'x' {
+                    let range = s.open[0].typing[0].selected()
+                    s.open[0].typing[0].remove(mut s.renderer[0].library, meta, range)?
+                }
+            }
+        }
+        _ => return
+    }
+    s.shown(mut c)
+}

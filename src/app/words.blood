@@ -1,0 +1,40 @@
+/// The interface's words in one of its languages, English where that lacks one.
+namespace app
+
+struct Words { own: Map<str, str> = Map.new(), english: Map<str, str> = Map.new() }
+
+const TAGS: [str; 13] = ["ar", "en-US", "es-ES", "fr-FR", "ja-JP", "ko-KR", "pt-BR", "ru-RU", "tr-TR", "vi", "wuu", "zh-CN", "zh-TW"]
+
+/// The language nearest to a POSIX locale such as `ru_RU.UTF-8`.
+fn nearest(locale: str) -> str {
+    let tag = ""
+    for c in locale.chars() {
+        if c == '.' || c == '@' { break }
+        std.text.push_char(mut tag, if c == '_' { std.text.Char('-') } else { std.text.Char(c) })
+    }
+    for t in TAGS { if t == tag { return t.clone() } }
+    let base = piece(tag.split("-"), 0)
+    for t in TAGS { if base != "" && (t == base || t.starts_with("$base-")) { return t.clone() } }
+    "en-US"
+}
+
+fn Words.load(tag: str) -> Words needs { native.C } { Words { own: table(tag), english: if tag == "en-US" { Map.new() } else { table("en-US") } } }
+
+priv fn table(tag: str) -> Map<str, str> needs { native.C } {
+    let out: Map<str, str> = Map.new()
+    let bytes = (try native.data("locales/$tag")).ok() ?? []
+    if (try std.json.Value.parse_bytes(bytes)) is .Ok(v) { flat("", v, mut out) }
+    out
+}
+
+priv fn flat(path: str, v: std.json.Value, mut out: Map<str, str>) {
+    if v.as_str() is .Some(s) {
+        let _ = out.replace(path.clone(), s)
+        return
+    }
+    if v is .Object { keys, values } { for i in 0..keys.len() { flat(if path == "" { keys[i].clone() } else { "$path.${keys[i]}" }, values[i], mut out) } }
+}
+
+fn Words.t(w: Words, key: str) -> str { w.own.get_cloned(key) ?? w.english.get_cloned(key) ?? key.clone() }
+/// The word with `value` in place of its `{{name}}`.
+fn Words.with(w: Words, key: str, name: str, value: str) -> str { w.t(key).replace("{{${name}}}", value) }

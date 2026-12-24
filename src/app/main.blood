@@ -1,30 +1,78 @@
+/// Koharu: `koharu [PROJECT.khr]`.
 namespace app
 
-@derive(Copy, Eq) pub enum Msg { Tick }
-
-struct State { slot: u32 = 0 }
-
-priv fn paint(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, native.C } {
-    if s.slot != 0 { return }
-    let slot = ui.ExternalSlot { raw: 1 }
-    if native.Gpu.open(sh.host_handle()) is .Some(_) && sh.external_bound(slot) { s.slot = 1 }
-}
-
 priv fn draw(s: State, mut v: ui.View<Msg>) {
-    v.col("root", ui.Box { gap: 8.0, w: .Fill, h: .Fill }) { mut v =>
-        v.text("t", "slot ${s.slot}", ui.StyleId.none())
-        if ui.ExternalSlot.new(s.slot) is .Some(slot) { v.image("page", ui.Size { w: 300.0, h: 200.0 }, ui.ImageId.external(slot)) }
+    let t = s.theme
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.canvas) }) }) { mut v =>
+        if s.open.len() > 0 { editor(s, mut v) } else { start(s, mut v) }
+        if s.doomed is .Some(name) { s.ask(mut v, name) }
+        if s.failure != "" {
+            v.col("failure", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(40.0), style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+                let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.danger), radius: 10.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets { left: 14.0, right: 6.0, top: 6.0, bottom: 6.0 } })
+                v.row("card", ui.Box { w: .Hug, max_w: 640.0, align: .Center, gap: 10.0, style: card }) { mut v =>
+                    v.text("why", s.failure, ink(mut v, t.fg, font(12.0)))
+                    icon_button(mut v, t, "close", .X, s.words.t("common.cancel"), 28.0, false, t.muted, .Failed(""))
+                }
+            }
+        }
     }
 }
 
-pub fn main() -> u8 {
+/// Whether the desktop prefers dark, as GNOME's setting says, which other desktops keep too.
+priv fn prefers_dark() -> bool needs { std.sys.Process } {
+    let ask = std.sys.argv_command(["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"])
+    ask.stdout = .Capture
+    let asked: Option<std.sys.Output> = try std.sys.Process.run(ask)
+    if asked is .Some(out) { out.stdout.contains("dark") } else { false }
+}
+
+/// Keeps what is being typed, for the window closed.
+priv fn State.end(mut s: State) needs { native.C, std.sys.Stdio } {
+    try { s.finish()? } catch { e => std.sys.Stdio.eprintln("the text being typed can't be saved: $e") }
+    s.close()
+}
+
+/// The project the command line names.
+priv fn asked(args: Vec<str>) -> Option<Msg> { if args.len() > 0 { .Some(.Open(args[0].clone())) } else { .None } }
+
+/// `ui.Window.run_with`, where the canvas is painted before each `draw`.
+priv fn run(mut state: State, move first: Option<Msg>) -> u8 needs { ui.WindowHost, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let sh = ui.Window.open(1440.0, 900.0, "Koharu", if state.theme.dark { .Dark } else { .Light }, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let w = ui.Scene.new<Msg>(1440.0, 900.0)
+    if move first is .Some(msg) { w.send(move msg) }
+    let (driver, turn) = ui.engine.RunDriver.begin(mut sh, mut w, 16)
+    loop {
+        match move turn {
+            .Done => break
+            .Draw => {
+                paint(mut state, mut sh, w.draft.vp())
+                draw(state, mut w.draft)
+                let (d, t) = ui.engine.RunDriver.after_draw(move driver, mut sh, mut w, 16)
+                driver = move d
+                turn = move t
+            }
+            .On { msg } => {
+                let cmds = on(mut state, move msg, ui.dispatch_prepare(mut w))
+                ui.dispatch_commit(mut w, move cmds)
+                turn = .Draw
+            }
+        }
+    }
+    state.end()
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let args = std.os.args()
+    let locale = std.sys.Env.var_non_empty("LC_ALL") ?? std.sys.Env.var_non_empty("LC_MESSAGES") ?? std.sys.Env.var_non_empty("LANG") ?? ""
+    let library = try { Library.open()? } catch { e => {
+        std.sys.Stdio.eprintln("the projects folder can't be made: $e")
+        return 1
+    } }
     provide { ui.WindowHost, native.C } {
-        let sh = ui.Window.open(900.0, 600.0, "Koharu", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
-        if !sh.is_open() { return 2 }
-        defer sh.close()
-        let scene = ui.Scene.new<Msg>(900.0, 600.0)
-        let state = State {}
-        sh.run_painted(mut scene, mut state, 16, { mut s, mut w => paint(mut s, mut w) }, draw, { mut _s, move _m, move c => c })
-        0
+        let state = State { words: Words.load(nearest(locale)), theme: Theme.of(prefers_dark()), library, names: (try library.names()).ok() ?? [] }
+        run(mut state, asked(args))
     }
 }

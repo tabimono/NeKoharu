@@ -1,0 +1,43 @@
+/// The interface's colours, light and dark.
+namespace app
+
+@derive(Copy) struct Theme {
+    dark: bool
+    fg: ui.Color
+    muted: ui.Color
+    primary: ui.Color
+    on_primary: ui.Color
+    accent: ui.Color
+    on_accent: ui.Color
+    danger: ui.Color
+    border: ui.Color
+    input: ui.Color
+    title: ui.Color
+    panel: ui.Color
+    floating: ui.Color
+    well: ui.Color
+    canvas: ui.Color
+}
+
+priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+fn Theme.of(dark: bool) -> Theme {
+    if dark {
+        Theme {
+            dark, fg: rgb(0xf5f5f5), muted: rgb(0xa5a5a5), primary: rgb(0xf07b89), on_primary: rgb(0x1f080c), accent: rgb(0x3b151b), on_accent: rgb(0xffc4cb), danger: rgb(0xff8b94)
+            border: rgb(0x2a2a2a), input: rgb(0x404040), title: rgb(0x100c0e), panel: rgb(0x0b0b0b), floating: rgb(0x111111), well: rgb(0x161616), canvas: rgb(0x000000)
+        }
+    } else {
+        Theme {
+            dark, fg: rgb(0x111111), muted: rgb(0x626262), primary: rgb(0xd85b6a), on_primary: rgb(0xffffff), accent: rgb(0xfff0f2), on_accent: rgb(0x9e3c4c), danger: rgb(0xbd3f4d)
+            border: rgb(0xe5e5e5), input: rgb(0xd3d3d3), title: rgb(0xfff6f7), panel: rgb(0xffffff), floating: rgb(0xffffff), well: rgb(0xf2f2f2), canvas: rgb(0xffffff)
+        }
+    }
+}
+
+/// The text colour, faint, as hovered things are tinted.
+fn Theme.hover(t: Theme) -> ui.Color { t.fg.with_alpha(0.06) }
+
+/// The colour the canvas draws a selection in, as pages have their colours.
+fn Theme.selection(t: Theme) -> scene.Rgba { if t.dark { scene.Rgba { r: 0.941, g: 0.482, b: 0.537, a: 1.0 } } else { scene.Rgba { r: 0.847, g: 0.357, b: 0.416, a: 1.0 } } }
+fn Theme.ground(t: Theme) -> scene.Rgba { let v: f32 = if t.dark { 0.0 } else { 1.0 }; scene.Rgba { r: v, g: v, b: v, a: 1.0 } }

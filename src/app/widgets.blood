@@ -1,0 +1,50 @@
+/// Small controls in the interface's own look.
+namespace app
+
+fn font(size: f32) -> ui.Font { ui.Font.sized(size, ui.FACE_REGULAR) }
+fn medium(size: f32) -> ui.Font { ui.Font.sized(size, ui.FACE_MEDIUM) }
+fn semibold(size: f32) -> ui.Font { ui.Font.sized(size, ui.FACE_SEMIBOLD) }
+
+fn ink(mut v: ui.View<Msg>, color: ui.Color, f: ui.Font) -> ui.StyleId { v.style(ui.Style { color: .Some(color), font: f }) }
+
+/// A button showing one icon, filled when it's `on`.
+fn icon_button(mut v: ui.View<Msg>, t: Theme, key: str, i: Icon, label: str, size: f32, on: bool, color: ui.Color, move msg: Msg) {
+    let style = v.style(ui.Style { radius: 6.0, bg: if on { .Some(t.primary) } else { .None }, hover_bg: .Some(if on { t.primary } else { t.hover() }) })
+    v.stack(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style }) { mut v =>
+        v.on_click(move msg)
+        v.describe(0, label)
+        let pad = ((size - 16.0) / 2.0).round()
+        v.col("in", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, pad: ui.Insets { left: pad, top: pad } }) { mut v => icon(mut v, "icon", i, 16.0, if on { t.on_primary } else { color }) }
+    }
+}
+
+/// A filled button.
+fn button(mut v: ui.View<Msg>, t: Theme, key: str, label: str, enabled: bool, danger: bool, w: ui.Sizing, move msg: Msg) {
+    let fill = if danger { t.danger } else { t.primary }
+    let style = v.style(ui.Style {
+        radius: 8.0, pad: ui.Insets.xy(14.0, 0.0), opacity: if enabled { 1.0 } else { 0.5 }
+        bg: .Some(fill), hover_bg: .Some(if enabled { ui.Color.over_srgb(fill, t.fg, 0.1) } else { fill })
+    })
+    pressable(mut v, key, label, w, 34.0, style, ink(mut v, t.on_primary, medium(12.0)), move msg)
+}
+
+/// A quiet button.
+fn plain_button(mut v: ui.View<Msg>, t: Theme, key: str, label: str, move msg: Msg) {
+    let style = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(14.0, 0.0), border_w: 1.0, border: .Some(t.input), hover_bg: .Some(t.hover()) })
+    pressable(mut v, key, label, .Hug, 34.0, style, ink(mut v, t.fg, medium(12.0)), move msg)
+}
+
+/// A named thing to press, `h` points high.
+fn pressable(mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing, h: f32, style: ui.StyleId, text: ui.StyleId, move msg: Msg) {
+    v.row(key, ui.Box { w, h: .Fixed { pt: h }, align: .Center, justify: .Center, style }) { mut v =>
+        v.on_click(move msg)
+        v.describe(0, label)
+        v.text("label", label, text)
+    }
+}
+
+fn rule(mut v: ui.View<Msg>, t: Theme, key: str, upright: bool) {
+    let style = v.style(ui.Style { bg: .Some(t.border) })
+    let one: ui.Sizing = .Fixed { pt: 1.0 }
+    v.rect(key, ui.Box { w: if upright { one } else { .Fill }, h: if upright { .Fill } else { one }, style })
+}
