@@ -2433,7 +2433,7 @@ priv fn simple_field_declare_in<Msg>(
     font: Font,
     style_slot: u32,
     value: str,
-) -> Option<str> {
+) -> Option<(str, u64)> {
     let id = scope_id(v).child(key)
     let is_probe = v.request is .Some(_) || v.drag_request is .Some(_) || v.request_consumed || v.reply is .Some(_) || v.input_request is .Some(_) || v.is_probe
     if is_probe {
@@ -2454,13 +2454,13 @@ priv fn simple_field_declare_in<Msg>(
         }
     }
     declare_field_styled(mut v, key, label, w, h, font, style_slot, f.value, f.selection, f.rev, .SingleLine, f.read_only)
-    let emitted: Option<str> = if v.request is .Some(_) {
+    let emitted: Option<(str, u64)> = if v.request is .Some(_) {
         let change = take_field_change(mut v, f)
         if change is .Some(item) {
             if existed { book.record_rollback(idx, f) }
             v.request_consumed = true
             let action = f.apply_change(item)
-            if action is .Changed { .Some(f.value.clone()) } else { .None }
+            if action is .Changed { .Some((f.value.clone(), f.selection.caret)) } else { .None }
         } else {
             .None
         }
@@ -2484,13 +2484,13 @@ priv fn simple_field_declare<Msg>(
     font: Font,
     style_slot: u32,
     value: str,
-) -> Option<str> {
+) -> Option<(str, u64)> {
     let book = std.mem.replace(mut v.simple_fields, ui.engine.SimpleFieldBook {})
     defer { v.simple_fields = move book }
     simple_field_declare_in(mut v, mut book, key, label, w, h, font, style_slot, value)
 }
 
-priv fn simple_field_declare_spec<Msg>(mut v: View<Msg>, key: str, label: str, value: str, spec: ui.FieldSpec) -> Option<str> {
+priv fn simple_field_declare_spec<Msg>(mut v: View<Msg>, key: str, label: str, value: str, spec: ui.FieldSpec) -> Option<(str, u64)> {
     let (slot, font) = resolve_field_slot_font(v.decl, spec)
     simple_field_declare(mut v, key, label, spec.w, spec.h, font, slot, value)
 }
@@ -2502,7 +2502,15 @@ priv fn simple_field_declare_spec<Msg>(mut v: View<Msg>, key: str, label: str, v
 @inline
 pub fn View.field<Msg>(mut v: View<Msg>, key: str, label: str, value: str, spec: ui.FieldSpec, send: |move str| -> Msg) {
     let emitted = simple_field_declare_spec(mut v, key, label, value, spec)
-    if emitted is .Some(next) { v.reply = .Some(send(move next)) }
+    if emitted is .Some((next, _)) { v.reply = .Some(send(move next)) }
+}
+
+/// [[View.field]], whose change comes with the byte the caret is at after it. A field that shows
+/// something else in place of its text needs it to tell what was taken out.
+@inline
+pub fn View.field_at<Msg>(mut v: View<Msg>, key: str, label: str, value: str, spec: ui.FieldSpec, send: |move str, u64| -> Msg) {
+    let emitted = simple_field_declare_spec(mut v, key, label, value, spec)
+    if emitted is .Some((next, caret)) { v.reply = .Some(send(move next, caret)) }
 }
 
 /// The identity of the last declaration emitted in this pass (during a pruned scratch probe

@@ -1,10 +1,12 @@
 /// Lucide's icons (ISC licence), as SVG path data on a 24×24 grid.
 namespace app
 
-@derive(Copy, Eq) enum Icon { Folder, FolderPlus, Plus, Trash2, MousePointer2, Type, Hand, Eye, EyeOff, Lock, Image, Shapes, PanelsTopLeft, MessageCircle, ScanText, Brush, SquareDashed, X, Bot, Sparkles, Play, Square, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Check, Settings, Search, Download, CircleAlert, FilePlus2, FolderOpen, MoreHorizontal, ArrowLeft, Palette, Pencil, Cpu, Sun, Moon, Monitor }
+@derive(Copy, Eq) enum Icon { Folder, FolderPlus, Plus, Trash2, MousePointer2, Type, Hand, Eye, EyeOff, Lock, Image, Shapes, PanelsTopLeft, MessageCircle, ScanText, Brush, SquareDashed, X, Bot, Sparkles, Play, Square, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Check, Settings, Search, Download, CircleAlert, FilePlus2, FolderOpen, MoreHorizontal, ArrowLeft, Palette, Pencil, Cpu, Sun, Moon, Monitor, KeyRound, Eraser }
 
 priv fn Icon.path(i: Icon) -> str {
     match i {
+        .KeyRound => "M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z M16.5 7.5h.01"
+        .Eraser => "M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21 M5.082 11.09l8.828 8.828"
         .Folder => "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"
         .FolderPlus => "M12 10v6 M9 13h6 M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"
         .Plus => "M5 12h14 M12 5v14"

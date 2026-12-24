@@ -1,10 +1,11 @@
 /// The threads the models work on. libtorch's networks run on one, llama.cpp's models on another beside it, a third
-/// fetches fonts for the window, and the last reads page files, so none of them waits for the others. A lane reads its page from a snapshot and
+/// fetches fonts for the window, one reads page files, and two ask the providers what they have and sign in to them, so none
+/// of them waits for the others. A lane reads its page from a snapshot and
 /// makes the ops of what it found against that; if the page changed meanwhile, the window sends the project as it is now, and
 /// the ops are made again, so an edit made while a model works is never written over.
 namespace work
 
-@derive(Copy, Eq, Show) pub enum Lane { Networks, Words, Files, Pages }
+@derive(Copy, Eq, Show) pub enum Lane { Networks, Words, Files, Pages, Providers, SignIn }
 
 /// Where a job's model runs.
 pub fn Job.lane(job: Job) -> Lane { if job.stage == .Translate || job.stage == .Recognize && job.config.recognizer.model == .PaddleOcrVl { .Words } else { .Networks } }
@@ -22,6 +23,15 @@ pub enum Order {
     Read(Vec<str>)
     /// The page of an image in memory.
     Paste(Vec<u8>)
+    /// Whether each provider has its key or its sign-in.
+    Providers
+    /// The models the user can pick of those that have.
+    Models
+    /// Keeps a provider's key, or forgets it when it's empty.
+    Keep { vendor: str, key: str }
+    /// Signs in to a provider, unless a later sign-in or its end came before.
+    SignIn { vendor: str, turn: u64 }
+    SignOut(str)
 }
 /// What the window makes of a lane's ops: they're written, or the run is gone, or the page isn't what they were made for.
 pub enum Answer { Kept, Again(scene.Session) }
@@ -39,7 +49,16 @@ pub enum News {
     Fonts { folder: str, missing: Vec<str> }
     /// The pages read, or why they can't be; none and no reason when the user picked nothing.
     Found { pages: Vec<imports.Found>, reason: str }
+    /// Each provider, and whether it's connected, or why that can't be told.
+    Providers { all: Vec<(str, bool)>, reason: str }
+    Models(Vec<Offered>)
+    /// The page a sign-in waits for the user on.
+    Asked(accounts.Prompt)
+    /// The key, sign-in or sign-out asked for is through, or why it isn't, and whether it was the sign-in `Asked` is about.
+    Settled { waited: bool, reason: str }
 }
+/// A provider's model, as the user picks it.
+@derive(Eq) pub struct Offered { pub vendor: str, pub reference: str, pub name: str }
 
 /// The lanes and what they and the window tell each other. `close` it for them to end, and `release` it once they have.
 pub struct Lanes {
@@ -50,7 +69,11 @@ pub struct Lanes {
     words: Way
     files: Way
     pages: Way
+    providers: Way
+    doors: Way
     news: std.sync.Channel<News>
+    /// The sign-in that waits for the user.
+    signing: std.sync.Atomic<u64>
     /// The last run that was stopped, which no lane goes on with.
     stopped: std.sync.Atomic<u64>
 }
@@ -67,8 +90,8 @@ priv fn Way.release(move w: Way) {
 }
 
 /// `home` is the folder of the settings.
-pub fn Lanes.new(store: str, home: str) -> Lanes { Lanes { store: store.clone(), accounts: accounts.Accounts { folder: home.clone() }, networks: Way.new(), words: Way.new(), files: Way.new(), pages: Way.new(), news: std.sync.Channel.unbounded<News>(), stopped: std.sync.Atomic.new<u64>(0) } }
-priv fn Lanes.way(l: Lanes, lane: Lane) -> view Way { match lane { .Networks => l.networks, .Words => l.words, .Files => l.files, .Pages => l.pages } }
+pub fn Lanes.new(store: str, home: str) -> Lanes { Lanes { store: store.clone(), accounts: accounts.Accounts { folder: home.clone() }, networks: Way.new(), words: Way.new(), files: Way.new(), pages: Way.new(), providers: Way.new(), doors: Way.new(), news: std.sync.Channel.unbounded<News>(), signing: std.sync.Atomic.new<u64>(0), stopped: std.sync.Atomic.new<u64>(0) } }
+priv fn Lanes.way(l: Lanes, lane: Lane) -> view Way { match lane { .Networks => l.networks, .Words => l.words, .Files => l.files, .Pages => l.pages, .Providers => l.providers, .SignIn => l.doors } }
 pub fn Lanes.order(l: Lanes, lane: Lane, move order: Order) { let _ = l.way(lane).orders.send(move order) }
 pub fn Lanes.answer(l: Lanes, lane: Lane, move answer: Answer) { let _ = l.way(lane).answers.send(move answer) }
 /// What the lanes told since it was last asked.
@@ -81,17 +104,26 @@ pub fn Lanes.heard(l: Lanes) -> Vec<News> {
 pub fn Lanes.stop(l: Lanes, run: u64) { l.stopped.store(run, .SeqCst) }
 pub fn Lanes.close(l: Lanes) {
     l.stop(std.u64.MAX)
-    for lane in [Lane.Networks, Lane.Words, Lane.Files, Lane.Pages] { l.way(lane).close() }
+    for lane in [Lane.Networks, Lane.Words, Lane.Files, Lane.Pages, Lane.Providers, Lane.SignIn] { l.way(lane).close() }
 }
 pub fn Lanes.release(move l: Lanes) {
-    let Lanes { networks, words, files, pages, news, .. } = move l
+    let Lanes { networks, words, files, pages, providers, doors, news, .. } = move l
     networks.release()
     words.release()
     files.release()
     pages.release()
+    providers.release()
+    doors.release()
     std.sync.Channel.release<News>(move news)
 }
 fn Lanes.tell(l: Lanes, move news: News) { let _ = l.news.send(move news) }
+/// Signs in to `vendor`, in place of a sign-in that waits.
+pub fn Lanes.sign_in(l: Lanes, vendor: str) {
+    l.stop_sign_in()
+    l.order(.SignIn, .SignIn { vendor: vendor.clone(), turn: l.signing.load(.SeqCst) })
+}
+pub fn Lanes.stop_sign_in(l: Lanes) { let _ = l.signing.fetch_add(1, .SeqCst) }
+fn Lanes.open(l: Lanes) -> bool { l.stopped.load(.SeqCst) != std.u64.MAX }
 fn Lanes.goes(l: Lanes, run: u64) -> bool { l.stopped.load(.SeqCst) < run }
 
 /// The run was stopped, which isn't a failure.
@@ -111,8 +143,8 @@ fn Lanes.hand(l: Lanes, lane: Lane, job: Job, mut s: scene.Session, make: scene.
 }
 
 /// Runs `lane` until the lanes close.
-pub fn Lanes.run(l: Lanes, lane: Lane) needs { native.Torch, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    let store = runtime.Store.at(l.store, match lane { .Networks => 1_000_000, .Words => 2_000_000, .Files => 3_000_000, .Pages => 4_000_000 })
+pub fn Lanes.run(l: Lanes, lane: Lane) needs { native.Torch, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks } {
+    let store = runtime.Store.at(l.store, match lane { .Networks => 1_000_000, .Words => 2_000_000, .Files => 3_000_000, .Pages => 4_000_000, _ => 5_000_000 })
     let (networks, words) = (Networks {}, Words {})
     loop {
         match move (l.way(lane).orders.recv() ?? break) {
@@ -145,6 +177,15 @@ pub fn Lanes.run(l: Lanes, lane: Lane) needs { native.Torch, native.Llama, nativ
             }
             .Read(paths) => l.read(paths)
             .Paste(bytes) => l.found(try imports.pasted(move bytes))
+            .Providers => l.connections()
+            .Models => l.tell(.Models(l.offers()))
+            .Keep { vendor, key } => l.settled(try l.accounts.keep(vendor, key), false)
+            .SignIn { vendor, turn } => l.sign(vendor, turn)
+            .SignOut(vendor) => {
+                let net = native.Net.open()
+                l.settled(try l.accounts.sign_out(net, vendor, { => l.open() }), false)
+                net.close()
+            }
         }
     }
     networks.settle(.None)
@@ -163,7 +204,7 @@ priv fn Lanes.found(l: Lanes, move read: Result<Vec<imports.Found>, imports.Bad>
 /// Tells how far a file's download for `run` is, or for the window with 0, and says whether to go on.
 fn Lanes.moved(l: Lanes, t: runtime.Transfer, run: u64) -> bool {
     l.tell(.Moved(t.clone()))
-    if run == 0 { l.stopped.load(.SeqCst) != std.u64.MAX } else { l.goes(run) }
+    if run == 0 { l.open() } else { l.goes(run) }
 }
 
 /// Does `job`, and says why it failed, or nothing, and whether that's the page's alone.

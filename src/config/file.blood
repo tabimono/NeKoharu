@@ -71,10 +71,13 @@ pub fn File.update<T: std.Json>(mut f: File, name: str, base: T, before: T, afte
         std.sys.Fs.with_lock("$folder/.config.toml.lock", .Exclusive) { =>
             f.read()?
             let text = f.text.clone()
-            for i in 0..now.len() {
-                if was[i].1 == now[i].1 { continue }
-                let path = "$name.${std.text.join(now[i].0, ".")}"
-                text = if now[i].1 == own[i].1 { toml.delete_path_with(text, path, true, .V1_1)? } else { toml.set_value(text, path, literal(now[i].1))? }
+            let keys: Vec<Vec<str>> = [k.clone() for (k, _) in was]
+            for (k, _) in now { if !keys.contains(k) { keys.push(k.clone()) } }
+            for key in keys {
+                let value = held(now, key)
+                if held(was, key) == value { continue }
+                let path = "$name.${std.text.join([named(k) for k in key], ".")}"
+                text = if value == held(own, key) { toml.delete_path_with(text, path, true, .V1_1)? } else { toml.set_value(text, path, literal(value))? }
             }
             let stage = "$folder/.config.toml.new"
             let bytes: [u8] = text
@@ -87,7 +90,18 @@ pub fn File.update<T: std.Json>(mut f: File, name: str, base: T, before: T, afte
         _ => fail Bad { message: "${f.path} can't be written" }
     }
 }
-/// The values of a JSON object as `leaves` gives them, each key of it there, so two of the same type line up.
+/// The value of `key` among `all`; one that isn't there, as of a map, is null as an unset option is.
+priv fn held(all: Vec<(Vec<str>, str)>, key: Vec<str>) -> str {
+    for (own, value) in all { if own == key { return value.clone() } }
+    "null"
+}
+/// A key as a TOML path has it.
+priv fn named(key: str) -> str {
+    let bare: [u8] = key
+    for b in bare { if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-') { return toml.format_toml_string(key) } }
+    key.clone()
+}
+/// The values of a JSON object as `leaves` gives them.
 priv fn spread(json: str, mut out: Vec<(Vec<str>, str)>) { if (try std.json.Value.parse_bytes(json)) is .Ok(v) { walk(v, [], mut out) } }
 priv fn walk(at: std.json.Value, path: Vec<str>, mut out: Vec<(Vec<str>, str)>) {
     let .Object { keys, values } = at else {

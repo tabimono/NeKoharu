@@ -1,0 +1,213 @@
+/// The settings of who the user is to each provider: a key, a sign-in with a plan, or a server of their own.
+namespace app
+
+const COMPATIBLE: str = "openai-compatible"
+
+/// A provider's field being typed into, and what it holds.
+@derive(Copy, Eq) enum Slot { Key, Address }
+struct Typed { slot: Slot, vendor: str, text: str }
+
+/// A provider's name, as its maker writes it.
+fn State.vendor_name(s: State, vendor: str) -> str {
+    match vendor {
+        "openai" => "OpenAI", "anthropic" => "Anthropic", "gcp.gemini" => "Google Gemini", "xai" => "xAI", "deepseek" => "DeepSeek", "minimax" => "MiniMax", "moonshot" => "Moonshot AI",
+        "zai" => "Z.ai", "mistral" => "Mistral AI", "xiaomimimo" => "Xiaomi MiMo", "cohere" => "Cohere", "openrouter" => "OpenRouter", "opencode" => "OpenCode Zen", "opencode-go" => "OpenCode Go",
+        "groq" => "Groq", "together" => "Together AI", "huggingface" => "Hugging Face", "venice" => "Venice", "doubleword" => "Doubleword", "chatgpt" => "ChatGPT", "copilot" => "GitHub Copilot",
+        "grok" => "Grok", "antigravity" => "Google Antigravity", "ollama" => "Ollama", "lmstudio" => "LM Studio", "koharu" => "Koharu", "openai-compatible" => s.words.t("settings.providers.openaiCompatible"),
+        _ => vendor.clone(),
+    }
+}
+
+/// Orders something of a lane that asks the providers, which tells once it's through.
+fn State.request(mut s: State, lanes: work.Lanes, lane: work.Lane, move order: work.Order) {
+    s.asking += 1
+    lanes.order(lane, move order)
+}
+/// Has the models the user can pick listed again.
+fn State.relist(mut s: State, lanes: work.Lanes) { s.request(lanes, .Providers, .Models) }
+
+/// `vendor`'s server in the settings.
+fn State.server(s: State, vendor: str) -> accounts.Endpoint { s.servers.lookup(vendor) ?? accounts.Endpoint {} }
+fn State.serve(mut s: State, vendor: str, e: accounts.Endpoint) { if e == (accounts.Endpoint {}) { let _ = s.servers.remove(vendor) } else { let _ = s.servers.replace(vendor.clone(), e.clone()) } }
+
+/// What a key's field shows in its place.
+priv fn dots(held: str) -> str { std.text.join(["•" for _ in held.chars()], "") }
+/// The key that `held` was made into, by what its field shows of it now and where the caret is.
+fn undotted(held: str, shown: str, caret: u64) -> str {
+    let (was, now) = ([c for c in held.chars()], [c for c in shown.chars()])
+    let (head, tail): (u64, u64) = (0, 0)
+    while head < now.len() && now[head] == '•' { head += 1 }
+    if head == now.len() {
+        // Taken out where the caret is. An undo that brings some back can't say which.
+        if head > was.len() { return "" }
+        head = std.num.min(caret / "•".len(), head)
+        tail = now.len() - head
+    } else { while now[now.len() - 1 - tail] == '•' { tail += 1 } }
+    let out = ""
+    for c in was[..std.num.min(head, was.len())] { out.push_char(c) }
+    for c in now[head..now.len() - tail] { out.push_char(c) }
+    for c in was[was.len() - std.num.min(tail, was.len())..] { out.push_char(c) }
+    out
+}
+
+/// Takes what's typed into a provider's field, once the user is through with it.
+fn State.commit(mut s: State, lanes: work.Lanes, mut c: ui.Cmds<Msg>) {
+    let .Some(typed) = s.typed else { return }
+    match typed.slot {
+        .Key => {
+            if typed.text != "" { s.request(lanes, .Providers, .Keep { vendor: typed.vendor.clone(), key: typed.text.clone() }) }
+            s.typed = .None
+        }
+        .Address => {
+            let base = accounts.address(typed.text)
+            if typed.text.trim() != "" && base is .None { return }
+            s.serve(typed.vendor, accounts.Endpoint { base_url: base, ..s.server(typed.vendor) })
+            s.typed = .None
+            s.edited(mut c)
+        }
+    }
+}
+
+fn State.on_providers(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmds<Msg>) needs { native.C } {
+    match move msg {
+        .Type(typed) => s.typed = .Some(typed)
+        .Commit => s.commit(lanes, mut c)
+        .Forget(vendor) => {
+            s.typed = .None
+            s.request(lanes, .Providers, .Keep { vendor, key: "" })
+        }
+        .SignIn(vendor) => {
+            s.signing = .Some((vendor.clone(), .None))
+            s.asking += 1
+            lanes.sign_in(vendor)
+        }
+        .SignOut(vendor) => s.request(lanes, .Providers, .SignOut(vendor))
+        .StopSignIn => {
+            s.signing = .None
+            lanes.stop_sign_in()
+        }
+        .Browse(url) => native.browse(url)
+        _ => ()
+    }
+}
+/// What a lane that asks the providers told.
+fn State.told_of(mut s: State, lanes: work.Lanes, move news: work.News) {
+    match move news {
+        .Providers { all, reason } => {
+            s.asking -= 1
+            s.vendors = all.clone()
+            if reason != "" { s.fail(reason) }
+        }
+        .Models(all) => {
+            s.asking -= 1
+            s.offered = all.clone()
+            s.names_wide = 0.0
+        }
+        .Asked(prompt) => if s.signing is .Some((vendor, _)) { s.signing = .Some((vendor.clone(), .Some(prompt.clone()))) }
+        .Settled { waited, reason } => {
+            s.asking -= 1
+            if waited { s.signing = .None }
+            if reason != "" { return s.fail(reason) }
+            s.request(lanes, .Providers, .Providers)
+            s.relist(lanes)
+        }
+        _ => ()
+    }
+}
+
+fn State.providers(s: State, mut v: ui.View<Msg>) {
+    let right = widths(v.vp()).1
+    s.section(mut v, "settings.providers.connections", "settings.providers.connectionsDescription") { mut v =>
+        for (vendor, on, i) in [(s.vendors[i].0.clone(), s.vendors[i].1, i) for i in 0..s.vendors.len()] {
+            s.setting(mut v, s.vendor_name(vendor), "", i == 0, true) { mut v => s.provider(mut v, vendor, on, right) }
+        }
+    }
+}
+priv fn State.provider(s: State, mut v: ui.View<Msg>, vendor: str, on: bool, right: f32) {
+    let t = s.theme
+    let means = accounts.means(vendor)
+    v.col("means", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        if means is .Plan { s.sign_in(mut v, vendor, on) } else { s.key_field(mut v, vendor, on) }
+        if means is .Server { s.address_field(mut v, vendor) }
+        if vendor == COMPATIBLE { s.number_field(mut v, .Window, "settings.providers.contextWindow", right) }
+    }
+}
+/// A field a provider's settings are typed into.
+priv fn State.slot_style(s: State, mut v: ui.View<Msg>, empty: bool, bad: bool) -> ui.StyleId {
+    let t = s.theme
+    v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(if bad { t.danger } else { t.input }), pressed_border: .Some(if bad { t.danger } else { t.primary }), radius: 8.0, color: .Some(if empty { t.muted } else { t.fg }), caret_ink: .Some(t.fg), font: font(12.0), pad: ui.Insets.xy(10.0, 7.0) })
+}
+priv fn State.typed_in(s: State, slot: Slot, vendor: str) -> Option<str> { if s.typed is .Some(own) && own.slot == slot && own.vendor == vendor { .Some(own.text.clone()) } else { .None } }
+
+/// A provider's key, which is kept once the field loses the keys.
+priv fn State.key_field(s: State, mut v: ui.View<Msg>, vendor: str, on: bool) {
+    let t = s.theme
+    let name = s.vendor_name(vendor)
+    let held = s.typed_in(.Key, vendor) ?? ""
+    v.col("key", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.text("name", s.words.t("settings.providers.credential"), ink(mut v, t.muted, font(10.0)))
+        v.row("in", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 8.0 }) { mut v =>
+            let style = s.slot_style(mut v, held == "", false)
+            v.field_at("value", s.words.t(if on { "settings.providers.configured" } else { "settings.providers.notConfigured" }), dots(held), ui.FieldSpec { h: .Fixed { pt: 32.0 }, style }) { move shown, caret => .Type(Typed { slot: .Key, vendor: vendor.clone(), text: undotted(held, shown, caret) }) }
+            v.on_key(.Enter, ui.Mods {}, .Commit)
+            if on {
+                v.stack("clear", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, style: s.warning(mut v) }) { mut v =>
+                    v.on_click(.Forget(vendor.clone()))
+                    v.describe(0, s.words.with("settings.providers.clearCredential", "provider", name))
+                    v.col("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "icon", .Eraser, 16.0, t.danger) }
+                }
+            }
+        }
+    }
+}
+priv fn State.warning(s: State, mut v: ui.View<Msg>) -> ui.StyleId {
+    let t = s.theme
+    v.style(ui.Style { radius: 8.0, bg: .Some(t.thin(t.danger, if t.dark { 0.2 } else { 0.1 })), hover_bg: .Some(t.thin(t.danger, if t.dark { 0.3 } else { 0.2 })), pad: ui.Insets.xy(10.0, 0.0) })
+}
+priv fn State.address_field(s: State, mut v: ui.View<Msg>, vendor: str) {
+    let t = s.theme
+    let text = s.typed_in(.Address, vendor) ?? s.server(vendor).base_url ?? ""
+    v.col("address", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.text("name", s.words.t("model.baseUrl"), ink(mut v, t.muted, font(10.0)))
+        let style = s.slot_style(mut v, false, text.trim() != "" && accounts.address(text) is .None)
+        v.field("value", "", text, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style }) { move text => .Type(Typed { slot: .Address, vendor: vendor.clone(), text }) }
+        v.on_key(.Enter, ui.Mods {}, .Commit)
+    }
+}
+
+/// A provider's plan: a button that signs in, or out, and what a sign-in waits on.
+priv fn State.sign_in(s: State, mut v: ui.View<Msg>, vendor: str, on: bool) {
+    let t = s.theme
+    let name = s.vendor_name(vendor)
+    v.col("plan", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.text("name", s.words.t("settings.providers.subscription"), ink(mut v, t.muted, font(10.0)))
+        if s.signing is .Some((own, prompt)) && own == vendor { return s.waiting(mut v, prompt) }
+        let label = s.words.t(if on { "settings.providers.signOut" } else { "settings.providers.signIn" })
+        v.row("button", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: if on { s.warning(mut v) } else { s.outline(mut v) } }) { mut v =>
+            v.on_click(if on { .SignOut(vendor.clone()) } else { .SignIn(vendor.clone()) })
+            v.describe(0, s.words.with(if on { "settings.providers.signOutLabel" } else { "settings.providers.signInLabel" }, "provider", name))
+            v.text("label", label, ink(mut v, if on { t.danger } else { t.fg }, medium(12.8)))
+        }
+    }
+}
+priv fn State.outline(s: State, mut v: ui.View<Msg>) -> ui.StyleId {
+    let t = s.theme
+    v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(if t.dark { t.input } else { t.border }), bg: .Some(t.field()), hover_bg: .Some(t.hover()), pad: ui.Insets.xy(10.0, 0.0) })
+}
+priv fn State.waiting(s: State, mut v: ui.View<Msg>, prompt: Option<accounts.Prompt>) {
+    let t = s.theme
+    let (url, code) = if prompt is .Some(p) { (p.url.clone(), p.code.clone()) } else { ("", "") }
+    v.col("waiting", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.all(10.0), style: v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(t.border), bg: .Some(t.thin(t.well, 0.4)) }) }) { mut v =>
+        if code != "" {
+            v.row("code", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { radius: 4.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+                v.on_click(.Copy(code.clone()))
+                v.text("text", code, ink(mut v, t.fg, ui.Font.sized(16.0, ui.FACE_MONO)))
+            }
+        }
+        v.text_box("hint", s.words.t(if url == "" { "settings.providers.signingIn" } else if code != "" { "settings.providers.deviceCodeHint" } else { "settings.providers.browserHint" }), .Fill, .Hug, ink(mut v, t.muted, font(11.0)))
+        v.row("ways", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            if url != "" { pressable(mut v, "open", s.words.t("settings.providers.openPage"), .Hug, 28.0, s.outline(mut v), ink(mut v, t.fg, medium(12.8)), .Browse(url.clone())) }
+            pressable(mut v, "cancel", s.words.t("common.cancel"), .Hug, 28.0, v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.hover()), pad: ui.Insets.xy(10.0, 0.0) }), ink(mut v, t.fg, medium(12.8)), .StopSignIn)
+        }
+    }
+}

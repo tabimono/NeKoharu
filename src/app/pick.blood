@@ -7,9 +7,10 @@ namespace app
 /// A list open over the setting it's of, whose place in the window it keeps.
 @derive(Copy) struct Picking { what: Pick, at: ui.Rect }
 
-/// A row of a list: the message it sends, or none for a heading, its label, and whether it's the one in use.
-struct Row { msg: Option<Msg> = .None, label: str, picked: bool = false }
-fn Row.height(r: Row) -> f32 { if r.msg is .Some(_) { 28.0 } else { 24.0 } }
+/// A row of a list: the message it sends, or none for a heading, its label, and whether it's the one in use, and how
+/// high its label is.
+struct Row { msg: Option<Msg> = .None, label: str, picked: bool = false, tall: f32 = 15.0 }
+fn Row.height(r: Row) -> f32 { if r.msg is .Some(_) { (r.tall + 6.0).max(28.0) } else { 24.0 } }
 
 /// The most a picker's list shows at once.
 priv const LIST: f32 = 288.0
@@ -21,25 +22,48 @@ const INPAINTERS: [pipeline.Inpainter; 5] = [pipeline.Inpainter.Lama, pipeline.I
 const REASONING: [llm.Reasoning; 7] = [llm.Reasoning.Off, llm.Reasoning.Minimal, llm.Reasoning.Low, llm.Reasoning.Medium, llm.Reasoning.High, llm.Reasoning.Xhigh, llm.Reasoning.Max]
 fn reasoning_key(r: Option<llm.Reasoning>) -> str { if r is .Some(own) { "reasoning.${if own is .Off { "off" } else { own.word() }}" } else { "inference.providerDefault" } }
 
+/// How wide a label is at most, in a list as wide as the first.
+priv const BESIDE: f32 = 2.0 + 8.0 + 36.0
+
+/// Measures the providers' models whose names take more than a line where they're picked.
+fn State.lay_names(mut s: State, text: ui.engine.HostText) needs { ui.WindowHost } {
+    let wide = (MENU_WIDTH - BESIDE, widths(s.size).1 - BESIDE)
+    if s.names_wide == wide.1 { return }
+    s.names_wide = wide.1
+    s.names_tall = Map.new()
+    for m in s.offered {
+        let name: Vec<u8> = std.bytes.of_str(m.name)
+        let menu = text.wrap(font(11.0), name, 0, name.len().to_u32(), wide.0).h
+        let own = text.wrap(font(11.0), name, 0, name.len().to_u32(), wide.1).h
+        if menu.max(own) > 20.0 { let _ = s.names_tall.replace(m.name.clone(), (menu, own)) }
+    }
+}
+
 /// The models, under who runs them, that match what's searched for.
 priv fn State.models(s: State) -> Vec<Row> {
     let needle = s.query.trim().lower()
     let own = s.pipeline.translator.model.clone()
     let rows: Vec<Row> = []
-    // A model the settings hold that Koharu doesn't have stays picked.
-    if model_name(own) == own && own.lower().contains(needle) {
-        rows.push(Row { label: piece(own.split("/"), 0) })
+    // A model the settings hold that nobody has stays picked.
+    if s.model_name(own) == own && own.lower().contains(needle) {
+        rows.push(Row { label: s.vendor_name(piece(own.split("/"), 0)) })
         rows.push(Row { msg: .Some(.Model(own.clone())), label: own.clone(), picked: true })
     }
-    let headed = false
+    let headed = ""
     for e in llm.models() {
-        let reference = "$KOHARU/${e.id}"
-        if e.kind is .Reading || !(e.name.lower().contains(needle) || reference.contains(needle)) { continue }
-        if !headed { rows.push(Row { label: "Koharu" }) }
-        headed = true
-        rows.push(Row { msg: .Some(.Model(reference.clone())), label: e.name.clone(), picked: reference == own })
+        if e.kind is .Reading { continue }
+        s.offer(mut rows, mut headed, needle, work.Offered { vendor: KOHARU, reference: "$KOHARU/${e.id}", name: e.name.clone() })
     }
+    for m in s.offered { s.offer(mut rows, mut headed, needle, m) }
     rows
+}
+/// The model's row, under its provider's heading, if it matches.
+priv fn State.offer(s: State, mut rows: Vec<Row>, mut headed: str, needle: str, m: work.Offered) {
+    if !(m.name.lower().contains(needle) || m.reference.lower().contains(needle)) { return }
+    if headed != m.vendor { rows.push(Row { label: s.vendor_name(m.vendor) }) }
+    headed = m.vendor.clone()
+    let (menu, own) = s.names_tall.lookup(m.name) ?? (15.0, 15.0)
+    rows.push(Row { msg: .Some(.Model(m.reference.clone())), label: m.name.clone(), picked: m.reference == s.pipeline.translator.model, tall: if s.picking is .Some(_) { own } else { menu } })
 }
 priv fn State.languages(s: State) -> Vec<Row> {
     let needle = s.query.trim().lower()
@@ -98,7 +122,7 @@ fn State.opened(mut s: State, mut c: ui.Cmds<Msg>) {
     for i in 0..rows.len() {
         if rows[i].picked {
             s.lit = .Some(i)
-            if s.searches() { s.reveals.push(Reveal { id: list_id(true), top: top + 14.0 - LIST / 2.0, bottom: top + 14.0 + LIST / 2.0, room: LIST }) }
+            if s.searches() { s.reveals.push(Reveal { id: list_id(true), top: top + (rows[i].height() - LIST) / 2.0, bottom: top + (rows[i].height() + LIST) / 2.0, room: LIST }) }
         }
         top += rows[i].height()
     }
@@ -114,7 +138,7 @@ fn State.light(mut s: State, i: u64) {
     let top = EDGE
     for j in 0..i { top += rows[j].height() }
     let room = if s.picking is .Some(p) && !s.searches() { placed(rows, p.at, s.size).1 } else { LIST }
-    s.reveals.push(Reveal { id: list_id(s.searches()), top, bottom: top + 28.0, room })
+    s.reveals.push(Reveal { id: list_id(s.searches()), top, bottom: top + rows[i].height(), room })
 }
 
 /// The rows of a list, `high` points high at most.
@@ -144,9 +168,9 @@ priv fn State.list(s: State, mut v: ui.View<Msg>, key: str, none: str, rows: Vec
             let r: view Row = rows[i]
             let head = r.msg is .None
             let bg: Option<ui.Color> = if s.lit == .Some(i) { .Some(t.accent) } else { .None }
-            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: r.height() }, align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0, right: 8.0, top: if head { 6.0 } else { 0.0 } }, style: v.style(ui.Style { radius: 6.0, bg, hover_bg: if head { .None } else { .Some(t.accent) } }) }) { mut v =>
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: r.height() }, align: .Center, gap: 6.0, pad: ui.Insets { left: 8.0, right: if r.picked { 8.0 } else { 28.0 }, top: if head { 6.0 } else { 0.0 } }, style: v.style(ui.Style { radius: 6.0, bg, hover_bg: if head { .None } else { .Some(t.accent) } }) }) { mut v =>
                 if r.msg is .Some(m) { v.on_click(m.clone()) }
-                v.text_box("label", r.label, .Fill, .Fixed { pt: 15.0 }, ink(mut v, if head { t.muted } else if s.lit == .Some(i) { t.on_accent } else { t.fg }, font(if head { 10.0 } else { 11.0 })))
+                v.text_box("label", r.label, .Fill, .Fixed { pt: r.tall }, ink(mut v, if head { t.muted } else if s.lit == .Some(i) { t.on_accent } else { t.fg }, font(if head { 10.0 } else { 11.0 })))
                 if r.picked { icon(mut v, "picked", .Check, 14.0, t.primary) }
             }
         }

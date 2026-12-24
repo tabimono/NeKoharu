@@ -29,3 +29,15 @@ test "only what changed is written, and a default leaves the file" {
         assert File.open("/s")?.section("part", Section {}, { _ => true }) == Section {}
     }
 }
+
+test "a map's keys come and go in the file" {
+    provide { std.sys.MemFs } {
+        let f = File.open("/s")?
+        let (none, one): (Map<str, Inner>, Map<str, Inner>) = (Map.new(), Map.new())
+        let _ = one.replace("gcp.gemini", Inner { low: .Some(0.5) })
+        f.update("part", none, none, one)?
+        assert File.open("/s")?.section("part", none, { _ => true }) == one
+        f.update("part", none, one, none)?
+        assert !f.text.contains("low")
+    }
+}

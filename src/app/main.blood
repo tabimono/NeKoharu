@@ -54,9 +54,14 @@ priv fn run(mut state: State, lanes: work.Lanes, move first: Option<Msg>) -> u8 
         match move turn {
             .Done => break
             .Draw => {
+                if w.focused() != state.focus {
+                    state.focus = w.focused()
+                    if state.typed is .Some(_) { w.send(.Commit) }
+                }
                 state.bring(sh, lanes, mut w)
                 state.size = w.draft.vp()
                 state.lay_areas(sh.host_handle())
+                state.lay_names(sh.host_text())
                 paint(mut state, mut sh, w.draft.vp())
                 for r in std.mem.replace(mut state.reveals, []) {
                     let at = w.scroll_of(r.id)
@@ -85,18 +90,19 @@ priv fn run(mut state: State, lanes: work.Lanes, move first: Option<Msg>) -> u8 
 priv fn State.rest(mut s: State, lanes: work.Lanes) needs { std.sys.Clock, std.sys.Process } {
     lanes.close()
     let from = std.sys.Clock.now()
-    while s.idle.len() < 2 || s.fetching || s.bringing.len() > 0 {
+    while s.idle.len() < 2 || s.fetching || s.bringing.len() > 0 || s.asking > 0 {
         for news in lanes.heard() {
             if news is .Ended { job, .. } { s.idle.push(job.lane()) }
             if news is .Fonts { .. } { s.fetching = false }
             if news is .Found { .. } { s.bringing.clear() }
+            if news is .Providers { .. } || news is .Models(_) || news is .Settled { .. } { s.asking -= 1 }
         }
         if std.sys.Clock.now() - from > 2_000_000_000 { std.sys.Process.exit(0) }
         std.sys.Clock.sleep(HEARD)
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
     let args = std.os.args()
     let locale = std.sys.Env.var_non_empty("LC_ALL") ?? std.sys.Env.var_non_empty("LC_MESSAGES") ?? std.sys.Env.var_non_empty("LANG") ?? ""
     let library = try { Library.open()? } catch { e => {
@@ -114,6 +120,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Ra
             .Ok(file) => {
                 state.pipeline = file.section<pipeline.PipelineConfig>("pipeline", pipeline.PipelineConfig {}) { c => c.detector.thresholds.fit() }
                 state.saved = state.pipeline.clone()
+                state.servers = file.section<Map<str, accounts.Endpoint>>(accounts.SECTION, Map.new()) { _ => true }
+                state.served = state.servers.clone()
                 state.settings.push(move file)
             }
             .Err(config.Bad { message }) => state.fail(message)
@@ -125,11 +133,15 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Ra
             let b = fork { lanes.run(.Words) }
             let c = fork { lanes.run(.Files) }
             let d = fork { lanes.run(.Pages) }
+            let e = fork { lanes.run(.Providers) }
+            let f = fork { lanes.run(.SignIn) }
             code = run(mut state, lanes, asked(args))
             let _ = std.tasks.Task.join(move a)
             let _ = std.tasks.Task.join(move b)
             let _ = std.tasks.Task.join(move c)
             let _ = std.tasks.Task.join(move d)
+            let _ = std.tasks.Task.join(move e)
+            let _ = std.tasks.Task.join(move f)
         }
         lanes.release()
         code

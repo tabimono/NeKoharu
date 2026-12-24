@@ -6,11 +6,12 @@ namespace app
 
 /// The provider of the models that run here.
 const KOHARU: str = "koharu"
-priv const MENU_WIDTH: f32 = 256.0
+const MENU_WIDTH: f32 = 256.0
 
-/// A model's name, or its reference when Koharu has none such.
-fn model_name(reference: str) -> str {
+/// A model's name, or its reference when nobody has one such.
+fn State.model_name(s: State, reference: str) -> str {
     for e in llm.models() { if reference == "$KOHARU/${e.id}" { return e.name.clone() } }
+    for m in s.offered { if reference == m.reference { return m.name.clone() } }
     reference.clone()
 }
 
@@ -19,7 +20,7 @@ fn State.running(s: State) -> bool { s.runs.current() is .Some(_) }
 priv fn State.run_label(s: State) -> str { s.words.t(if s.running() { "inference.stop" } else { "inference.run" }) }
 /// The widths of the button that opens the menu and of the one that runs.
 priv fn State.widths(s: State, mut v: ui.View<Msg>) -> (f32, f32) {
-    let name = v.measure_text(model_name(s.pipeline.translator.model), font(10.0)).ceil() + 1.0
+    let name = v.measure_text(s.model_name(s.pipeline.translator.model), font(10.0)).ceil() + 1.0
     let run = v.measure_text(s.run_label(), medium(11.0)).ceil() + 1.0
     ((name + 52.0).min(208.0), run + 38.0)
 }
@@ -35,7 +36,7 @@ fn State.command_bar(s: State, mut v: ui.View<Msg>) {
                 v.on_click(.Choose(if on { .None } else { .Some(.Root) }))
                 v.describe(0, s.words.t("inference.selector"))
                 icon(mut v, "icon", if running { .Sparkles } else { .Bot }, 12.0, t.primary)
-                v.text_box("model", model_name(s.pipeline.translator.model), .Fill, .Fixed { pt: 13.0 }, ink(mut v, if running || on { t.fg } else { t.muted }, font(10.0)))
+                v.text_box("model", s.model_name(s.pipeline.translator.model), .Fill, .Fixed { pt: 13.0 }, ink(mut v, if running || on { t.fg } else { t.muted }, font(10.0)))
                 icon(mut v, "more", .ChevronDown, 12.0, t.muted)
             }
             let ready = running || s.open[0].page is .Some(_) && (s.chosen.whole || s.open[0].chosen.len() > 0)
@@ -93,7 +94,7 @@ priv fn State.choice_root(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
     let stages = if s.chosen.stages.len() == 1 { s.words.t("phase.${s.chosen.stages[0].name()}") } else { s.stage_count.clone() }
     let rows: Vec<(str, str, Choice)> = [
-        ("inference.model", model_name(s.pipeline.translator.model), .Model)
+        ("inference.model", s.model_name(s.pipeline.translator.model), .Model)
         ("inference.scope", s.words.t(if s.chosen.whole { "inference.scopeShort.project" } else { "inference.scopeShort.selected-pages" }), .Scope)
         ("inference.stages", stages, .Stages)
         ("inference.output", s.words.target(s.pipeline.translator.target), .Output)

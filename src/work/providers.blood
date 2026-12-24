@@ -1,0 +1,41 @@
+/// What the providers have, and keys and sign-ins for them.
+namespace work
+
+fn Lanes.settled(l: Lanes, done: Result<(), accounts.Refused>, waited: bool) { l.tell(.Settled { waited, reason: if done is .Err(accounts.Refused { message }) { message.clone() } else { "" } }) }
+
+fn Lanes.connections(l: Lanes) needs { native.C, std.sys.Fs, std.sys.Random } {
+    let (all, reason): (Vec<(str, bool)>, str) = ([], "")
+    for vendor in hosted.VENDORS {
+        let on = try { l.accounts.connected(vendor)? } catch { accounts.Refused { message } => {
+            reason = message.clone()
+            break
+        } }
+        all.push((vendor.clone(), on))
+    }
+    l.tell(.Providers { all, reason })
+}
+
+/// Every provider's models, asked for at once. One whose list fails is left out.
+fn Lanes.offers(l: Lanes) -> Vec<Offered> needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let all = std.tasks.for_n_bounded<Vec<Offered>>(hosted.VENDORS.len(), 32) { i => l.offered(hosted.VENDORS[i]) }
+    let out: Vec<Offered> = []
+    for own in all { for m in own { out.push(m.clone()) } }
+    out
+}
+priv fn Lanes.offered(l: Lanes, vendor: str) -> Vec<Offered> needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Ok(catalog) = try hosted.Catalog.load() else { return [] }
+    let net = native.Net.open()
+    let listed: Option<Vec<hosted.Model>> = try l.accounts.models(net, catalog, vendor, { => l.open() })
+    net.close()
+    [Offered { vendor: vendor.clone(), reference: m.reference(), name: m.name.clone() } for m in listed ?? []]
+}
+
+fn Lanes.sign(l: Lanes, vendor: str, turn: u64) needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net } {
+    let net = native.Net.open()
+    let done = try l.accounts.sign_in(net, vendor, { p =>
+        native.browse(p.url)
+        l.tell(.Asked(p.clone()))
+    }, { => l.open() && l.signing.load(.SeqCst) == turn })
+    net.close()
+    l.settled(if done is .Err(e) { .Err(e.clone()) } else { .Ok(()) }, l.signing.load(.SeqCst) == turn)
+}
