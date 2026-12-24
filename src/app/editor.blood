@@ -3,38 +3,20 @@ namespace app
 
 fn mods_of(m: ui.Mods) -> Keys { Keys { shift: m.shift, ctrl: m.cmd, alt: m.opt, logo: m.ctrl } }
 
-/// A shortcut by the key that types `letter` on a US layout, or in its place on a Russian one.
-priv fn chord(mut v: ui.View<Msg>, letter: u32, mods: ui.Mods, act: Act) {
-    v.key(ui.KeyIn.Char { ch: letter }, mods, .Act(act))
-    for ch in "йцукенгшщзхъфывапролджэячсмитьбю".chars() { if latin(ch) == letter { v.key(ui.KeyIn.Char { ch }, mods, .Act(act)) } }
-}
-
-priv fn tool_key(mut v: ui.View<Msg>, letter: u32, tool: Tool) {
-    for shift in [false, true] {
-        v.key(ui.KeyIn.Char { ch: if shift { letter - 32 } else { letter } }, ui.Mods { shift }, .Pick(tool))
-        for ch in "йцукенгшщзхъфывапролджэячсмитьбю".chars() { if latin(ch) == letter { v.key(ui.KeyIn.Char { ch: if shift { ch - 32 } else { ch } }, ui.Mods { shift }, .Pick(tool)) } }
-    }
-}
+/// The tools, each with its shortcut, its icon and its name.
+priv const TOOLS: [(Shortcut, Tool, Icon, str); 3] = [(Shortcut.Select, Tool.Select, Icon.MousePointer2, "tools.select"), (Shortcut.Text, Tool.Text, Icon.Type, "tools.text"), (Shortcut.Pan, Tool.Hand, Icon.Hand, "tools.pan")]
 
 fn editor(s: State, mut v: ui.View<Msg>) needs { native.C } {
     let t = s.theme
     let o: view Project = s.open[0]
-    let ctrl = ui.Mods { cmd: true }
-    chord(mut v, 'z', ctrl, .Undo)
-    chord(mut v, 'z', ui.Mods { cmd: true, shift: true }, .Redo)
-    chord(mut v, 'a', ctrl, .SelectAll)
-    chord(mut v, 'd', ctrl, .Deselect)
-    if o.typing.len() == 0 { chord(mut v, 'v', ctrl, .Paste) }
     v.key(.Hotkey { id: ui.DROPPED }, ui.Mods {}, .Dropped)
-    chord(mut v, '0', ctrl, .Fit)
-    chord(mut v, '1', ctrl, .ActualSize)
-    chord(mut v, '=', ctrl, .ZoomIn)
-    chord(mut v, '+', ui.Mods { cmd: true, shift: true }, .ZoomIn)
-    chord(mut v, '-', ctrl, .ZoomOut)
-    if o.typing.len() == 0 {
-        tool_key(mut v, 'v', .Select)
-        tool_key(mut v, 't', .Text)
-        tool_key(mut v, 'h', .Hand)
+    // What's open over the editor keeps the keys.
+    if s.menu is .None && s.choice is .None && s.importing_at is .None && s.actions is .None && s.doomed_pages.len() == 0 {
+        for (own, act) in [(Shortcut.Undo, Act.Undo), (Shortcut.Redo, Act.Redo), (Shortcut.SelectAll, Act.SelectAll), (Shortcut.Deselect, Act.Deselect), (Shortcut.Fit, Act.Fit), (Shortcut.ActualSize, Act.ActualSize), (Shortcut.ZoomIn, Act.ZoomIn), (Shortcut.ZoomOut, Act.ZoomOut)] { s.bind(mut v, own, .Act(act)) }
+        if o.typing.len() == 0 {
+            s.bind(mut v, .Paste, .Act(.Paste))
+            for (own, tool, _, _) in TOOLS { s.bind(mut v, own, .Pick(tool)) }
+        }
     }
     v.col("editor", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         s.title_bar(mut v)
@@ -97,8 +79,8 @@ fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
     let (back, on) = (o.session.undo_label() is .Some(_), o.session.redo_label() is .Some(_))
     let entries: Vec<(str, str, Act, bool)> = match menu {
         .File | .Import => [("menu.useDefaultStyles", "", .UseStyles, true), ("menu.saveDefaultStyles", "", .SaveStyles, true), ("menu.closeProject", "", .CloseProject, true)]
-        .Edit => [("menu.undo", "Ctrl+Z", .Undo, back), ("menu.redo", "Ctrl+Shift+Z", .Redo, on), ("menu.paste", "Ctrl+V", .Paste, !s.importing()), ("menu.selectAllLayers", "Ctrl+A", .SelectAll, true)]
-        .View => [("menu.zoomIn", "Ctrl++", .ZoomIn, true), ("menu.zoomOut", "Ctrl+-", .ZoomOut, true), ("menu.fit", "Ctrl+0", .Fit, true), ("menu.actualSize", "Ctrl+1", .ActualSize, true)]
+        .Edit => [("menu.undo", s.shortcut(.Undo), .Undo, back), ("menu.redo", s.shortcut(.Redo), .Redo, on), ("menu.paste", s.shortcut(.Paste), .Paste, !s.importing()), ("menu.selectAllLayers", s.shortcut(.SelectAll), .SelectAll, true)]
+        .View => [("menu.zoomIn", s.shortcut(.ZoomIn), .ZoomIn, true), ("menu.zoomOut", s.shortcut(.ZoomOut), .ZoomOut, true), ("menu.fit", s.shortcut(.Fit), .Fit, true), ("menu.actualSize", s.shortcut(.ActualSize), .ActualSize, true)]
     }
     v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Menu(.None))
@@ -264,7 +246,7 @@ priv fn State.canvas(s: State, mut v: ui.View<Msg>) {
         }
         v.col("tools", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 12.0, top: 12.0 } }) { mut v =>
             v.col("card", ui.Box { w: .Fixed { pt: 44.0 }, gap: 4.0, pad: ui.Insets.all(6.0), style: v.style(ui.Style { bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 10.0, shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.12 }) }) { mut v =>
-                for (tool, i, key) in [(Tool.Select, Icon.MousePointer2, "tools.select"), (Tool.Text, Icon.Type, "tools.text"), (Tool.Hand, Icon.Hand, "tools.pan")] {
+                for (_, tool, i, key) in TOOLS {
                     icon_button(mut v, t, key, i, s.words.t(key), 32.0, s.tool == tool, t.muted, .Pick(tool))
                 }
             }

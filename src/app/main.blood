@@ -12,6 +12,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) needs { native.C } {
             if s.menu is .Some(menu) { s.dropped(mut v, menu) }
             if s.picking is .Some(p) { s.picker(mut v, p) }
             if s.restoring { s.ask(mut v, s.words.t("settings.typesetting.restoreTitle"), s.words.t("settings.typesetting.restoreDescription"), s.words.t("settings.typesetting.restore"), .Restore(false), .Restored) }
+            if s.moving is .Some(m) { s.ask_move(mut v, m) }
         } else if s.open.len() > 0 { editor(s, mut v) } else { start(s, mut v) }
         if s.doomed is .Some(name) { s.ask(mut v, s.words.t("start.deleteTitle"), s.words.with("start.deleteDescription", "name", name), s.words.t("start.deleteAction"), .Doom(.None), .Delete) }
         if s.failure != "" {

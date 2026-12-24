@@ -1,0 +1,128 @@
+/// The keys of the editor's commands and tools, Photoshop's to begin with, and the settings that change them.
+namespace app
+
+/// What a key can be given to.
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") enum Shortcut { Undo, Redo, Paste, SelectAll, Deselect, ZoomIn, ZoomOut, Fit, ActualSize, Select, Text, Pan }
+
+/// The shortcuts as the menus and the bars group them, each with its name and its key: what's held with it, then a letter, what a
+/// US layout types there, or a key's name.
+priv const COMMANDS: [(str, Shortcut, str, str); 12] = [
+    ("menu.edit", Shortcut.Undo, "menu.undo", "Ctrl+z"), ("menu.edit", Shortcut.Redo, "menu.redo", "Ctrl+Shift+z"), ("menu.edit", Shortcut.Paste, "menu.paste", "Ctrl+v")
+    ("menu.edit", Shortcut.SelectAll, "menu.selectAllLayers", "Ctrl+a"), ("menu.edit", Shortcut.Deselect, "fill.deselect", "Ctrl+d")
+    ("menu.view", Shortcut.ZoomIn, "menu.zoomIn", "Ctrl+="), ("menu.view", Shortcut.ZoomOut, "menu.zoomOut", "Ctrl+-"), ("menu.view", Shortcut.Fit, "menu.fit", "Ctrl+0"), ("menu.view", Shortcut.ActualSize, "menu.actualSize", "Ctrl+1")
+    ("settings.keyboard.tools", Shortcut.Select, "tools.select", "v"), ("settings.keyboard.tools", Shortcut.Text, "tools.text", "t"), ("settings.keyboard.tools", Shortcut.Pan, "tools.pan", "h")
+]
+priv const SECTIONS: [str; 3] = ["menu.edit", "menu.view", "settings.keyboard.tools"]
+
+priv fn Shortcut.word(s: Shortcut) -> str { std.json.decode<str>(std.json.encode(s)) ?? "" }
+priv fn Shortcut.name(s: Shortcut) -> str {
+    for (_, own, name, _) in COMMANDS { if own == s { return name.clone() } }
+    ""
+}
+/// The key the user gave `shortcut` in place of its own, which is none where another shortcut took it, or its own.
+priv fn State.key_of(s: State, shortcut: Shortcut) -> Option<str> {
+    if s.chosen.shortcuts.lookup(shortcut.word()) is .Some(own) { return own }
+    for (_, own, _, key) in COMMANDS { if own == shortcut { return .Some(key.clone()) } }
+    .None
+}
+/// It as a menu shows it, such as Ctrl+Shift+Z.
+fn State.shortcut(s: State, shortcut: Shortcut) -> str {
+    let .Some(key) = s.key_of(shortcut) else { return "" }
+    let last = key.split("+")
+    std.text.join([if part.len() == 1 { part.upper() } else if part == "Delete" { "Del" } else { part.clone() } for part in last], "+")
+}
+/// Has `shortcut`'s key send `msg`.
+fn State.bind(s: State, mut v: ui.View<Msg>, shortcut: Shortcut, move msg: Msg) {
+    let .Some(key) = s.key_of(shortcut) else { return }
+    let mods = ui.Mods { cmd: key.contains("Ctrl+"), opt: key.contains("Alt+"), shift: key.contains("Shift+") }
+    let parts = key.split("+")
+    let last = parts[parts.len() - 1].clone()
+    let own: ui.KeyIn = match last {
+        "Delete" => .Delete, "Home" => .Home, "End" => .End, "PageUp" => .PageUp, "PageDown" => .PageDown, "ArrowUp" => .Up, "ArrowDown" => .Down, "ArrowLeft" => .Left, "ArrowRight" => .Right,
+        _ => if last.len() == 1 { ui.KeyIn.Shortcut { ch: std.bytes.of_str(last)[0].to_u32() } } else { ui.KeyIn.F { n: ((try std.num.parse_u64(last[1..])).ok() ?? 0).to_u8() } }
+    }
+    v.key(own, mods, move msg)
+}
+
+/// The key `e` presses, or none for one that the editor keeps for itself, such as the Hand tool's Space and the nudging arrows,
+/// and those that move through the window's controls.
+priv fn recorded(key: ui.KeyIn, e: ui.InputEvent) -> Option<str> {
+    if e.mods.ctrl { return .None }
+    let own = match key {
+        .F { n } => "F$n", .Delete => "Delete", .Home => "Home", .End => "End", .PageUp => "PageUp", .PageDown => "PageDown"
+        .Char { .. } => if e.shortcut != 0 { std.text.from_scalar(e.shortcut) } else { return .None }
+        _ => return .None
+    }
+    .Some("${if e.mods.cmd { "Ctrl+" } else { "" }}${if e.mods.opt { "Alt+" } else { "" }}${if e.mods.shift { "Shift+" } else { "" }}$own")
+}
+
+/// A key moving to `to` from the shortcut that has it.
+struct Moving { key: str, to: Shortcut, from: Shortcut }
+
+/// Gives `shortcut` a key, after asking when another shortcut has it, as Photoshop does.
+fn State.assign(mut s: State, shortcut: Shortcut, key: str) {
+    s.recording = .None
+    for (_, other, _, _) in COMMANDS { if other != shortcut && s.key_of(other) == .Some(key.clone()) { return s.moving = .Some(Moving { key: key.clone(), to: shortcut, from: other }) } }
+    let _ = s.chosen.shortcuts.replace(shortcut.word(), .Some(key.clone()))
+}
+fn State.moved_key(mut s: State) {
+    if std.mem.replace(mut s.moving, .None) is .Some(m) {
+        let _ = s.chosen.shortcuts.replace(m.to.word(), .Some(m.key.clone()))
+        let _ = s.chosen.shortcuts.replace(m.from.word(), .None)
+    }
+}
+
+/// Each command's and tool's key. A click on a key records the next one pressed.
+fn State.keyboard(s: State, mut v: ui.View<Msg>) needs { native.C } {
+    let t = s.theme
+    v.row("find", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
+        v.col("line", ui.Box { w: .Fixed { pt: 256.0 }, h: .Hug }) { mut v => s.search(mut v, "settings.keyboard.search", false) }
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        let any = s.chosen.shortcuts.len() > 0
+        v.row("reset", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(t.input), bg: .Some(t.field()), hover_bg: if any { .Some(t.hover()) } else { .None }, opacity: if any { 1.0 } else { 0.5 } }) }) { mut v =>
+            if any { v.on_click(.ResetKeys) }
+            v.describe(if any { 0 } else { ui.DISABLED }, s.words.t("settings.keyboard.resetAll"))
+            v.text("label", s.words.t("settings.keyboard.resetAll"), ink(mut v, t.muted, medium(12.8)))
+        }
+    }
+    let needle = s.query.trim().lower()
+    let any = false
+    for section in SECTIONS {
+        let shown: Vec<Shortcut> = [own for (group, own, name, _) in COMMANDS if group == section && (s.words.t(name).lower().contains(needle) || s.shortcut(own).lower().contains(needle))]
+        if shown.len() == 0 { continue }
+        any = true
+        s.section(mut v, section, "") { mut v =>
+            for i in 0..shown.len() { s.setting(mut v, shown[i].name(), "", i == 0, false) { mut v => s.key_box(mut v, shown[i]) } }
+        }
+    }
+    if !any { v.text("none", s.words.t("settings.keyboard.noMatch"), ink(mut v, t.muted, font(12.0))) }
+}
+/// A shortcut's key, which a click records anew.
+priv fn State.key_box(s: State, mut v: ui.View<Msg>, own: Shortcut) {
+    let t = s.theme
+    let listening = s.recording == .Some(own)
+    let key = s.shortcut(own)
+    let label = if listening { s.words.t("settings.keyboard.press") } else if key == "" { s.words.t("settings.keyboard.none") } else { key }
+    let wide = (v.measure_text(label, font(12.0)) + 24.0).max(128.0)
+    v.row("key", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { radius: 8.0, border_w: if listening { 2.0 } else { 1.0 }, border: .Some(if listening { t.primary } else { t.input }), bg: .Some(t.field()), hover_bg: .Some(ui.Color.over_srgb(t.field(), t.fg, 0.03)) }) }) { mut v =>
+        v.text("text", label, ink(mut v, if listening || key == "" { t.muted } else { t.fg }, font(12.0)))
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button, .. } => if button is .Left { .Send(.Record(if listening { .None } else { .Some(own) })) } else { .Pass }
+            .Blur => if listening { .Send(.Record(.None)) } else { .Pass }
+            .Text { .. } if listening => if recorded(.Char { ch: 0 }, e) is .Some(key) { .Send(.Assign { shortcut: own, key }) } else { .Take }
+            .Key { key, .. } => {
+                if !listening { return if key is .Enter || key is .Space { .Send(.Record(.Some(own))) } else { .Pass } }
+                if key is .Tab { .Pass } else if key is .Escape { .Send(.Record(.None)) } else if recorded(key, e) is .Some(new) { .Send(.Assign { shortcut: own, key: new }) } else { .Take }
+            }
+            _ => .Pass
+        }
+    }
+    v.describe(if listening { ui.CHECKED } else { 0 }, "${s.words.t(own.name())}: $label")
+}
+/// Asks whether a key another shortcut has moves.
+fn State.ask_move(s: State, mut v: ui.View<Msg>, m: Moving) {
+    let key = s.shortcut(m.from)
+    s.ask(mut v, s.words.with("settings.keyboard.moveTitle", "key", key).replace("{{command}}", s.words.t(m.to.name())), s.words.with("settings.keyboard.moveDescription", "key", key).replace("{{holder}}", s.words.t(m.from.name())), s.words.t("settings.keyboard.move"), .MoveKey(false), .MoveKey(true))
+}

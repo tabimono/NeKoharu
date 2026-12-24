@@ -499,9 +499,9 @@ pub fn HostEvent.input(ev: ui.engine.HostEvent, pointer_x: f32, pointer_y: f32) 
             }
         }
     } else if ev.kind == ui.engine.EV_KEY && ev.a > 0 {
-        Option<ui.Input>.Some { value: ui.Input.Key { key: ui.engine.mac_key(ev.a), mods: ui.engine.mac_mods(ev.mods) } }
+        Option<ui.Input>.Some { value: ui.Input.Key { key: ui.engine.mac_key(ev.a), mods: ui.engine.mac_mods(ev.mods), shortcut: std.num.max(ev.b, 0).to_u32() } }
     } else if ev.kind == ui.engine.EV_TEXT && ev.b > 0 {
-        Option<ui.Input>.Some { value: ui.Input.Key { key: ui.engine.mac_key(ev.b), mods: ui.engine.mac_mods(ev.mods) } }
+        Option<ui.Input>.Some { value: ui.Input.Key { key: ui.engine.mac_key(ev.b), mods: ui.engine.mac_mods(ev.mods), shortcut: std.num.max(ev.a, 0).to_u32() } }
     } else if ev.kind == ui.engine.EV_HOTKEY {
         Option<ui.Input>.Some { value: ui.Input.Key { key: ui.KeyIn.Hotkey { id: ev.a.to_u32() } } }
     } else if ev.kind == ui.engine.EV_BLUR {

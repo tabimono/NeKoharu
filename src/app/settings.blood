@@ -1,11 +1,11 @@
 /// The settings, in the editor's place while they're open.
 namespace app
 
-@derive(Copy, Eq) enum Tab { Appearance, Canvas, Hardware, Pipeline, Providers, Typesetting }
+@derive(Copy, Eq) enum Tab { Appearance, Canvas, Keyboard, Hardware, Pipeline, Providers, Typesetting }
 /// A setting that's a number.
 @derive(Copy, Eq) enum Number { Dilation, Text, Onomatopoeia, Window }
 
-priv const TABS: [(Tab, str, Icon); 6] = [(Tab.Appearance, "appearance", Icon.Palette), (Tab.Canvas, "canvas", Icon.Pencil), (Tab.Hardware, "hardware", Icon.Gpu), (Tab.Pipeline, "pipeline", Icon.Cpu), (Tab.Providers, "providers", Icon.KeyRound), (Tab.Typesetting, "typesetting", Icon.Type)]
+priv const TABS: [(Tab, str, Icon); 7] = [(Tab.Appearance, "appearance", Icon.Palette), (Tab.Canvas, "canvas", Icon.Pencil), (Tab.Keyboard, "keyboard", Icon.Keyboard), (Tab.Hardware, "hardware", Icon.Gpu), (Tab.Pipeline, "pipeline", Icon.Cpu), (Tab.Providers, "providers", Icon.KeyRound), (Tab.Typesetting, "typesetting", Icon.Type)]
 priv const NAV: f32 = 256.0
 /// How long the settings wait for the next change before they're written.
 priv const SETTLE: std.time.Duration = std.time.millis(260)
@@ -30,6 +30,8 @@ fn State.on_settings(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.C
             s.choice = .None
             s.picking = .None
             s.draft = .None
+            s.query = ""
+            s.recording = .None
             s.commit(lanes, mut c)
             if tab is .None { s.store(lanes) }
             if s.settings_at is .None && tab is .Some(_) { s.relist(lanes) }
@@ -105,6 +107,10 @@ fn State.on_settings(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.C
             s.edited(mut c)
         }
         .Favorite(name) => if s.chosen.favorites.contains(name) { s.chosen.favorites.retain { f => f != name } } else { s.chosen.favorites.push(name) }
+        .Record(own) => s.recording = own
+        .Assign { shortcut, key } => s.assign(shortcut, key)
+        .ResetKeys => s.chosen.shortcuts = Map.new()
+        .MoveKey(sure) => if sure { s.moved_key() } else { s.moving = .None }
         .OnlyFavorites => {
             s.chosen.only_favorites = !s.chosen.only_favorites
             s.lit = .None
@@ -177,7 +183,7 @@ fn State.settings_page(s: State, mut v: ui.View<Msg>, tab: Tab) needs { native.C
                             v.text("title", s.words.t("settings.$key.title"), ink(mut v, t.fg, semibold(20.0)))
                             v.text_box("text", s.words.t("settings.$key.description"), .Fill, .Hug, ink(mut v, t.muted, font(12.0)))
                         }
-                        match tab { .Appearance => s.appearance(mut v), .Canvas => s.around(mut v), .Pipeline => s.stages(mut v), .Providers => s.providers(mut v), .Hardware => s.hardware(mut v), .Typesetting => s.typesetting(mut v) }
+                        match tab { .Appearance => s.appearance(mut v), .Canvas => s.around(mut v), .Keyboard => s.keyboard(mut v), .Pipeline => s.stages(mut v), .Providers => s.providers(mut v), .Hardware => s.hardware(mut v), .Typesetting => s.typesetting(mut v) }
                     }
                 }
             }

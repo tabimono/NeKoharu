@@ -71,6 +71,11 @@ enum Msg {
     GpuCard
     Favorite(str)
     OnlyFavorites
+    /// The shortcut whose key is recorded, or none; the key it gets; and whether a key another has moves.
+    Record(Option<Shortcut>)
+    Assign { shortcut: Shortcut, key: str }
+    MoveKey(bool)
+    ResetKeys
     /// A provider's key or address is typed; it's taken once the field is left, or on Enter.
     Type(Typed)
     Commit
@@ -194,6 +199,9 @@ struct State {
     styled: page.RendererConfig = page.RendererConfig {}
     script: str = "Latn"
     restoring: bool = false
+    /// The shortcut the next key pressed goes to, and a key that moves once the user agrees.
+    recording: Option<Shortcut> = .None
+    moving: Option<Moving> = .None
     /// The font families in alphabetical order, once they're asked for; or that they can't be listed.
     fonts: Vec<Listed> = []
     listing: bool = false
@@ -427,7 +435,7 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
             s.await_of(lanes, .Hardware, 1)
         }
         other => {
-            let own = other is .Settings(_) || other is .Drop(_) || other is .Light(_) || other is .Look(_) || other is .Script(_) || other is .Style { .. } || other is .Restore(_) || other is .Restored || other is .Favorite(_) || other is .OnlyFavorites || other is .Language(_) || other is .Around(_) || other is .Pipeline(_) || other is .Advanced || other is .Number { .. } || other is .Step { .. } || other is .Keep(_) || other is .Area { .. }
+            let own = other is .Settings(_) || other is .Drop(_) || other is .Light(_) || other is .Look(_) || other is .Script(_) || other is .Style { .. } || other is .Restore(_) || other is .Restored || other is .Favorite(_) || other is .OnlyFavorites || other is .Record(_) || other is .Assign { .. } || other is .MoveKey(_) || other is .ResetKeys || other is .Language(_) || other is .Around(_) || other is .Pipeline(_) || other is .Advanced || other is .Number { .. } || other is .Step { .. } || other is .Keep(_) || other is .Area { .. }
             let provider = other is .Type(_) || other is .Commit || other is .Forget(_) || other is .SignIn(_) || other is .SignOut(_) || other is .StopSignIn || other is .Browse(_)
             if own { s.on_settings(lanes, move other, mut c)? } else if provider { s.on_providers(lanes, move other, mut c) } else { s.on_canvas(move other, mut c)? }
         }

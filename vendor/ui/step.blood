@@ -49,6 +49,9 @@ pub enum KeyIn {
     Down
     F { n: u8 }
     Char { ch: u32 }
+    /// Only bound: the key as a shortcut names it, a letter by the one it types, or its key's on a US layout where that types
+    /// no Latin one, and any other key by what a US layout types there without Shift.
+    Shortcut { ch: u32 }
     Hotkey { id: u32 }
 }
 
@@ -99,7 +102,8 @@ pub enum Input {
     }
     /// A trackpad scroll: precise, rubber-banded past the ends, springing back.
     Pan { x: f32, y: f32, dy: f32 }
-    Key { key: ui.KeyIn, mods: ui.Mods = ui.Mods {} }
+    /// `shortcut` is the character `KeyIn.Shortcut` names the key by, or 0.
+    Key { key: ui.KeyIn, mods: ui.Mods = ui.Mods {}, shortcut: u32 = 0u32 }
     /// Active IME preedit updated in the focused field; an empty `text` clears composition.
     Preedit { text: str, cursor_start: u32 = 0u32, cursor_end: u32 = 0u32 }
     /// Committed text for the focused field (`composed` is true when IME preedit preceded it).
@@ -1987,7 +1991,7 @@ priv fn clone_input(ev: ui.Input) -> ui.Input {
         ui.Input.Up { x, y } => ui.Input.Up { x, y }
         ui.Input.Wheel { x, y, dy, dx, phase, momentum_phase, precise } => ui.Input.Wheel { x, y, dy, dx, phase, momentum_phase, precise }
         ui.Input.Pan { x, y, dy } => ui.Input.Pan { x, y, dy }
-        ui.Input.Key { key, mods } => ui.Input.Key { key, mods }
+        ui.Input.Key { key, mods, shortcut } => ui.Input.Key { key, mods, shortcut }
         ui.Input.Preedit { text, cursor_start, cursor_end } => ui.Input.Preedit { text: text.clone(), cursor_start, cursor_end }
         ui.Input.Commit { text, composed } => ui.Input.Commit { text: text.clone(), composed }
         ui.Input.Cancel => ui.Input.Cancel
@@ -2526,7 +2530,7 @@ fn route_input_after_prefix<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<
             arm_leave_if_drag_cleared(mut d, mut w, had_drag)
             apply_input_plan(mut d, mut w, move plan)
         }
-        ui.Input.Key { key, mods } => {
+        ui.Input.Key { key, mods, shortcut } => {
             if !(key is ui.KeyIn.Hotkey { .. }) && ui.bound_owned_key_slot(w, key, mods) is .None {
                 if focused_input_target(w) is .Some((tgt, rect)) {
                     w.input_stashed = .Some(clone_input(ev))
@@ -2536,7 +2540,7 @@ fn route_input_after_prefix<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<
                     } else {
                         ui.InputKind.Key { key, repeat: meta.repeat }
                     }
-                    return start_probe(mut d, mut w, tgt.owner.key, .Key, make_focus_ev(move kind, rect, mods, meta.time_ns))
+                    return start_probe(mut d, mut w, tgt.owner.key, .Key, ui.InputEvent { shortcut, ..make_focus_ev(move kind, rect, mods, meta.time_ns) })
                 }
             }
             let plan = ui.input_begin(mut w, ev, d.input_serial)
@@ -3782,6 +3786,12 @@ fn bound_key_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> Option<(u64, u3
     bound_scope_key_slot(w, key, mods)
 }
 
+/// `key`'s own binding, or the one of the shortcut it's named by.
+fn shortcut_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods, shortcut: u32) -> Option<(u64, u32)> {
+    if bound_key_slot(w, key, mods) is .Some(slot) { return .Some(slot) }
+    if shortcut == 0u32 { .None } else { bound_key_slot(w, .Shortcut { ch: shortcut }, mods) }
+}
+
 enum InputAction<Msg> {
     Done
     Send { msg: Msg }
@@ -4160,10 +4170,10 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
         }
         ui.Input.Wheel { x, y, dy } => (on_wheel(mut w, x, y, dy), .Done)
         ui.Input.Pan { x, y, dy } => (on_pan(mut w, x, y, dy), .Done)
-        ui.Input.Key { key, mods } => {
+        ui.Input.Key { key, mods, shortcut } => {
             let reveal = w.eph.pointer_focus
             w.eph.pointer_focus = false
-            let (kn, act): (ui.engine.FrameKind, InputAction<Msg>) = if bound_key_slot(w, key, mods) is .Some((b, i)) {
+            let (kn, act): (ui.engine.FrameKind, InputAction<Msg>) = if shortcut_slot(w, key, mods, shortcut) is .Some((b, i)) {
                 (.Idle, .Send { msg: w.bindings[b].msgs[i.to_u64()].clone() })
             } else {
                 own_key(mut w, key, mods)

@@ -591,7 +591,7 @@ UI_LINUX_INTERNAL uint32_t xkb_mods(struct xkb_state *st) {
 }
 
 static uint64_t toggle_fullscreen(LinuxShell *s);
-static void push_text(LinuxShell *s, uint32_t ch, uint32_t mods, uint64_t ts);
+static void push_text(LinuxShell *s, uint32_t ch, int32_t shortcut, uint32_t mods, uint64_t ts);
 
 // Dead keys and Compose sequences, from the locale's Compose table. EV_TEXT is Unicode in every
 // locale, so C and POSIX, like a locale with no table, use the en_US.UTF-8 one.
@@ -641,7 +641,7 @@ static bool compose_key(LinuxShell *s, xkb_keysym_t sym, uint32_t mods, bool is_
         len = ui_utf8_clamp((const uint8_t *)out, len, len);
         for (size_t i = 0u; i < len; i++) {
             if (((uint8_t)out[i] & 0xC0u) == 0x80u) continue;
-            push_text(s, ui_utf8_scalar_at((const uint8_t *)out, len, i), mods, ts);
+            push_text(s, ui_utf8_scalar_at((const uint8_t *)out, len, i), 0, mods, ts);
         }
     }
     if (status == XKB_COMPOSE_COMPOSED || status == XKB_COMPOSE_CANCELLED) compose_reset(s);
@@ -654,14 +654,25 @@ static inline uint32_t linux_key_event_mods(uint32_t mods, bool is_repeat) {
 }
 
 // Typed text: a character that is not text on the wire is dropped.
-static void push_text(LinuxShell *s, uint32_t ch, uint32_t mods, uint64_t ts) {
+static void push_text(LinuxShell *s, uint32_t ch, int32_t shortcut, uint32_t mods, uint64_t ts) {
     if (ch >= 32u && ch != 127u && (ch < 0xD800u || ch > 0xDFFFu) && (ch < 0xF700u || ch > 0xF8FFu) && ch <= 0x10FFFFu) {
-        push(s, (HostEvent){ .kind = EV_TEXT, .mods = mods, .b = (int32_t)ch, .t_ns = ts });
+        push(s, (HostEvent){ .kind = EV_TEXT, .mods = mods, .a = shortcut, .b = (int32_t)ch, .t_ns = ts });
     }
 }
 
-// One resolved keysym (with its Unicode scalar for plain text, or 0) as a HostEvent.
-UI_LINUX_INTERNAL void key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint32_t text_ch, bool is_repeat) {
+// The key as a shortcut names it: a letter by the one it types, or its key's on a US layout where that types no Latin one, and
+// any other key by what a US layout types there without Shift. 0 for the rest, a keypad's among them.
+static int32_t shortcut_key(xkb_keysym_t sym, uint32_t key) {
+    static const char us[] = "\0\0\0" "1234567890-=" "\0\0" "qwertyuiop[]" "\0\0" "asdfghjkl;'`" "\0" "\\zxcvbnm,./";
+    uint32_t typed = xkb_keysym_to_utf32(sym) | 32u;
+    if (typed >= 'a' && typed <= 'z') return (int32_t)typed;
+    if (key < 9u || key - 8u >= sizeof(us) - 2u) return 0;
+    int32_t own = us[key - 7u];
+    return own >= 'a' && own <= 'z' && typed < 128u ? 0 : own;
+}
+
+// One resolved keysym (with its Unicode scalar for plain text, or 0) of a key as a HostEvent.
+UI_LINUX_INTERNAL void key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint32_t text_ch, uint32_t key, bool is_repeat) {
     if (!s->xkb_st) return;
     uint32_t mods = xkb_mods(s->xkb_st);
     uint32_t ev_mods = linux_key_event_mods(mods, is_repeat);
@@ -681,10 +692,10 @@ UI_LINUX_INTERNAL void key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint
         // Ctrl or Super chords name the key as pressed, lowercase, so Ctrl+K is 'k' with or without Shift.
         uint32_t ch = xkb_keysym_to_utf32(sym);
         if (ch >= 'A' && ch <= 'Z') ch += 32u;
-        if (ch >= 32u && ch < 0xF700u) push(s, (HostEvent){ .kind = EV_KEY, .mods = ev_mods, .a = (int32_t)ch, .t_ns = ts });
+        if (ch >= 32u && ch < 0xF700u) push(s, (HostEvent){ .kind = EV_KEY, .mods = ev_mods, .a = (int32_t)ch, .b = shortcut_key(sym, key), .t_ns = ts });
     } else {
         // The character with Shift and Alt applied; a key that types nothing is not text.
-        push_text(s, text_ch, ev_mods, ts);
+        push_text(s, text_ch, shortcut_key(sym, key), ev_mods, ts);
     }
 }
 
@@ -692,7 +703,7 @@ UI_LINUX_INTERNAL void key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint
 UI_LINUX_INTERNAL void key_down_repeat(LinuxShell *s, uint32_t key, bool is_repeat) {
     if (!s->xkb_st) return;
     xkb_keysym_t sym = xkb_state_key_get_one_sym(s->xkb_st, key);
-    key_down_sym_repeat(s, sym, xkb_state_key_get_utf32(s->xkb_st, key), is_repeat);
+    key_down_sym_repeat(s, sym, xkb_state_key_get_utf32(s->xkb_st, key), key, is_repeat);
 }
 
 UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {

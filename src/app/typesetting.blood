@@ -248,6 +248,7 @@ fn State.pick_font(s: State, mut v: ui.View<Msg>, kernel: scene.Kernel) needs { 
     let t = s.theme
     let own = s.face(kernel).family
     s.search(mut v, "fontPicker.search", true)
+    rule(mut v, t, "under", false)
     if kernel != .Antique {
         let on = own is .None
         v.row("fallback", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: if on { .Some(t.accent) } else { .None }, hover_bg: .Some(if on { t.accent } else { t.hover() }) }) }) { mut v =>

@@ -19,6 +19,8 @@ fn Around.name(a: Around) -> str { match a { .Default => "default", .Black => "b
     /// The font families starred, by the name they're matched by, and whether the font list shows only them.
     favorites: Vec<str> = []
     only_favorites: bool = false
+    /// The keys given in place of the shortcuts' own, by their names; none where another shortcut took it.
+    shortcuts: Map<str, Option<str>> = Map.new()
     stages: Vec<pipeline.Stage> = [.Detect, .Recognize, .Inpaint, .Translate]
 }
 

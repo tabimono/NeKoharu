@@ -1705,6 +1705,8 @@ pub struct InputEvent {
     pub rect: ui.Rect
     pub mods: ui.Mods
     pub time_ns: u64
+    /// The character `KeyIn.Shortcut` names a key by, or 0.
+    pub shortcut: u32 = 0u32
 }
 
 /// Attaches a raw input handler to the node just closed in the current `View.scope`, containers

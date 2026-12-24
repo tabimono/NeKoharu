@@ -185,10 +185,12 @@ priv fn State.list(s: State, mut v: ui.View<Msg>, key: str, none: str, rows: Vec
 /// The model picker, and the one of languages, in the menu or list that shows it.
 fn State.pick_model(s: State, mut v: ui.View<Msg>) {
     s.search(mut v, "modelPicker.search", false)
+    rule(mut v, s.theme, "under", false)
     s.list(mut v, "list", "modelPicker.noResults", s.models(), LIST)
 }
 fn State.pick_language(s: State, mut v: ui.View<Msg>) {
     s.search(mut v, "outputPicker.search", false)
+    rule(mut v, s.theme, "under", false)
     s.list(mut v, "list", "outputPicker.noResults", s.languages(), LIST)
 }
 
@@ -202,7 +204,6 @@ fn State.search(s: State, mut v: ui.View<Msg>, label: str, starred: bool) {
         if s.query != "" { icon_button(mut v, t, "clear", .X, s.words.t("common.clearSearch"), 24.0, false, t.muted, .Query("")) }
         if starred { s.star(mut v, "favorites", 14.0, 24.0, s.words.t("fontPicker.favoritesOnly"), s.chosen.only_favorites, .OnlyFavorites) }
     }
-    rule(mut v, t, "under", false)
 }
 /// The search line, which takes the keys when its picker opens.
 fn query_id() -> ui.Id { ui.key("root").child("choices").child("place").child("card").child("search").child("query") }
