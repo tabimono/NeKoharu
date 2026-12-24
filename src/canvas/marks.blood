@@ -1,0 +1,84 @@
+/// The canvas's own drawing over the page. Lines keep their width on screen at any zoom.
+namespace canvas
+
+/// An overflow mark's side, in points.
+const OVERFLOW: f64 = 10.0
+
+const WHITE: scene.Rgba = scene.Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+
+/// A line `width` output pixels wide between two of them, its ends square.
+priv fn line(a: geom.Point, b: geom.Point, width: f64, color: scene.Rgba) -> page.Overlay {
+    let along = a.to(b)
+    let map = geom.Affine.translate(a.x, a.y).after(geom.Affine.rotate(along.y.atan2(along.x)))
+    let half = width * 0.5
+    .Bar { rect: geom.Rect { x0: 0.0 - half, y0: 0.0 - half, x1: along.length() + half, y1: half }, map, color }
+}
+
+/// Where a line of `width` pixels through `at` covers whole ones.
+priv fn sharp(at: geom.Point, width: f64) -> geom.Point {
+    let half = width * 0.5
+    geom.Point { x: (at.x - half).round() + half, y: (at.y - half).round() + half }
+}
+
+/// `box`'s edge through `map`, onto the output's pixels.
+pub fn outlined(box: geom.Rect, map: scene.Projection, width: f64, color: scene.Rgba, mut out: Vec<page.Overlay>) {
+    let c = box.corners()
+    for i in 0..4 {
+        let .Some(a) = map.map(c[i]) else { continue }
+        let .Some(b) = map.map(c[if i == 3 { 0 } else { i + 1 }]) else { continue }
+        out.push(line(sharp(a, width), sharp(b, width), width, color))
+    }
+}
+
+/// Photoshop's overflow mark, a plus in a hollow square, on a frame's corner at `at`.
+pub fn overflow(at: geom.Point, scale: f64, color: scene.Rgba, mut out: Vec<page.Overlay>) {
+    let half = (OVERFLOW * scale * 0.5).round()
+    let own = sharp(at, scale)
+    let box = geom.Rect { x0: own.x - half, y0: own.y - half, x1: own.x + half, y1: own.y + half }
+    out.push(.Bar { rect: box, map: geom.Affine {}, color: WHITE })
+    outlined(box, scene.Projection {}, scale, color, mut out)
+    let arm = half * 0.6
+    out.push(line(geom.Point { x: own.x - arm, y: own.y }, geom.Point { x: own.x + arm, y: own.y }, scale, color))
+    out.push(line(geom.Point { x: own.x, y: own.y - arm }, geom.Point { x: own.x, y: own.y + arm }, scale, color))
+}
+
+priv fn faint(c: scene.Rgba, by: f32) -> scene.Rgba { scene.Rgba { a: c.a * by, ..c } }
+
+/// What typing shows, through `to_output`: the selection under the glyphs, the text, its frame, the input method's
+/// composition underlined where a tenth of the line is left, and the caret while it `blinks` on.
+pub fn Typing.marks(t: Typing, to_output: geom.Affine, scale: f64, color: scene.Rgba, blinks: bool) -> Vec<page.Overlay> {
+    let out: Vec<page.Overlay> = []
+    let map = scene.Projection.of(to_output).after(t.base.transform)
+    for box in t.highlight() { filled(box, map, faint(color, 0.3), mut out) }
+    if !t.lettering.empty { out.push(.Text { set: t.lettering.layout.clone(), map, key: t.key }) }
+    outlined(t.lettering.layout.frame, map, scale, color, mut out)
+    for box in t.composing() {
+        let (a, b) = if t.vertical() {
+            let x = box.x1 - box.width() * 0.1
+            (geom.Point { x, y: box.y0 }, geom.Point { x, y: box.y1 })
+        } else {
+            let y = box.y1 - box.height() * 0.1
+            (geom.Point { x: box.x0, y }, geom.Point { x: box.x1, y })
+        }
+        if map.map(a) is .Some(p) && map.map(b) is .Some(q) { out.push(line(p, q, scale, color)) }
+    }
+    if blinks {
+        let (a, b) = t.caret()
+        if map.map(a) is .Some(p) && map.map(b) is .Some(q) { out.push(line(sharp(p, scale), sharp(q, scale), scale, color)) }
+    }
+    out
+}
+
+/// `box` through `map`: under a perspective, in strips that each nearly keep their shape.
+priv fn filled(box: geom.Rect, map: scene.Projection, color: scene.Rgba, mut out: Vec<page.Overlay>) {
+    if map.affine() is .Some(m) { return out.push(.Bar { rect: box, map: m, color }) }
+    let n: u64 = 24
+    for i in 0..n {
+        let (x0, x1) = (box.x0 + box.width() * i.to_f64() / n.to_f64(), box.x0 + box.width() * (i + 1).to_f64() / n.to_f64())
+        let .Some(a) = map.map(geom.Point { x: x0, y: box.y0 }) else { continue }
+        let .Some(b) = map.map(geom.Point { x: x1, y: box.y0 }) else { continue }
+        let .Some(c) = map.map(geom.Point { x: x0, y: box.y1 }) else { continue }
+        let (u, v) = (a.to(b), a.to(c))
+        out.push(.Bar { rect: geom.Rect.sized(0.0, 0.0, 1.0, 1.0), map: geom.Affine { a: u.x, b: u.y, c: v.x, d: v.y, e: a.x, f: a.y }, color })
+    }
+}

@@ -1,0 +1,12 @@
+/// The page on screen: where it shows, what a press picks on it, and typing into its texts. It knows no window.
+Package {
+    name: "canvas"
+    caps: [.Fs, .Clock, .Random]
+    deps: [
+        Dep { name: "geom" },
+        Dep { name: "native", allow_ffi: true },
+        Dep { name: "page", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "scene", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+    ]
+    batches: [Batch { name: "canvas", include: ["src/canvas/*.blood"] }]
+}

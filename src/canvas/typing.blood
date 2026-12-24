@@ -1,0 +1,299 @@
+/// Typing into a text on the canvas, as Photoshop's Type tool does: the text as typed, its caret and selection, the style held
+/// for what's typed next, and the input method's composition. Leaving commits it as one step. Offsets are UTF-8 offsets.
+namespace canvas
+
+@derive(Copy, Eq) pub enum Way { Forward, Back }
+/// What a step or a deletion takes at once.
+@derive(Copy, Eq) pub enum Unit { Grapheme, Word }
+/// What Home and End go to the ends of.
+@derive(Copy, Eq) pub enum Scope { Line, Text }
+
+/// The content and selection at a step of Undo or Redo while typing.
+priv struct Held { content: scene.RichText, caret: u64, anchor: u64 }
+
+/// A change typing repeats, which undoes as one while it runs on.
+@derive(Copy, Eq) enum Run { Insert, Delete }
+
+/// The input method's text while it composes, and where its own caret is.
+struct Composition { text: str, caret: u64 }
+
+pub struct Typing {
+    /// The text layer typed into, or the block whose translation.
+    pub layer: scene.Id
+    /// The text typed into: its frame, transform and style. Its content is `content`.
+    base: scene.Text
+    /// The content as typing found it, so leaving it unchanged commits nothing.
+    priv original: scene.RichText
+    pub content: scene.RichText
+    priv caret: u64 = 0
+    priv anchor: u64 = 0
+    /// The marks the next character typed takes, set at the caret.
+    priv held: Option<scene.CharStyle> = .None
+    priv composition: Option<Composition> = .None
+    /// Where moving up and down keeps the caret along the lines.
+    priv goal: Option<f32> = .None
+    priv undone: Vec<Held> = []
+    priv redone: Vec<Held> = []
+    /// The change made last, while the caret hasn't moved since.
+    priv run: Option<Run> = .None
+    /// Bumped by every change it shows, which its caret then shows from.
+    pub version: u64 = 0
+    lettering: page.Lettering
+    /// Names the shown text among all drawn.
+    key: scene.Hash
+}
+
+/// Types into `text`, which `layer` letters.
+pub fn Typing.start(mut lib: page.Library, meta: scene.Meta, layer: scene.Id, text: scene.Text) -> Typing needs { native.C } fails { native.Failed } {
+    Typing { layer, base: text.clone(), original: text.content.clone(), content: text.content.clone(), lettering: page.lettering(mut lib, meta, text)?, key: named(meta, text) }
+}
+
+priv fn named(meta: scene.Meta, text: scene.Text) -> scene.Hash { scene.Hash.of("typed ${std.json.encode(text)} ${std.json.encode(meta)}") }
+
+pub fn Typing.vertical(t: Typing) -> bool { t.base.direction is .Vertical }
+
+/// The selected range, in order.
+pub fn Typing.selected(t: Typing) -> scene.Range { scene.Range { from: std.num.min(t.caret, t.anchor), to: std.num.max(t.caret, t.anchor) } }
+
+/// The caret, across its line, in the text's own coordinates.
+pub fn Typing.caret(t: Typing) -> (geom.Point, geom.Point) { t.lettering.caret(t.caret + if t.composition is .Some(c) { c.caret } else { 0 }) }
+
+/// Where the caret is on the page, for the input method's window.
+pub fn Typing.caret_box(t: Typing) -> Option<geom.Rect> {
+    let (a, b) = t.caret()
+    .Some(geom.Rect.of(t.base.transform.map(a)?, t.base.transform.map(b)?))
+}
+
+fn Typing.highlight(t: Typing) -> Vec<geom.Rect> { if t.composition is .Some(_) { [] } else { t.lettering.selection(t.selected()) } }
+
+fn Typing.composing(t: Typing) -> Vec<geom.Rect> {
+    let .Some(c) = t.composition else { return [] }
+    t.lettering.selection(scene.Range { from: t.caret, to: t.caret + c.text.len() })
+}
+
+/// Whether `at`, on the page, lies on the text, within `slack` page pixels of its frame.
+pub fn Typing.covers(t: Typing, at: geom.Point, slack: f64) -> bool {
+    let .Some(own) = t.local(at) else { return false }
+    let set: view page.Layout = t.lettering.layout
+    set.frame.union(set.bounds).inflate(slack, slack).contains(own)
+}
+
+/// A page point in the text's own coordinates; `None` past its horizon.
+priv fn Typing.local(t: Typing, at: geom.Point) -> Option<geom.Point> { t.base.transform.inverse()?.map(at) }
+
+/// The text as it shows: with the composition at the caret.
+priv fn Typing.shown(t: Typing) -> scene.Text {
+    let content = if t.composition is .Some(c) { t.content.spliced(scene.Range { from: t.caret, to: t.caret }, c.text, t.marks_held()) } else { t.content.clone() }
+    scene.Text { content, ..t.base.clone() }
+}
+
+/// Lays the shown text out again after a change.
+priv fn Typing.relay(mut t: Typing, mut lib: page.Library, meta: scene.Meta) needs { native.C } fails { native.Failed } {
+    let shown = t.shown()
+    t.lettering = page.lettering(mut lib, meta, shown)?
+    t.key = named(meta, shown)
+    t.touch()
+}
+
+/// Marks a change the caret shows from, which ends a run of typing or deleting.
+priv fn Typing.touch(mut t: Typing) {
+    t.run = .None
+    t.version += 1
+}
+
+/// Keeps the content and selection for Undo before a change, unless it goes on the run the last one started, as a word typed
+/// or deleted undoes at once.
+priv fn Typing.keep(mut t: Typing, run: Option<Run>) {
+    if run is .None || run != t.run { t.undone.push(Held { content: t.content.clone(), caret: t.caret, anchor: t.anchor }) }
+    t.redone.clear()
+}
+
+/// Takes the text back to before its last change while typing, or forward to after the last one undone.
+pub fn Typing.retrace(mut t: Typing, mut lib: page.Library, meta: scene.Meta, way: Way) needs { native.C } fails { native.Failed } {
+    t.settle()
+    let now = Held { content: t.content.clone(), caret: t.caret, anchor: t.anchor }
+    let step = if way is .Back { t.undone.try_pop() } else { t.redone.try_pop() }
+    let .Some(to) = step else { return }
+    if way is .Back { t.redone.push(now) } else { t.undone.push(now) }
+    t.content = to.content
+    t.caret = to.caret
+    t.anchor = to.anchor
+    t.held = .None
+    t.goal = .None
+    t.relay(mut lib, meta)?
+}
+
+/// The marks a character typed now takes: what the caret holds, the first selected character's, or the one's before the caret.
+priv fn Typing.marks_held(t: Typing) -> scene.CharStyle {
+    if t.held is .Some(marks) { return marks.clone() }
+    let range = t.selected()
+    let at = range.from
+    // Past the first selected character's first byte, which is within it whatever its length.
+    if !range.is_empty() { at += 1 }
+    t.content.marks_at(at)
+}
+
+/// Types `text` over the selection.
+pub fn Typing.insert(mut t: Typing, mut lib: page.Library, meta: scene.Meta, text: str) needs { native.C } fails { native.Failed } {
+    t.keep(.Some(.Insert))
+    let range = t.selected()
+    let marks = t.marks_held()
+    t.content = t.content.spliced(range, text, marks)
+    t.caret = range.from + text.len()
+    t.anchor = t.caret
+    t.held = .None
+    t.goal = .None
+    t.relay(mut lib, meta)?
+    t.run = .Some(.Insert)
+}
+
+/// Deletes the selection, or with none, the `unit` beside the caret.
+pub fn Typing.delete(mut t: Typing, mut lib: page.Library, meta: scene.Meta, way: Way, unit: Unit) needs { native.C } fails { native.Failed } {
+    let range = t.selected()
+    if range.is_empty() {
+        let to = t.beside(way, unit)?
+        range = scene.Range { from: std.num.min(t.caret, to), to: std.num.max(t.caret, to) }
+    }
+    t.remove(mut lib, meta, range)?
+}
+
+/// Takes `range` out of the text; an empty one leaves it as it is.
+pub fn Typing.remove(mut t: Typing, mut lib: page.Library, meta: scene.Meta, range: scene.Range) needs { native.C } fails { native.Failed } {
+    if range.is_empty() { return }
+    t.keep(.Some(.Delete))
+    t.content = t.content.spliced(range, "", scene.CharStyle {})
+    t.caret = range.from
+    t.anchor = range.from
+    t.goal = .None
+    t.relay(mut lib, meta)?
+    t.run = .Some(.Delete)
+}
+
+/// Puts the caret at `offset`, moving only the caret when `extend`, so the selection runs from where it was anchored.
+priv fn Typing.place(mut t: Typing, offset: u64, extend: bool) {
+    t.caret = offset
+    if !extend { t.anchor = offset }
+    t.held = .None
+    t.touch()
+}
+
+/// The offset a `unit` from the caret.
+priv fn Typing.beside(t: Typing, way: Way, unit: Unit) -> u64 needs { native.C } fails { native.Failed } {
+    let text = t.content.text()
+    match unit {
+        .Grapheme => {
+            let out = if way is .Forward { text.len() } else { 0 }
+            for at in native.boundaries(text, .Grapheme)? {
+                if way is .Forward && at > t.caret { return at }
+                if way is .Back && at < t.caret { out = at }
+            }
+            out
+        }
+        .Word => {
+            let (from, back): (u64, u64) = (0, 0)
+            for (end, word) in native.words(text)? {
+                if word && way is .Forward && end > t.caret { return end }
+                if word && from < t.caret { back = from }
+                from = end
+            }
+            if way is .Forward { text.len() } else { back }
+        }
+    }
+}
+
+/// The caret a `unit` on through the text, or back. Without Shift, an arrow first collapses a selection to its side.
+pub fn Typing.step(mut t: Typing, way: Way, unit: Unit, extend: bool) needs { native.C } fails { native.Failed } {
+    let range = t.selected()
+    let to = if extend || range.is_empty() { t.beside(way, unit)? } else if way is .Forward { range.to } else { range.from }
+    t.goal = .None
+    t.place(to, extend)
+}
+
+/// The caret a line on, or back, keeping its place along the lines; at the last line or the first, to the text's end or start.
+pub fn Typing.line(mut t: Typing, way: Way, extend: bool) {
+    let along = t.goal ?? t.lettering.along(t.caret)
+    t.goal = .Some(along)
+    let line = t.lettering.line(t.caret)
+    let to = if way is .Forward {
+        if line + 1 < t.lettering.lines() { t.lettering.nearest(line + 1, along) } else { t.content.text().len() }
+    } else if line > 0 { t.lettering.nearest(line - 1, along) } else { 0 }
+    t.place(to, extend)
+}
+
+/// The caret to the end of `scope`, or back to its start.
+pub fn Typing.edge(mut t: Typing, way: Way, scope: Scope, extend: bool) {
+    let range = if scope is .Text { scene.Range { from: 0, to: t.content.text().len() } } else { t.lettering.line_text(t.lettering.line(t.caret)) }
+    t.goal = .None
+    t.place(if way is .Forward { range.to } else { range.from }, extend)
+}
+
+pub fn Typing.select_all(mut t: Typing) {
+    t.anchor = 0
+    t.goal = .None
+    t.place(t.content.text().len(), true)
+}
+
+pub fn Typing.selected_text(t: Typing) -> str {
+    let range = t.selected()
+    t.content.text()[range.from..range.to].clone()
+}
+
+/// A press at `at`, on the page: the caret there, the selection out to it when `extend`, or what Photoshop's Type tool selects
+/// at more clicks: the word there at two, its line at three, and its paragraph at four.
+pub fn Typing.press(mut t: Typing, mut lib: page.Library, meta: scene.Meta, at: geom.Point, extend: bool, clicks: u32) needs { native.C } fails { native.Failed } {
+    if t.composition is .Some(_) {
+        t.settle()
+        t.relay(mut lib, meta)?
+    }
+    let offset = t.offset(at)
+    t.goal = .None
+    if clicks < 2 { return t.place(offset, extend) }
+    let text = t.content.text()
+    let range = scene.Range { from: offset, to: offset }
+    if clicks == 2 {
+        let from: u64 = 0
+        for (end, _) in native.words(text)? {
+            if offset >= from && (offset < end || end == text.len()) { range = scene.Range { from, to: end } }
+            from = end
+        }
+    } else if clicks == 3 { range = t.lettering.line_text(t.lettering.line(offset)) } else {
+        let bytes: [u8] = text
+        while range.from > 0 && bytes[range.from - 1] != '\n' { range.from -= 1 }
+        while range.to < bytes.len() && bytes[range.to] != '\n' { range.to += 1 }
+    }
+    t.anchor = range.from
+    t.place(range.to, true)
+}
+
+/// The pointer that pressed on the text moved to `at` on the page: the selection runs out to it.
+pub fn Typing.follow(mut t: Typing, at: geom.Point) {
+    let offset = t.offset(at)
+    if offset != t.caret { t.place(offset, true) }
+}
+
+/// The offset nearest a page point; the caret's own past the horizon.
+priv fn Typing.offset(t: Typing, at: geom.Point) -> u64 { if t.local(at) is .Some(own) { t.lettering.hit(own) } else { t.caret } }
+
+/// The input method's text as it composes, empty when it stops; it replaces the selection.
+pub fn Typing.compose(mut t: Typing, mut lib: page.Library, meta: scene.Meta, text: str, caret: u64) needs { native.C } fails { native.Failed } {
+    if text.len() == 0 && t.composition is .None { return }
+    if text.len() > 0 && t.composition is .None { t.remove(mut lib, meta, t.selected())? }
+    t.composition = if text.len() == 0 { .None } else { .Some(Composition { text: text.clone(), caret: std.num.min(caret, text.len()) }) }
+    t.relay(mut lib, meta)?
+}
+
+/// Types what the input method composed, as a press or leaving it does.
+priv fn Typing.settle(mut t: Typing) {
+    let .Some(c) = std.mem.replace(mut t.composition, .None) else { return }
+    t.keep(.Some(.Insert))
+    let marks = t.marks_held()
+    t.content = t.content.spliced(scene.Range { from: t.caret, to: t.caret }, c.text, marks)
+    t.caret += c.text.len()
+    t.anchor = t.caret
+}
+
+/// What was typed; `None` when nothing changed.
+pub fn Typing.finished(mut t: Typing) -> Option<scene.RichText> {
+    t.settle()
+    if t.content == t.original { .None } else { .Some(t.content.clone()) }
+}

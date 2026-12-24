@@ -1,0 +1,46 @@
+/// The camera, and typing.
+namespace canvas
+
+test "a zoom keeps the point under the pointer" {
+    let v = View { width: 1000.0, height: 800.0, zoom: 1.0, x: 50.0, y: 30.0, page: scene.Size { width: 2000, height: 3000 } }
+    let at = geom.Point { x: 400.0, y: 300.0 }
+    let before = v.to_page(at)
+    v.zoom_by(at, 2.0)
+    assert v.zoom == 2.0 && v.to_page(at).to(before).length() < 1.0
+    v.zoom_by(at, 1.0e6)
+    assert v.zoom == CLOSEST
+}
+
+test "some of the page stays in view" {
+    let v = View { width: 1000.0, height: 800.0, scale: 1.5, page: scene.Size { width: 2000, height: 3000 }, zoom: 1.0 }
+    v.pan(5000.0, -9000.0)
+    assert v.x == 1000.0 - 150.0 && v.y == 150.0 - 3000.0
+}
+
+test "typing edits and undoes by runs" {
+    provide { native.C } {
+        let lib = page.Library.open()?
+        let meta = scene.Meta {}
+        let text = scene.Text { content: scene.RichText.plain("Hello wide world"), frame: .Box { bounds: scene.Bounds { x: 0.0, y: 0.0, width: 300.0, height: 200.0 }, fit: .None, anchor: .Center } }
+        let t = Typing.start(mut lib, meta, scene.Id.parse("01890a5d-ac96-774b-bcce-b302099a8057")?, text)?
+        t.edge(.Forward, .Text, false)
+        for letter in ["!", "?"] { t.insert(mut lib, meta, letter)? }
+        assert t.content.text() == "Hello wide world!?"
+        t.delete(mut lib, meta, .Back, .Word)?
+        assert t.content.text() == "Hello wide "
+        t.retrace(mut lib, meta, .Back)?
+        t.retrace(mut lib, meta, .Back)?
+        assert t.content.text() == "Hello wide world"
+        assert t.finished() is .None
+        t.retrace(mut lib, meta, .Forward)?
+        t.compose(mut lib, meta, "にほ", 6)?
+        assert t.content.text() == "Hello wide world!?"
+        assert (t.finished() ?? scene.RichText {}).text() == "Hello wide world!?にほ"
+        t.edge(.Back, .Text, false)
+        t.step(.Forward, .Word, true)?
+        assert t.selected_text() == "Hello"
+        t.line(.Forward, false)
+        t.line(.Back, false)
+        assert t.selected_text() == ""
+    }
+}

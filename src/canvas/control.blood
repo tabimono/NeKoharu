@@ -1,0 +1,71 @@
+/// A layer as the canvas hits and outlines it.
+namespace canvas
+
+/// `local`, in the layer's own coordinates, through `transform` onto the page.
+@derive(Copy, Eq) pub struct Control {
+    pub layer: scene.Id
+    pub kind: scene.Kind
+    pub local: geom.Rect
+    pub transform: scene.Projection
+    pub locked: bool
+    /// Whether a press on the canvas picks it: a block's clean-up is picked only from Layers.
+    pub picks: bool = true
+    /// Whether its text runs past its frame.
+    pub overflows: bool = false
+}
+
+pub fn Control.contains(c: Control, at: geom.Point) -> bool {
+    let .Some(back) = c.transform.inverse() else { return false }
+    let .Some(own) = back.map(at) else { return false }
+    own.x >= c.local.x0 && own.x <= c.local.x1 && own.y >= c.local.y0 && own.y <= c.local.y1
+}
+
+pub fn Control.bounds(c: Control) -> Option<geom.Rect> { c.transform.map_rect(c.local) }
+
+/// What the canvas shows of `on`, bottom first: hidden layers draw nothing to hit, and a locked one locks what's in it.
+pub fn controls(r: page.Renderer, frame: page.Frame, on: scene.Page) -> Vec<Control> {
+    let out: Vec<Control> = []
+    walk(r, frame, on.layers, false, mut out)
+    out
+}
+
+priv fn walk(r: page.Renderer, frame: page.Frame, layers: Vec<scene.Layer>, locked: bool, mut out: Vec<Control>) {
+    for layer in layers {
+        if !layer.head.visible { continue }
+        let locked = locked || layer.head.locked
+        let (id, kind) = (layer.head.id, layer.kind())
+        let drawn = r.extent(frame, id)
+        match layer.content {
+            .Text(t) => letters(id, kind, t.view(), drawn, locked, mut out)
+            .Block(b) => {
+                let own = b.view()
+                let head: view scene.Head = own.cleanup.head
+                if r.extent(frame, head.id) is .Some(e) { out.push(Control { layer: head.id, kind: .Raster, local: e.box, transform: scene.Projection {}, locked: locked || head.locked, picks: false }) }
+                if own.translation.get() is .Some(t) { letters(id, kind, t, drawn, locked, mut out) } else { letters(id, kind, own.source, .None, locked, mut out) }
+            }
+            .Image(i) => if drawn is .Some(e) { out.push(Control { layer: id, kind, local: e.box, transform: scene.Projection.of(i.transform.map), locked }) }
+            .Shape(_) => if drawn is .Some(e) { out.push(Control { layer: id, kind, local: e.box, transform: scene.Projection {}, locked }) }
+            .Raster(p) => if drawn is .Some(e) { out.push(Control { layer: id, kind, local: e.box, transform: scene.Projection.of(geom.Affine.translate(p.offset.x.to_f64(), p.offset.y.to_f64())), locked }) }
+            _ => ()
+        }
+        walk(r, frame, layer.children, locked, mut out)
+    }
+}
+
+/// A text's control: the box it laid out in, or its frame's for one that drew nothing.
+priv fn letters(id: scene.Id, kind: scene.Kind, text: scene.Text, drawn: Option<page.Extent>, locked: bool, mut out: Vec<Control>) {
+    let box = if drawn is .Some(e) { Option.Some(e.box) } else { text.frame_rect() }
+    let .Some(local) = box else { return }
+    if local.is_empty() { return }
+    out.push(Control { layer: id, kind, local, transform: text.transform, locked, overflows: if drawn is .Some(e) { e.overflowed } else { false } })
+}
+
+/// The topmost of `all` a press at `at` picks: a raster only where it has a pixel, so the repairs on a page's bottom raster
+/// don't take a press on the art between them.
+pub fn hit(r: page.Renderer, frame: page.Frame, all: Vec<Control>, at: geom.Point) -> Option<Control> {
+    for i in 0..all.len() {
+        let c = all[all.len() - 1 - i]
+        if c.picks && !c.locked && c.contains(at) && (c.kind != .Raster || r.paints(frame, c.layer, at)) { return .Some(c) }
+    }
+    .None
+}
