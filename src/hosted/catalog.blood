@@ -1,6 +1,11 @@
 /// The providers, by rig's names, and what each of their models is known to take, as rig 0.48.0-rc.3's catalog has it.
 namespace hosted
 
+/// Whether there is a provider `vendor`.
+pub fn known(vendor: str) -> bool {
+    for own in VENDORS { if own == vendor { return true } }
+    false
+}
 pub const VENDORS: [str; 26] = [
     "openai", "anthropic", "gcp.gemini", "xai", "deepseek", "minimax", "moonshot", "zai", "mistral", "xiaomimimo", "cohere", "openrouter", "opencode",
     "opencode-go", "groq", "together", "huggingface", "venice", "doubleword", "chatgpt", "copilot", "grok", "antigravity", "ollama", "lmstudio", "openai-compatible"

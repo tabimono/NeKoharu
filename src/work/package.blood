@@ -2,8 +2,10 @@
 /// models work on, which take a page's stage at a time and answer the ops that write it.
 Package {
     name: "work"
-    caps: [.Fs, .Clock, .Random, .Env]
+    caps: [.Fs, .Clock, .Random, .Env, .Net]
     deps: [
+        Dep { name: "accounts", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Net] },
+        Dep { name: "hosted", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "imports", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "inpaint", allow_ffi: true },
         Dep { name: "layout", allow_ffi: true },

@@ -1,5 +1,5 @@
-/// llama.cpp's models: translation, and the recognizer that's a language model. Both stay loaded side by side while the
-/// settings use them.
+/// Language models: translation, and the recognizer that's one. llama.cpp's stay loaded side by side while the settings use
+/// them; the providers' are asked over the network.
 namespace work
 
 struct Words {
@@ -12,12 +12,20 @@ struct Words {
     /// Of the project translated last.
     conversation: pipeline.Conversation = pipeline.Conversation {}
     project: Option<scene.Id> = .None
+    /// One once a provider was asked, and the tokens the models asked hold, by where they are.
+    reach: Vec<Reach> = []
+    limits: Vec<(str, Option<i64>)> = []
 }
+/// What the providers are asked with.
+struct Reach { net: native.Net, catalog: hosted.Catalog }
+fn Reach.new() -> Reach needs { native.C } fails { native.Failed } { Reach { net: native.Net.open(), catalog: hosted.Catalog.load()? } }
 
 /// The provider of the models that run here.
 priv const KOHARU: str = "koharu/"
 
-fn Words.settle(mut w: Words, config: Option<pipeline.PipelineConfig>) needs { native.Llama } {
+fn Words.settle(mut w: Words, config: Option<pipeline.PipelineConfig>) needs { native.Llama, native.C } {
+    w.limits.clear()
+    if config is .None { while w.reach.try_pop() is .Some(r) { r.net.close() } }
     let kept: Vec<(str, bool, llm.Local)> = []
     while move w.models.try_pop() is .Some((name, eyes, local)) {
         let used = config is .Some(c) && (if name == "$KOHARU${pipeline.PADDLE}" { c.recognizer.model == .PaddleOcrVl } else { name == c.translator.model && eyes == c.translator.vision })
@@ -30,7 +38,6 @@ fn Words.settle(mut w: Words, config: Option<pipeline.PipelineConfig>) needs { n
 /// and with `eyes` its projector, if it reads images: where it is in `models`.
 priv fn Words.model(mut w: Words, l: Lanes, mut store: runtime.Store, job: Job, reference: str, eyes: bool, room: i64) -> u64 needs { native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
     for i in 0..w.models.len() { if w.models[i].0 == reference && w.models[i].1 == eyes { return i } }
-    if !reference.starts_with(KOHARU) { fail native.Failed { code: 1, message: "$reference doesn't run in this version yet" } }
     let own = reference[KOHARU.len()..reference.len()].clone()
     let named = own.split(":")
     let size = if named.len() > 1 { named[1].clone() } else { "" }
@@ -66,21 +73,52 @@ fn Words.translate(mut w: Words, l: Lanes, mut store: runtime.Store, job: Job, m
     // Before the model loads, so a page with nothing to translate doesn't wait for it.
     if pipeline.turn(s, job.page, job.blocks, config, false)? is .None { return }
     l.tell(.Started(job.clone()))
-    let m = w.model(l, mut store, job, config.model, config.vision, pipeline.ROOM)?
-    let talker = pipeline.Talker { local: true, images: w.models[m].2.images, limit: .Some(w.models[m].2.context) }
+    let mind = if config.model.starts_with(KOHARU) { Mind.Here(w.model(l, mut store, job, config.model, config.vision, pipeline.ROOM)?) } else { Mind.There(w.provider(l, job, config.model)?) }
+    let talker = match mind {
+        .Here(m) => pipeline.Talker { local: true, images: w.models[m].2.images, limit: .Some(w.models[m].2.context) }
+        .There(line) => pipeline.Talker { local: false, images: line.model.images, limit: line.model.limit }
+    }
     let .Some(turn) = pipeline.turn(s, job.page, job.blocks, config, talker.images)? else { return }
     if w.project != .Some(s.project.id) {
         w.project = .Some(s.project.id)
         w.conversation = pipeline.Conversation {}
     }
     let talk = std.mem.replace(mut w.conversation, pipeline.Conversation {})
-    let got = turn.take(mut talk, talker, { q => try { pipeline.Reply.Answer(w.models[m].2.ask(q, { _ => l.goes(job.run) })?) } catch {
-        llm.TooLong { message } => pipeline.Reply.TooLong(message.clone())
-        native.Failed { message, .. } => pipeline.Reply.Failed(message.clone())
-    } })?
+    let got = turn.take(mut talk, talker, { q => w.asked(l, job, mind, q) })?
     w.conversation = talk
     if w.library.len() == 0 { w.library.push(page.Library.open()?) }
     l.hand(.Words, job, mut s, { now => w.placed(l, mut store, job, turn, now.project, got)? })?
+}
+
+/// A model that answers: one in `models`, or a provider's.
+enum Mind { Here(u64), There(hosted.Line) }
+/// The way to the provider's model `reference` names.
+priv fn Words.provider(mut w: Words, l: Lanes, job: Job, reference: str) -> hosted.Line needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed } {
+    if w.reach.len() == 0 { w.reach.push(Reach.new()?) }
+    let r: view Reach = w.reach[0]
+    let line = try { l.accounts.connect(r.net, r.catalog, reference, { => l.goes(job.run) })? } catch { accounts.Refused { message } => fail native.Failed { code: 1, message: message.clone() } }
+    let at = "$reference ${line.base}"
+    for (own, limit) in w.limits { if own == at {
+        line.model.limit = limit.clone()
+        return line
+    } }
+    line.model.limit = accounts.limit(line, r.net, r.catalog, { => l.goes(job.run) })
+    w.limits.push((at, line.model.limit.clone()))
+    line
+}
+priv fn Words.asked(mut w: Words, l: Lanes, job: Job, mind: Mind, q: llm.Request) -> pipeline.Reply needs { native.Llama, native.C, std.sys.Clock, std.sys.Random } {
+    match mind {
+        .Here(m) => try { pipeline.Reply.Answer(w.models[m].2.ask(q, { _ => l.goes(job.run) })?) } catch {
+            llm.TooLong { message } => pipeline.Reply.TooLong(message.clone())
+            native.Failed { message, .. } => pipeline.Reply.Failed(message.clone())
+        }
+        .There(line) => try { pipeline.Reply.Answer(line.ask(q, { call => call.send(w.reach[0].net, { => l.goes(job.run) }) })?) } catch { hosted.Missed { why, message } => match why {
+            .TooLong => pipeline.Reply.TooLong(message.clone())
+            .Blocked => pipeline.Reply.Blocked(message.clone())
+            .Misfit => pipeline.Reply.Misfit(message.clone())
+            .Failed => pipeline.Reply.Failed(message.clone())
+        } }
+    }
 }
 
 /// The ops that set `translations` on the page, once the fonts their styles ask for are here.

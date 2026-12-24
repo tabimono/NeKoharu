@@ -39,3 +39,6 @@ pub fn pick(name: str, globs: Vec<str>) -> Vec<str> needs { C } fails { Failed }
     while r.more() { out.push(r.text()) }
     out
 }
+
+/// Opens `url`, a web page's, in the user's browser, without waiting for it.
+pub fn browse(url: str) needs { C } { if url.starts_with("https://") || url.starts_with("http://") { C.browse(url) } }

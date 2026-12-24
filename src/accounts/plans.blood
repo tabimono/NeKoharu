@@ -1,0 +1,307 @@
+/// Signing in with a plan in place of a key: ChatGPT's in the browser, GitHub Copilot's and Grok's with a code to enter on a
+/// page, as rig 0.48.0-rc.3 and `koharu-llm` had them, their records kept as they wrote them.
+namespace accounts
+
+/// What a sign-in asks of the user: to sign in on a page, entering the code there if there's one.
+@derive(Eq) pub struct Prompt { pub url: str, pub code: str = "" }
+
+/// What a plan's requests go with.
+struct Plan { key: str, account: str = "", base: str = "" }
+
+@derive(std.Json) priv struct ChatGpt { access_token: Option<str> = .None, refresh_token: Option<str> = .None, id_token: Option<str> = .None, expires_at: Option<i64> = .None, account_id: Option<str> = .None }
+@derive(std.Json) priv struct Copilot { github_token: Option<str> = .None, token: Option<str> = .None, expires_at: Option<i64> = .None, endpoints: Option<Endpoints> = .None, bootstrap_token_fingerprint: Option<str> = .None }
+@derive(std.Json) priv struct Endpoints { api: Option<str> = .None }
+@derive(std.Json) priv struct Grok { access_token: str, refresh_token: Option<str> = .None, expires_at: i64 }
+
+/// What an OAuth server answers a request for tokens.
+@derive(std.Json) priv struct Tokens { access_token: str = "", refresh_token: Option<str> = .None, id_token: Option<str> = .None, expires_in: Option<i64> = .None }
+@derive(std.Json) priv struct OauthError { error: str = "", error_description: str = "" }
+
+/// How long before it expires a token is renewed, in seconds.
+priv const SKEW: i64 = 60
+/// How long the user has to sign in, in seconds.
+priv const PATIENCE: i64 = 900
+
+priv const OPENAI: str = "https://auth.openai.com"
+priv const OPENAI_CLIENT: str = "app_EMoamEEZ73f0CkXaXp7hrann"
+/// The ports the sign-in's page may send the browser back to.
+priv const PORTS: [u16; 2] = [1455, 1457]
+priv const GITHUB_CLIENT: str = "Iv1.b507a08c87ecfe98"
+priv const XAI: str = "https://auth.x.ai/oauth2"
+priv const XAI_CLIENT: str = "b1a00492-073a-47ea-816f-4c329264a828"
+
+priv fn seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+priv fn expired(at: Option<i64>, skew: i64) -> bool needs { std.sys.Clock } { if at is .Some(t) { seconds() >= t - skew } else { true } }
+priv fn refused(message: str) -> Refused { Refused { message: message.clone() } }
+
+fn form(pairs: Vec<(str, str)>) -> str {
+    let out = ""
+    for (name, value) in pairs {
+        if out != "" { out.push("&") }
+        std.enc.push_percent(mut out, name, .Form)
+        out.push("=")
+        std.enc.push_percent(mut out, value, .Form)
+    }
+    out
+}
+priv fn posted(url: str, pairs: Vec<(str, str)>) -> hosted.Call { hosted.Call { method: "POST", url: url.clone(), headers: [("content-type", "application/x-www-form-urlencoded"), ("accept", "application/json")], body: form(pairs) } }
+priv fn asked(url: str, json: str) -> hosted.Call { hosted.Call { method: "POST", url: url.clone(), headers: [("content-type", "application/json")], body: json.clone() } }
+
+priv fn answered(c: hosted.Came) -> bool { c.status >= 200 && c.status < 300 }
+priv fn unanswered(c: hosted.Came) -> str { if c.status == 0 { "Http client error: ${c.body}" } else { "Invalid status code ${c.status} ${hosted.reason(c.status)} with message: ${c.body}" } }
+/// What a reply holds.
+priv fn read<T: std.Json>(c: hosted.Came) -> T fails { Refused } {
+    if !answered(c) { fail refused(unanswered(c)) }
+    std.json.decode<T>(c.body) catch { e => fail refused("$e") }
+}
+/// A sign-in's record.
+priv fn record<T: std.Json>(text: str) -> T fails { Refused } { std.json.decode<T>(text) catch { e => fail refused("the sign-in can't be read: $e") } }
+
+/// What a JWT says, unverified: the server it came from is asked over TLS.
+priv fn claims(jwt: str) -> std.json.Value {
+    let parts = jwt.split(".")
+    if parts.len() < 2 { return .Null }
+    let .Ok(bytes) = try std.enc.base64_decode_vec(parts[1], .UrlNoPad) else { return .Null }
+    (try std.json.Value.parse_bytes(bytes)).ok() ?? .Null
+}
+priv fn claimed(jwt: str) -> Option<i64> { if (try claims(jwt).get("exp")).ok() is .Some(v) { v.as_i64() } else { .None } }
+priv fn account(jwt: str) -> Option<str> {
+    let .Ok(own) = try claims(jwt).get("https://api.openai.com/auth") else { return .None }
+    if (try own.get("chatgpt_account_id")).ok() is .Some(v) { v.as_str() } else { .None }
+}
+
+/// Waits `secs`, and says whether to go on.
+priv fn waits(secs: i64, until: i64, goes: () -> bool) -> bool needs { std.sys.Clock } {
+    let end = std.num.min(seconds() + secs, until)
+    while seconds() < end {
+        if !goes() { return false }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    goes()
+}
+
+/// `vendor`'s plan, its token renewed first where it's about to expire; `None` when nobody signed in. A token that renews may
+/// do it only once, so one request at a time looks.
+fn Accounts.plan(a: Accounts, net: native.Net, vendor: str, goes: () -> bool) -> Option<Plan> needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    if a.secret(vendor)? is .None { return .None }
+    try {
+        std.sys.Fs.with_lock("${a.folder}/.$vendor.lock", .Exclusive) { =>
+            let .Some(text) = a.secret(vendor)? else { return .None }
+            .Some(match vendor {
+                "chatgpt" => a.chatgpt(net, text, goes)?
+                "copilot" => a.copilot(net, text, goes)?
+                "grok" => a.grok(net, text, goes)?
+                _ => fail refused("$vendor takes an API key, not a sign-in")
+            })
+        }?
+    } catch {
+        Refused { message } => fail refused(message)
+        std.sys.IoError { .. } => fail refused("${a.folder} can't be written")
+    }
+}
+
+priv fn Accounts.chatgpt(a: Accounts, net: native.Net, text: str, goes: () -> bool) -> Plan needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let r = record<ChatGpt>(text)?
+    if r.access_token is .Some(token) && !expired(r.expires_at, SKEW) {
+        return Plan { key: token.clone(), account: r.account_id ?? account(r.id_token ?? "") ?? account(token) ?? "" }
+    }
+    if r.refresh_token is .Some(old) {
+        let came = posted("$OPENAI/oauth/token", [("client_id", OPENAI_CLIENT), ("grant_type", "refresh_token"), ("refresh_token", old.clone()), ("scope", "openid profile email")]).send(net, goes)
+        if answered(came) {
+            let fresh = signed(read<Tokens>(came)?, .Some(old))
+            a.keep("chatgpt", std.json.encode(fresh))?
+            return Plan { key: fresh.access_token ?? "", account: fresh.account_id ?? "" }
+        }
+        if came.status == 0 { fail refused(unanswered(came)) }
+        let e = std.json.decode<OauthError>(came.body) ?? OauthError {}
+        if !((came.status == 400 || came.status == 401) && e.error == "invalid_grant") {
+            let status = "ChatGPT token refresh failed: ${came.status} ${hosted.reason(came.status)}"
+            fail refused(if e.error != "" || e.error_description.trim() != "" { described("$status ${if e.error == "" { "unknown_error" } else { e.error }}", e.error_description) } else if came.body.trim() == "" { status } else { "$status ${came.body}" })
+        }
+    }
+    // rig would sign in again here, with a code nobody would see.
+    fail refused("ChatGPT sign-in required. Reconnect ChatGPT in Settings before using this provider.")
+}
+priv fn described(what: str, why: str) -> str { if why.trim() == "" { what.clone() } else { "$what (${why.trim()})" } }
+priv fn signed(t: Tokens, old: Option<str>) -> ChatGpt {
+    ChatGpt { access_token: .Some(t.access_token.clone()), refresh_token: if t.refresh_token is .None { old.clone() } else { t.refresh_token.clone() }, id_token: t.id_token.clone(), expires_at: claimed(t.access_token), account_id: if account(t.id_token ?? "") is .Some(own) { .Some(own) } else { account(t.access_token) } }
+}
+
+/// Copilot's session, had for GitHub's token whenever the last one expires.
+priv fn Accounts.copilot(a: Accounts, net: native.Net, text: str, goes: () -> bool) -> Plan needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let r = record<Copilot>(text)?
+    let .Some(github) = r.github_token else { fail refused("GitHub Copilot sign-in required. Reconnect Copilot in Settings before using this provider.") }
+    if (r.token ?? "").trim() == "" || expired(r.expires_at, 0) || r.bootstrap_token_fingerprint != .Some(print(github)) {
+        r = try { session(net, github, goes)? } catch { Lapsed { message, gone } => {
+            // GitHub's token is no good any more, and the user has to sign in again.
+            if gone {
+                r.github_token = .None
+                a.keep("copilot", std.json.encode(r))?
+            }
+            fail refused(if gone { "GitHub Copilot sign-in required. Reconnect Copilot in Settings before using this provider." } else { message })
+        } }
+        a.keep("copilot", std.json.encode(r))?
+    }
+    let base = if r.endpoints is .Some(e) { e.api ?? "" } else { "" }
+    Plan { key: r.token ?? "", base }
+}
+priv struct Lapsed { message: str, gone: bool }
+priv fn session(net: native.Net, github: str, goes: () -> bool) -> Copilot needs { native.C, std.sys.Clock } fails { Lapsed } {
+    let headers = [("accept", "application/json"), ("editor-version", "vscode/1.107.0"), ("editor-plugin-version", "copilot-chat/0.35.0"), ("user-agent", "GitHubCopilotChat/0.35.0"), ("authorization", "token $github")]
+    let came = hosted.Call { method: "GET", url: "https://api.github.com/copilot_internal/v2/token", headers: headers.to_vec(), body: "" }.send(net, goes)
+    let r = try { read<Copilot>(came)? } catch { Refused { message } => fail Lapsed { message: message.clone(), gone: came.status == 401 || came.status == 403 } }
+    if (r.token ?? "").trim() == "" { fail Lapsed { message: "GitHub Copilot API key response did not include a token", gone: false } }
+    r.github_token = .Some(github.clone())
+    r.bootstrap_token_fingerprint = .Some(print(github))
+    r
+}
+/// The start of the token's SHA-256, which says whose session a record holds.
+priv fn print(token: str) -> str {
+    let digest = std.crypto.sha256(token)
+    std.enc.hex_32(digest)[..16].clone()
+}
+
+priv fn Accounts.grok(a: Accounts, net: native.Net, text: str, goes: () -> bool) -> Plan needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let r = record<Grok>(text)?
+    if expired(.Some(r.expires_at), SKEW) {
+        let .Some(old) = r.refresh_token else { fail refused("Grok's sign-in has expired; sign in again") }
+        let came = posted("$XAI/token", [("grant_type", "refresh_token"), ("refresh_token", old.clone()), ("client_id", XAI_CLIENT)]).once(net, goes)
+        let t = try { read<Tokens>(came)? } catch { Refused { .. } => fail refused("xAI didn't renew Grok's sign-in; sign in again") }
+        r = granted(t, .Some(old))?
+        a.keep("grok", std.json.encode(r))?
+    }
+    Plan { key: r.access_token.clone() }
+}
+priv fn granted(t: Tokens, old: Option<str>) -> Grok needs { std.sys.Clock } fails { Refused } {
+    let ends: Option<i64> = if t.expires_in is .Some(n) { .Some(seconds() + n) } else { claimed(t.access_token) }
+    let .Some(expires_at) = ends else { fail refused("xAI's token doesn't say when it expires") }
+    Grok { access_token: t.access_token.clone(), refresh_token: if t.refresh_token is .None { old.clone() } else { t.refresh_token.clone() }, expires_at }
+}
+
+/// Signs in to `vendor` with the user's plan, showing `prompt` what they must do, until they did it or `goes` ends; whether
+/// they did.
+pub fn Accounts.sign_in(a: Accounts, net: native.Net, vendor: str, prompt: Prompt -> (), goes: () -> bool) -> bool needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net } fails { Refused } {
+    let had = match vendor {
+        "chatgpt" => browsed(net, prompt, goes)?
+        "copilot" => github(net, prompt, goes)?
+        "grok" => xai(net, prompt, goes)?
+        _ => fail refused("$vendor takes an API key, not a sign-in")
+    }
+    let .Some(text) = had else { return false }
+    a.keep(vendor, text)?
+    true
+}
+/// Signs out of `vendor`, which revokes the sign-in where it can be asked to; it's deleted whether or not that went through.
+pub fn Accounts.sign_out(a: Accounts, net: native.Net, vendor: str, goes: () -> bool) needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    if a.secret(vendor)? is .Some(text) {
+        if vendor == "chatgpt" && (try record<ChatGpt>(text)) is .Ok(r) {
+            for (token, hint) in [(r.refresh_token.clone(), "refresh_token"), (r.access_token.clone(), "access_token")] {
+                if token is .Some(own) { let _ = posted("$OPENAI/api/accounts/oauth/revoke", [("token", own.clone()), ("token_type_hint", hint.clone()), ("client_id", OPENAI_CLIENT)]).send(net, goes) }
+            }
+        }
+        if vendor == "grok" && (try record<Grok>(text)) is .Ok(r) {
+            let (token, hint) = if r.refresh_token is .Some(own) { (own.clone(), "refresh_token") } else { (r.access_token.clone(), "access_token") }
+            let _ = posted("$XAI/revoke", [("token", token), ("token_type_hint", hint), ("client_id", XAI_CLIENT)]).once(net, goes)
+        }
+    }
+    a.keep(vendor, "")?
+}
+
+/// ChatGPT in the browser, which comes back here with a code; or with a device code when the ports it may come back to are
+/// taken.
+priv fn browsed(net: native.Net, prompt: Prompt -> (), goes: () -> bool) -> Option<str> needs { native.C, std.sys.Clock, std.sys.Random, std.sys.Net } fails { Refused } {
+    let .Some((listener, port)) = listen(PORTS.to_vec()) else { return device(net, prompt, goes)? }
+    defer std.sys.Net.close_quiet(move listener)
+    let back = "http://127.0.0.1:$port/auth/callback"
+    let (state, verifier) = (token(32)?, token(64)?)
+    let challenge = std.enc.base64_str(std.crypto.sha256(verifier), .UrlNoPad)
+    let query = form([("response_type", "code"), ("client_id", OPENAI_CLIENT), ("redirect_uri", back.clone()), ("code_challenge", challenge), ("code_challenge_method", "S256"), ("state", state.clone()), ("scope", "openid profile email offline_access"), ("id_token_add_organizations", "true"), ("codex_cli_simplified_flow", "true"), ("originator", "rig")])
+    prompt(Prompt { url: "$OPENAI/oauth/authorize?$query" })
+    let .Some((browser, own)) = code(listener, state, seconds() + PATIENCE, goes)? else { return .None }
+    match try exchanged(net, own, verifier, back, goes) {
+        .Ok(t) => {
+            show(move browser, "Signed in to ChatGPT", "You can close this tab and return to Koharu.")
+            .Some(std.json.encode(signed(t, .None)))
+        }
+        .Err(Refused { message }) => {
+            show(move browser, "Sign-in failed", failure(message))
+            fail refused(message)
+        }
+    }
+}
+priv fn exchanged(net: native.Net, own: str, verifier: str, back: str, goes: () -> bool) -> Tokens needs { native.C, std.sys.Clock } fails { Refused } {
+    read<Tokens>(posted("$OPENAI/oauth/token", [("grant_type", "authorization_code"), ("code", own.clone()), ("redirect_uri", back.clone()), ("client_id", OPENAI_CLIENT), ("code_verifier", verifier.clone())]).send(net, goes))?
+}
+/// `n` random bytes.
+priv fn token(n: u64) -> str needs { std.sys.Random } fails { Refused } { std.enc.base64_str(try { std.sys.Random.bytes(n)? } catch { _ => fail refused("there are no random numbers to be had") }, .UrlNoPad) }
+
+@derive(std.Json) priv struct Device { device_auth_id: str, user_code: str = "", usercode: str = "", interval: std.json.Value = .Null }
+@derive(std.Json) priv struct Allowed { authorization_code: str, code_verifier: str }
+priv fn device(net: native.Net, prompt: Prompt -> (), goes: () -> bool) -> Option<str> needs { native.C, std.sys.Clock } fails { Refused } {
+    let d = read<Device>(asked("$OPENAI/api/accounts/deviceauth/usercode", "{\"client_id\":\"$OPENAI_CLIENT\"}").send(net, goes))?
+    let shown = if d.user_code == "" { d.usercode } else { d.user_code }
+    prompt(Prompt { url: "$OPENAI/codex/device", code: shown.clone() })
+    let every = std.num.max(d.interval.as_i64() ?? (try (d.interval.as_str() ?? "").trim().parse_i64()).ok() ?? 5, 1i64)
+    let until = seconds() + PATIENCE
+    while seconds() < until {
+        let came = asked("$OPENAI/api/accounts/deviceauth/token", "{\"device_auth_id\":${std.json.encode(d.device_auth_id)},\"user_code\":${std.json.encode(shown)}}").send(net, goes)
+        if answered(came) {
+            let own = read<Allowed>(came)?
+            return .Some(std.json.encode(signed(exchanged(net, own.authorization_code, own.code_verifier, "$OPENAI/deviceauth/callback", goes)?, .None)))
+        }
+        if !goes() { return .None }
+        // It answers so until the user is through.
+        if came.status != 403 && came.status != 404 { fail refused(if came.status == 0 { unanswered(came) } else { "ChatGPT device authorization failed: ${came.status} ${hosted.reason(came.status)} ${came.body}" }) }
+        if !waits(every, until, goes) { return .None }
+    }
+    fail refused("Timed out waiting for ChatGPT device authorization")
+}
+
+/// What an OAuth server answers a request for a device code.
+@derive(std.Json) priv struct Coded { device_code: str, user_code: str, verification_uri: str, verification_uri_complete: Option<str> = .None, interval: Option<i64> = .None, expires_in: Option<i64> = .None }
+priv const DEVICE_GRANT: str = "urn:ietf:params:oauth:grant-type:device_code"
+
+priv fn github(net: native.Net, prompt: Prompt -> (), goes: () -> bool) -> Option<str> needs { native.C, std.sys.Clock } fails { Refused } {
+    let d = read<Coded>(posted("https://github.com/login/device/code", [("client_id", GITHUB_CLIENT), ("scope", "read:user")]).send(net, goes))?
+    prompt(Prompt { url: d.verification_uri.clone(), code: d.user_code.clone() })
+    let every = std.num.max(d.interval ?? 5, 1i64)
+    let until = seconds() + (d.expires_in ?? PATIENCE)
+    while seconds() < until {
+        let came = posted("https://github.com/login/oauth/access_token", [("client_id", GITHUB_CLIENT), ("device_code", d.device_code.clone()), ("grant_type", DEVICE_GRANT)]).send(net, goes)
+        if !goes() { return .None }
+        let t = read<Tokens>(came)?
+        // An account without Copilot has no session, and stays signed out.
+        if t.access_token != "" { return .Some(std.json.encode(try { session(net, t.access_token, goes)? } catch { Lapsed { message, .. } => fail refused(message) })) }
+        let e = std.json.decode<OauthError>(came.body) ?? OauthError {}
+        match e.error {
+            "authorization_pending" => {}
+            "slow_down" => every += 5
+            "expired_token" => fail refused("GitHub device authorization expired before it completed")
+            "access_denied" => fail refused("GitHub device authorization was denied")
+            "" => fail refused("GitHub device authorization failed: unknown error")
+            other => fail refused(described("GitHub device authorization failed: $other", e.error_description))
+        }
+        if !waits(every, until, goes) { return .None }
+    }
+    fail refused("Timed out waiting for GitHub Copilot device authorization")
+}
+
+priv fn xai(net: native.Net, prompt: Prompt -> (), goes: () -> bool) -> Option<str> needs { native.C, std.sys.Clock } fails { Refused } {
+    let d = try { read<Coded>(posted("$XAI/device/code", [("scope", "openid profile email offline_access grok-cli:access api:access"), ("client_id", XAI_CLIENT)]).once(net, goes))? } catch { Refused { .. } => fail refused("xAI gave no code to sign in with") }
+    prompt(Prompt { url: d.verification_uri_complete ?? d.verification_uri, code: d.user_code.clone() })
+    let every = d.interval ?? 5
+    let until = seconds() + (d.expires_in ?? PATIENCE)
+    while seconds() < until {
+        if !waits(every, until, goes) { return .None }
+        let came = posted("$XAI/token", [("grant_type", DEVICE_GRANT), ("device_code", d.device_code.clone()), ("client_id", XAI_CLIENT)]).once(net, goes)
+        if answered(came) { return .Some(std.json.encode(granted(read<Tokens>(came)?, .None)?)) }
+        if !goes() { return .None }
+        match (std.json.decode<OauthError>(came.body) ?? OauthError {}).error {
+            "authorization_pending" => {}
+            "slow_down" => every += 5
+            // A connection that's lost comes back.
+            _ => if came.status != 0 { fail refused("xAI didn't sign in") } else { every *= 2 }
+        }
+    }
+    fail refused("xAI didn't sign in")
+}

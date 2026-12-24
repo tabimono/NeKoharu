@@ -6,12 +6,12 @@ namespace hosted
 const LONGEST: f64 = 120.0
 
 /// The reply to `call`, a request for a list at most four times and for an answer ten, while `goes`.
-pub fn Line.send(l: Line, net: native.Net, call: Call, goes: () -> bool) -> Came needs { native.C, std.sys.Clock } {
+pub fn Call.send(call: Call, net: native.Net, goes: () -> bool) -> Came needs { native.C, std.sys.Clock } {
     let (tries, most): (u64, f64) = if call.method == "GET" { (3, 60.0) } else { (9, 30.0) }
     let backoff = 1.0
     for at in 0..tries + 1 {
-        let (came, lost) = sent(net, call, goes)
-        let passing = if came.status == 0 { lost } else if came.status >= 200 && came.status < 300 { false } else { l.refused(came).passing }
+        let (came, lost) = call.sent(net, goes)
+        let passing = if came.status == 0 { lost } else if came.status >= 200 && came.status < 300 { false } else { refused(came.status, came.body, "").passing }
         if !passing || at == tries { return came }
         let .Some(wait) = came.wait(std.sys.Clock.wall().ns.to_f64() / 1e9, backoff) else { return came }
         backoff = std.num.min(backoff * 2.0, most)
@@ -23,9 +23,11 @@ pub fn Line.send(l: Line, net: native.Net, call: Call, goes: () -> bool) -> Came
     }
     Came { status: 0, headers: [], body: "" }
 }
+/// The reply to `call` sent once.
+pub fn Call.once(call: Call, net: native.Net, goes: () -> bool) -> Came needs { native.C } { call.sent(net, goes).0 }
 /// What came of sending it once, and whether the connection was lost after the server was reached. A server that couldn't be,
 /// such as a local one that isn't running, isn't tried again.
-priv fn sent(net: native.Net, call: Call, goes: () -> bool) -> (Came, bool) needs { native.C } {
+priv fn Call.sent(call: Call, net: native.Net, goes: () -> bool) -> (Came, bool) needs { native.C } {
     // It may take as long as it does: a server can load a model, read a long prompt or think before it says anything.
     let r = net.send(call.method, call.url, call.headers, call.body, 0)
     defer r.end()

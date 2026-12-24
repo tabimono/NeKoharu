@@ -1,0 +1,11 @@
+/// Who the user is to each provider: the keys they gave, the servers they named, and the plans they signed in with.
+Package {
+    name: "accounts"
+    caps: [.Fs, .Clock, .Random, .Net]
+    deps: [
+        Dep { name: "config", caps: [.Fs] },
+        Dep { name: "hosted", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "native", allow_ffi: true },
+        Dep { name: "secrets", allow_ffi: true, caps: [.Fs, .Random] },
+    ]
+}

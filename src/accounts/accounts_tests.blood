@@ -1,0 +1,18 @@
+namespace accounts
+
+test "only the sign-in's own code is taken from the browser" {
+    assert back("GET /auth/callback?code=a%2Bb+c&state=mine HTTP/1.1", "mine") == .Code("a+b c")
+    assert back("GET /auth/callback?code=a&state=another HTTP/1.1", "mine") == .Stranger
+    assert back("GET /auth/callback?code=a HTTP/1.1", "mine") == .Stranger
+    assert back("GET /auth/callback?code=a&state=mine&state=mine HTTP/1.1", "mine") == .Stranger
+    assert back("GET /auth/callback?code=a&code=b&state=mine HTTP/1.1", "mine") == .Empty
+    assert back("GET /auth/callback?state=mine&error=access_denied&error_description=Not+now HTTP/1.1", "mine") == .Failed("the browser sign-in returned access_denied (Not now)")
+    assert back("GET /favicon.ico HTTP/1.1", "mine") == .Other
+    assert back("POST /auth/callback?code=a&state=mine HTTP/1.1", "mine") == .Other
+}
+
+test "a server's address is kept as a URL" {
+    assert address(" http://localhost:1234 ") == .Some("http://localhost:1234/")
+    assert address("https://example.com/v1") == .Some("https://example.com/v1")
+    assert address("localhost:1234") is .None && address("") is .None && address("ftp://x") is .None
+}

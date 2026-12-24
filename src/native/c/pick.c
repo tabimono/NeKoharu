@@ -1,9 +1,13 @@
 /* The desktop's file dialog, by the XDG portal: https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html */
 #include "result.h"
 #include <dbus/dbus.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static void option(DBusMessageIter *all, const char *key, const char *type, int code, const void *value) {
@@ -120,4 +124,18 @@ int64_t kh_pick(uint8_t folder, const uint8_t *name, size_t name_n, const uint8_
   dbus_connection_close(bus);
   dbus_connection_unref(bus);
   return kh_done(r);
+}
+
+static void *reap(void *pid) { waitpid((pid_t)(intptr_t)pid, NULL, 0); return NULL; }
+void kh_browse(const unsigned char *url, uint64_t n) {
+  extern char **environ;
+  char *own = strndup((const char *)url, n), *args[] = {"xdg-open", own, NULL};
+  posix_spawn_file_actions_t quiet;
+  posix_spawn_file_actions_init(&quiet);
+  for (int fd = 0; fd < 3; fd++) posix_spawn_file_actions_addopen(&quiet, fd, "/dev/null", O_RDWR, 0);
+  pid_t pid;
+  pthread_t waits;
+  if (!posix_spawnp(&pid, args[0], &quiet, NULL, args, environ) && !pthread_create(&waits, NULL, reap, (void *)(intptr_t)pid)) pthread_detach(waits);
+  posix_spawn_file_actions_destroy(&quiet);
+  free(own);
 }

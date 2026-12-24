@@ -2,11 +2,13 @@
 Package {
     name: "app"
     entry: "app.main"
-    caps: [.Fs, .Clock, .Random, .Env, .Process, .Scheduler, .Stdio]
+    caps: [.Fs, .Clock, .Random, .Env, .Process, .Scheduler, .Stdio, .Net]
     deps: [
+        Dep { name: "accounts", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Net] },
         Dep { name: "canvas", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "config", caps: [.Fs] },
         Dep { name: "geom" },
+        Dep { name: "hosted", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "imports", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "llm", allow_ffi: true, caps: [.Fs] },
         Dep { name: "native", allow_ffi: true },
@@ -16,6 +18,6 @@ Package {
         Dep { name: "scene", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "ui", allow_ffi: true },
         Dep { name: "ui.tokens" },
-        Dep { name: "work", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env] },
+        Dep { name: "work", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env, .Net] },
     ]
 }

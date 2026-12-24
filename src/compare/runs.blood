@@ -9,7 +9,7 @@ pub fn run(path: str, config: str, stages: str) needs { native.Torch, native.Lla
         std.sys.Stdio.eprintln("$e")
         return
     } }
-    let lanes = work.Lanes.new(runtime.store_folder())
+    let lanes = work.Lanes.new(runtime.store_folder(), "${std.sys.Env.var("HOME") ?? ""}/.koharu")
     {
         scope {
             let a = fork { lanes.run(.Networks) }

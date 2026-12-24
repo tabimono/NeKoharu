@@ -1,0 +1,95 @@
+/// Where the browser comes back to from a sign-in's page: a listener on this machine that takes the one code whose state is
+/// this sign-in's.
+namespace accounts
+
+/// The most of a request that's read, and how long a browser has to send it.
+priv const HEAD: u64 = 16384
+priv const STALL: u64 = 10_000_000_000
+
+/// A listener on the first of `ports` that's free.
+fn listen(ports: Vec<u16>) -> Option<(std.os.Fd, u16)> needs { std.sys.Net } {
+    for port in ports {
+        if (try std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { reuse_addr: true })) is .Ok(fd) {
+            let _ = try std.sys.Net.set_nonblocking(fd, true)
+            return .Some((move fd, port))
+        }
+    }
+    .None
+}
+
+/// The code the browser brings back, and the browser, which waits to be told what came of it; `None` once `goes` ended.
+fn code(listener: std.os.Fd, state: str, until: i64, goes: () -> bool) -> Option<(std.os.Fd, str)> needs { std.sys.Net, std.sys.Clock } fails { Refused } {
+    loop {
+        if !goes() { return .None }
+        if std.sys.Clock.wall().ns / 1_000_000_000 >= until { fail Refused { message: "timed out waiting for the sign-in in the browser" } }
+        let .Ok(fd) = try std.sys.Net.accept_nonblocking(listener) else {
+            std.sys.Clock.sleep(std.time.millis(100))
+            continue
+        }
+        let own = move fd
+        // A browser that stalls loses only its own request.
+        let came: Option<Back> = if request(own, goes) is .Some(line) { .Some(back(line, state)) } else { .None }
+        match came {
+            .Some(.Code(found)) => return .Some((move own, found.clone()))
+            .Some(.Failed(why)) => {
+                show(move own, "Sign-in failed", failure(why))
+                fail Refused { message: why.clone() }
+            }
+            .Some(.Stranger) => respond(move own, "400 Bad Request", document("Sign-in not recognised", "This sign-in link is not the one Koharu is waiting for. Start it again from Koharu."))
+            .Some(.Empty) => respond(move own, "400 Bad Request", document("No sign-in code", "This page brought back no sign-in code. Koharu is still waiting: finish signing in from the provider's page."))
+            .Some(.Other) => respond(move own, "404 Not Found", "Not found.")
+            .None => std.sys.Net.close_quiet(move own)
+        }
+    }
+}
+fn failure(why: str) -> str { "Sign-in failed: ${plain(why)}. Return to Koharu." }
+/// Shows the browser `message`, the end of its sign-in.
+fn show(move fd: std.os.Fd, title: str, message: str) needs { std.sys.Net } { respond(move fd, "200 OK", document(title, message)) }
+
+/// What a request brings back.
+@derive(Eq, Show) enum Back { Code(str), Failed(str), Stranger, Empty, Other }
+fn back(line: str, state: str) -> Back {
+    let parts = line.split(" ")
+    if parts.len() < 2 || parts[0] != "GET" { return .Other }
+    let (path, query) = if (try parts[1].split_once("?")) is .Ok(p) { (p.before.clone(), p.after.clone()) } else { (parts[1].clone(), "") }
+    if path != "/auth/callback" { return .Other }
+    let (codes, states, error, why): (Vec<str>, Vec<str>, Option<str>, str) = ([], [], .None, "")
+    for pair in query.split("&") {
+        let (name, raw) = if (try pair.split_once("=")) is .Ok(p) { (p.before.clone(), p.after.clone()) } else { (pair.clone(), "") }
+        let value = ""
+        std.enc.push_percent_decode_form_lossy(mut value, raw)
+        match name { "code" => codes.push(value), "state" => states.push(value), "error" => error = .Some(value), "error_description" => why = value, _ => {} }
+    }
+    if states != [state.clone()] { return .Stranger }
+    if error is .Some(e) { return .Failed("the browser sign-in returned $e${if why.trim() == "" { "" } else { " ($why)" }}") }
+    if codes.len() == 1 && codes[0] != "" { .Code(codes[0].clone()) } else { .Empty }
+}
+
+/// A request's first line, once its head is all here.
+priv fn request(fd: std.os.Fd, goes: () -> bool) -> Option<str> needs { std.sys.Net, std.sys.Clock } {
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    let until = std.sys.Clock.now() + STALL
+    let head = std.bytes.Bytes.new()
+    loop {
+        let text = std.text.from_utf8_lossy(head.view_of())
+        if text.contains("\r\n\r\n") { return .Some(text.split("\r\n")[0].clone()) }
+        if text.len() >= HEAD || std.sys.Clock.now() > until || !goes() { return .None }
+        match try std.sys.Net.recv(fd, mut head) {
+            .Ok(0) => return .None
+            .Ok(_) => {}
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { return .None }
+                std.sys.Clock.sleep(std.time.millis(10))
+            }
+        }
+    }
+}
+priv fn respond(move fd: std.os.Fd, status: str, body: str) needs { std.sys.Net } {
+    let _ = try std.sys.Net.set_nonblocking(fd, false)
+    let _ = try std.sys.Net.send(fd, "HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.len()}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n$body")
+    std.sys.Net.close_quiet(move fd)
+}
+priv fn plain(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;") }
+priv fn document(title: str, message: str) -> str {
+    "<!doctype html><html><head><meta charset=\"utf-8\"><title>$title</title></head><body style=\"font-family: system-ui, sans-serif; margin: 4rem auto; max-width: 32rem\"><h1>$title</h1><p>$message</p></body></html>"
+}

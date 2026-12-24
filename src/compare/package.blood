@@ -20,6 +20,6 @@ Package {
         Dep { name: "runtime", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env] },
         Dep { name: "scene", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "secrets", allow_ffi: true, caps: [.Fs, .Random] },
-        Dep { name: "work", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env] },
+        Dep { name: "work", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env, .Net] },
     ]
 }

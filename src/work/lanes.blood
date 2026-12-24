@@ -45,6 +45,7 @@ pub enum News {
 pub struct Lanes {
     /// The folder of what they download.
     store: str
+    accounts: accounts.Accounts
     networks: Way
     words: Way
     files: Way
@@ -65,7 +66,8 @@ priv fn Way.release(move w: Way) {
     std.sync.Channel.release<Answer>(move answers)
 }
 
-pub fn Lanes.new(store: str) -> Lanes { Lanes { store: store.clone(), networks: Way.new(), words: Way.new(), files: Way.new(), pages: Way.new(), news: std.sync.Channel.unbounded<News>(), stopped: std.sync.Atomic.new<u64>(0) } }
+/// `home` is the folder of the settings.
+pub fn Lanes.new(store: str, home: str) -> Lanes { Lanes { store: store.clone(), accounts: accounts.Accounts { folder: home.clone() }, networks: Way.new(), words: Way.new(), files: Way.new(), pages: Way.new(), news: std.sync.Channel.unbounded<News>(), stopped: std.sync.Atomic.new<u64>(0) } }
 priv fn Lanes.way(l: Lanes, lane: Lane) -> view Way { match lane { .Networks => l.networks, .Words => l.words, .Files => l.files, .Pages => l.pages } }
 pub fn Lanes.order(l: Lanes, lane: Lane, move order: Order) { let _ = l.way(lane).orders.send(move order) }
 pub fn Lanes.answer(l: Lanes, lane: Lane, move answer: Answer) { let _ = l.way(lane).answers.send(move answer) }

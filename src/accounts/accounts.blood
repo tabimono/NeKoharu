@@ -1,0 +1,98 @@
+namespace accounts
+
+/// The accounts kept in `folder`, such as `~/.koharu`: the servers in its settings, and the keys and sign-ins among its
+/// secrets, each under its provider's name.
+@derive(Eq) pub struct Accounts { pub folder: str }
+
+/// Why a provider can't be reached.
+@derive(Eq, Show) pub struct Refused { pub message: str }
+
+/// `[providers]`: a provider's server, where that isn't the provider's own, and the tokens it runs its models with, where it
+/// doesn't say.
+@derive(Eq, Show, Default, std.Json) pub struct Endpoint { pub base_url: Option<str> = .None, pub context_window: Option<i64> = .None }
+pub const SECTION: str = "providers"
+
+/// How the user connects a provider.
+@derive(Copy, Eq) pub enum Means { Key, Plan, Server }
+pub fn means(vendor: str) -> Means { match vendor { "chatgpt" | "copilot" | "grok" | "antigravity" => .Plan, "ollama" | "lmstudio" | "openai-compatible" => .Server, _ => Means.Key } }
+
+/// A server's address as it's kept; `None` when `text` isn't one.
+pub fn address(text: str) -> Option<str> {
+    let .Ok(u) = try std.url.parse(text.trim()) else { return .None }
+    if u.host == "" || (u.scheme != "http" && u.scheme != "https") { return .None }
+    let own = text.trim()
+    .Some(if own.split("/").len() < 4 { "$own/" } else { own })
+}
+
+priv fn Accounts.vault(a: Accounts) -> secrets.Vault { secrets.Vault { folder: a.folder.clone() } }
+fn Accounts.secret(a: Accounts, name: str) -> Option<str> needs { native.C, std.sys.Fs, std.sys.Random } fails { Refused } {
+    try { a.vault().get(name)? } catch { secrets.Refused { message } => fail Refused { message: message.clone() } }
+}
+/// Keeps `value` for `vendor`, or forgets what it had for an empty one.
+pub fn Accounts.keep(a: Accounts, vendor: str, value: str) needs { native.C, std.sys.Fs, std.sys.Random } fails { Refused } {
+    try { if value == "" { a.vault().remove(vendor)? } else { a.vault().set(vendor, value)? } } catch { secrets.Refused { message } => fail Refused { message: message.clone() } }
+}
+/// Whether `vendor` has its key or its sign-in.
+pub fn Accounts.connected(a: Accounts, vendor: str) -> bool needs { native.C, std.sys.Fs, std.sys.Random } fails { Refused } { a.secret(vendor)? is .Some(_) }
+
+/// `vendor`'s server as the settings have it, its address without a slash at its end.
+priv fn Accounts.endpoint(a: Accounts, vendor: str) -> Endpoint needs { std.sys.Fs } fails { Refused } {
+    let f = try { config.File.open(a.folder)? } catch { config.Bad { message } => fail Refused { message: message.clone() } }
+    let all = f.section<Map<str, Endpoint>>(SECTION, Map.new()) { _ => true }
+    let e = all.lookup(vendor) ?? Endpoint {}
+    if e.base_url is .Some(own) {
+        let base = own.clone()
+        while base.ends_with("/") { base = base[..base.len() - 1].clone() }
+        e.base_url = .Some(base.clone())
+    }
+    e
+}
+
+/// The way to `vendor`'s model `id`, or to its list with no id; `None` while the provider needs a key or a sign-in and has
+/// none.
+priv fn Accounts.line(a: Accounts, net: native.Net, c: hosted.Catalog, vendor: str, id: str, goes: () -> bool) -> Option<hosted.Line> needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let own = a.endpoint(vendor)?
+    let l = hosted.Line { model: c.model(vendor, id), base: own.base_url ?? "" }
+    if own.context_window is .Some(n) && vendor == "openai-compatible" { l.model.limit = .Some(n) }
+    if means(vendor) is .Plan {
+        let .Some(plan) = a.plan(net, vendor, goes)? else { return .None }
+        l.key = plan.key
+        l.account = plan.account
+        // A business or enterprise plan has a server of its own.
+        if l.base == "" { l.base = plan.base }
+        return .Some(l)
+    }
+    let key = a.secret(vendor)?
+    if key is .None && l.needs_key() { return .None }
+    l.key = key ?? ""
+    .Some(l)
+}
+
+/// The way to the model `reference` names, `vendor/model`.
+pub fn Accounts.connect(a: Accounts, net: native.Net, c: hosted.Catalog, reference: str, goes: () -> bool) -> hosted.Line needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let .Ok(parts) = try reference.split_once("/") else { fail Refused { message: "`$reference` names no model: expected `vendor/model`" } }
+    let vendor = parts.before.clone()
+    if !hosted.known(vendor) { fail Refused { message: "there's no provider `$vendor`" } }
+    let .Some(l) = a.line(net, c, vendor, parts.after, goes)? else { fail Refused { message: if vendor == "grok" { "Grok isn't signed in" } else { "$vendor has no API key or sign-in" } } }
+    if vendor == "openai-compatible" && l.base == "" { fail Refused { message: "the OpenAI-compatible server has no base URL" } }
+    l
+}
+/// The tokens a request to `l`'s model can hold, which an OpenAI-compatible server says in its list, if anywhere. One whose
+/// list fails can still answer.
+pub fn limit(l: hosted.Line, net: native.Net, c: hosted.Catalog, goes: () -> bool) -> Option<i64> needs { native.C, std.sys.Clock, std.sys.Random } {
+    if l.model.limit is .None && l.model.vendor == "openai-compatible" {
+        let listed: Option<Vec<hosted.Model>> = try l.models(c, { q => q.send(net, goes) })
+        for m in listed ?? [] { if m.id == l.model.id { return m.limit } }
+    }
+    l.model.limit
+}
+
+/// The models `vendor` lists; none when it needs a key, a sign-in or an address and has none.
+pub fn Accounts.models(a: Accounts, net: native.Net, c: hosted.Catalog, vendor: str, goes: () -> bool) -> Vec<hosted.Model> needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let .Some(l) = a.line(net, c, vendor, "", goes)? else { return [] }
+    if vendor == "openai-compatible" && l.base == "" { return [] }
+    let once = vendor == "chatgpt" || vendor == "grok" || vendor == "lmstudio"
+    let all = try { l.models(c, { q => if once { q.once(net, goes) } else { q.send(net, goes) } })? } catch { hosted.Missed { message, .. } => fail Refused { message: message.clone() } }
+    if l.model.limit is .Some(n) && vendor == "openai-compatible" { for i in 0..all.len() { all[i].limit = .Some(n) } }
+    all
+}

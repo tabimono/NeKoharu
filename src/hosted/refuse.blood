@@ -64,7 +64,7 @@ fn refused(status: u32, body: str, id: str) -> Refused {
 }
 
 /// The name of a status, as the http crate has it.
-priv fn reason(status: u32) -> str {
+pub fn reason(status: u32) -> str {
     match status {
         200 => "OK", 201 => "Created", 202 => "Accepted", 204 => "No Content", 300 => "Multiple Choices", 301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified",
         307 => "Temporary Redirect", 308 => "Permanent Redirect", 400 => "Bad Request", 401 => "Unauthorized", 402 => "Payment Required", 403 => "Forbidden", 404 => "Not Found",
