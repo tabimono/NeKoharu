@@ -78,16 +78,20 @@ int64_t kh_text_chars(const uint8_t *s, size_t n) {
 }
 /* The byte offsets of the boundaries of `kind`, 0 graphemes and 1 lines, both ends included. */
 int64_t kh_text_breaks(const uint8_t *s, size_t n, uint8_t kind) {
-  static UBreakIterator *kinds[2];
+  static const struct { UBreakIteratorType type; const char *locale; } rules[] = {{UBRK_CHARACTER, "en"}, {UBRK_LINE, "en@lb=strict"}, {UBRK_WORD, "en"}};
+  static UBreakIterator *kinds[3];
   kh_result *r = kh_result_new();
   UErrorCode e = U_ZERO_ERROR;
-  if (!kinds[kind]) kinds[kind] = ubrk_open(kind ? UBRK_LINE : UBRK_CHARACTER, kind ? "en@lb=strict" : "en", nullptr, 0, &e);
+  if (!kinds[kind]) kinds[kind] = ubrk_open(rules[kind].type, rules[kind].locale, nullptr, 0, &e);
   if (U_FAILURE(e)) return kh_fail(r, e, u_errorName(e));
   UText t = UTEXT_INITIALIZER;
   utext_openUTF8(&t, (const char *)s, (int64_t)n, &e);
   ubrk_setUText(kinds[kind], &t, &e);
   if (U_FAILURE(e)) return kh_fail(r, e, u_errorName(e));
-  for (int32_t at = ubrk_first(kinds[kind]); at != UBRK_DONE; at = ubrk_next(kinds[kind])) kh_put_u32(r, (uint32_t)at);
+  for (int32_t at = ubrk_first(kinds[kind]); at != UBRK_DONE; at = ubrk_next(kinds[kind])) {
+    kh_put_u32(r, (uint32_t)at);
+    if (kind == 2) kh_put_u32(r, ubrk_getRuleStatus(kinds[kind]) >= UBRK_WORD_NUMBER);
+  }
   utext_close(&t);
   return kh_done(r);
 }

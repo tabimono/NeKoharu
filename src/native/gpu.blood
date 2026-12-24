@@ -20,7 +20,7 @@ pub fn Gpu.upload(g: Gpu, width: u32, height: u32, pixels: [u8]) -> Texture need
 pub fn Texture.drop(t: Texture) needs { C } { C.gpu_drop(t.handle) }
 
 /// What a command does; see `c/gpu.c`.
-@derive(Copy, Eq) pub enum Op { Image, Mask, Fill, Push, Pop }
+@derive(Copy, Eq) pub enum Op { Image, Mask, Fill, Push, Pop, Bar }
 
 /// One step of drawing, as the GPU reads it. All its rectangles are in whole output pixels.
 @derive(Copy) pub struct Command {
@@ -42,7 +42,7 @@ pub fn Texture.drop(t: Texture) needs { C } { C.gpu_drop(t.handle) }
 pub fn Gpu.draw(g: Gpu, slot: u32, width: u32, height: u32, commands: Vec<Command>) -> bool needs { C } {
     let out = std.bytes.Bytes.new()
     for c in commands {
-        out.push_u32_le(match c.op { .Image => 0, .Mask => 1, .Fill => 2, .Push => 3, .Pop => 4 })
+        out.push_u32_le(match c.op { .Image => 0, .Mask => 1, .Fill => 2, .Push => 3, .Pop => 4, .Bar => 5 })
         out.push_u32_le(c.mix)
         out.push_u32_le(c.compose)
         let (r, m, i) = (c.rect, c.map, c.inner)

@@ -12,8 +12,9 @@
 [[gnu::weak]] uint64_t blood_linux_bind_external(uint64_t host, uint64_t slot, uint64_t texture);
 
 /* A command as `page` writes it, which is also what the shader reads. PUSH starts a layer, clear or, with `mix` 1, over a
-   copy of what's under it; POP composites it by `compose`, or by `mix` when that isn't normal. */
-enum { IMAGE, MASK, FILL, PUSH, POP };
+   copy of what's under it; POP composites it by `compose`, or by `mix` when that isn't normal. BAR fills `inner`, its edges
+   smooth. */
+enum { IMAGE, MASK, FILL, PUSH, POP, BAR };
 enum { OVER, IN, OUT, REPLACE, WAYS };
 typedef struct {
   uint32_t op, mix, compose;
@@ -288,7 +289,7 @@ uint32_t kh_gpu_draw(int64_t handle, uint32_t slot, uint32_t w, uint32_t h, cons
     image *texture = (image *)(uintptr_t)(c->texture_lo | (uint64_t)c->texture_hi << 32);
     switch (c->op) {
     case IMAGE: case MASK: draw(&r, OVER, i, texture, &g->under); break;
-    case FILL: draw(&r, OVER, i, &g->under, &g->under); break;
+    case FILL: case BAR: draw(&r, OVER, i, &g->under, &g->under); break;
     case PUSH:
       if ((sound = depth < DEPTHS)) {
         image *next = &g->layers[depth];

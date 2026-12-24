@@ -10,7 +10,17 @@ struct Painter {
     to_output: geom.Affine
     /// The output pixels that draw.
     clip: geom.Rect
+    /// The text being typed, which its marks draw.
+    typed: Option<scene.Id>
     out: Vec<native.Command> = []
+}
+
+/// What an editor draws over a page.
+pub enum Overlay {
+    /// `rect` through `map`, onto the output's pixels.
+    Bar { rect: geom.Rect, map: geom.Affine, color: scene.Rgba }
+    /// A text laid out, through `map` onto the output's pixels; `key` names it among all drawn.
+    Text { set: Layout, map: scene.Projection, key: scene.Hash }
 }
 
 /// Whole pixels holding `r`.
@@ -19,14 +29,24 @@ fn expanded(r: geom.Rect) -> geom.Rect { geom.Rect { x0: r.x0.floor(), y0: r.y0.
 fn tint(c: scene.Rgba) -> [f32; 4] { [c.r * c.a, c.g * c.a, c.b * c.a, c.a] }
 
 /// Draws `frame` through `to_output`, from page pixels to output pixels, onto the output `slot` of `width`×`height` pixels,
-/// over `ground`.
-pub fn Renderer.draw(mut r: Renderer, frame: Frame, to_output: geom.Affine, slot: u32, width: u32, height: u32, ground: scene.Rgba) needs { native.C } fails { native.Failed } {
+/// over `ground`, without the text of `typed`, a text layer or a block, and with `marks` over it.
+pub fn Renderer.draw(mut r: Renderer, frame: Frame, to_output: geom.Affine, slot: u32, width: u32, height: u32, ground: scene.Rgba, typed: Option<scene.Id>, marks: Vec<Overlay>) needs { native.C } fails { native.Failed } {
     r.clock += 1
     let whole = geom.Rect { x0: 0.0, y0: 0.0, x1: width.to_f64(), y1: height.to_f64() }
     let on = geom.Rect.sized(0.0, 0.0, frame.size.width.to_f64(), frame.size.height.to_f64())
-    let p = Painter { to_output, clip: expanded(to_output.map_rect(on)).intersect(whole) }
+    let p = Painter { to_output, clip: expanded(to_output.map_rect(on)).intersect(whole), typed }
     if ground.a > 0.0 { p.out.push(native.Command { op: .Fill, rect: whole, color: tint(ground) }) }
     if !p.clip.is_empty() { r.nodes(mut p, frame.nodes)? }
+    p.clip = whole
+    for m in marks {
+        match m {
+            .Bar { rect, map, color } => {
+                let over = expanded(map.map_rect(rect)).intersect(whole)
+                if !over.is_empty() && map.determinant() != 0.0 { p.out.push(native.Command { op: .Bar, rect: over, map: map.inverse(), inner: rect, color: tint(color) }) }
+            }
+            .Text { set, map, key } => r.lettering(mut p, key, set, map)?
+        }
+    }
     if !r.gpu.draw(slot, width, height, p.out) { fail native.Failed { code: 1, message: "a page has too many layers inside each other" } }
     // Coverage the last draws didn't use is of another scale or an older text.
     for key in r.covers.keys() {
@@ -45,7 +65,7 @@ pub fn Renderer.show(r: Renderer, slot: u32, host: u64, external: u64) -> bool n
 priv fn Renderer.nodes(mut r: Renderer, mut p: Painter, nodes: Vec<Node>) needs { native.C } fails { native.Failed } { for node in nodes { r.paint(mut p, node)? } }
 
 priv fn Renderer.paint(mut r: Renderer, mut p: Painter, node: Node) needs { native.C } fails { native.Failed } {
-    if !node.visible { return }
+    if !node.visible || node.letters is .Some(id) && p.typed == .Some(id) { return }
     let whole = node.opacity >= 1.0
     for m in node.masks { whole = whole && !m.visible }
     let through = node.group && node.blend is .PassThrough

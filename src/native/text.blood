@@ -63,6 +63,19 @@ pub fn boundaries(text: str, kind: Boundary) -> Vec<u64> needs { C } fails { Fai
     out
 }
 
+/// The pieces of a text between its word boundaries: each one's end, and whether it's a word rather than white space or
+/// punctuation.
+pub fn words(text: str) -> Vec<(u64, bool)> needs { C } fails { Failed } {
+    let r = taken(C.text_breaks(text, 2))?
+    let out: Vec<(u64, bool)> = []
+    while r.more() {
+        let at = r.u32().to_u64()
+        let word = r.u32() == 1
+        if at > 0 { out.push((at, word)) }
+    }
+    out
+}
+
 pub struct Bidi {
     /// Each byte's embedding level; an odd one is right to left.
     pub levels: Vec<u8>

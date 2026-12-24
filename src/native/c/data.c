@@ -159,6 +159,46 @@ static const uint8_t pyvi_words[] = {
 #embed "../data/pyvi-words.txt"
 };
 
+static const uint8_t locale_ar[] = {
+#embed "../../../packages/koharu/public/locales/ar/translation.json"
+};
+static const uint8_t locale_en_US[] = {
+#embed "../../../packages/koharu/public/locales/en-US/translation.json"
+};
+static const uint8_t locale_es_ES[] = {
+#embed "../../../packages/koharu/public/locales/es-ES/translation.json"
+};
+static const uint8_t locale_fr_FR[] = {
+#embed "../../../packages/koharu/public/locales/fr-FR/translation.json"
+};
+static const uint8_t locale_ja_JP[] = {
+#embed "../../../packages/koharu/public/locales/ja-JP/translation.json"
+};
+static const uint8_t locale_ko_KR[] = {
+#embed "../../../packages/koharu/public/locales/ko-KR/translation.json"
+};
+static const uint8_t locale_pt_BR[] = {
+#embed "../../../packages/koharu/public/locales/pt-BR/translation.json"
+};
+static const uint8_t locale_ru_RU[] = {
+#embed "../../../packages/koharu/public/locales/ru-RU/translation.json"
+};
+static const uint8_t locale_tr_TR[] = {
+#embed "../../../packages/koharu/public/locales/tr-TR/translation.json"
+};
+static const uint8_t locale_vi[] = {
+#embed "../../../packages/koharu/public/locales/vi/translation.json"
+};
+static const uint8_t locale_wuu[] = {
+#embed "../../../packages/koharu/public/locales/wuu/translation.json"
+};
+static const uint8_t locale_zh_CN[] = {
+#embed "../../../packages/koharu/public/locales/zh-CN/translation.json"
+};
+static const uint8_t locale_zh_TW[] = {
+#embed "../../../packages/koharu/public/locales/zh-TW/translation.json"
+};
+
 #define ENTRY(name, data) {name, data, sizeof data}
 static const struct { const char *name; const uint8_t *data; size_t len; } files[] = {
   ENTRY("hyphens/af", hyphens_af),
@@ -209,6 +249,19 @@ static const struct { const char *name; const uint8_t *data; size_t len; } files
   ENTRY("hyphens/tk", hyphens_tk),
   ENTRY("hyphens/tr", hyphens_tr),
   ENTRY("hyphens/uk", hyphens_uk),
+  ENTRY("locales/ar", locale_ar),
+  ENTRY("locales/en-US", locale_en_US),
+  ENTRY("locales/es-ES", locale_es_ES),
+  ENTRY("locales/fr-FR", locale_fr_FR),
+  ENTRY("locales/ja-JP", locale_ja_JP),
+  ENTRY("locales/ko-KR", locale_ko_KR),
+  ENTRY("locales/pt-BR", locale_pt_BR),
+  ENTRY("locales/ru-RU", locale_ru_RU),
+  ENTRY("locales/tr-TR", locale_tr_TR),
+  ENTRY("locales/vi", locale_vi),
+  ENTRY("locales/wuu", locale_wuu),
+  ENTRY("locales/zh-CN", locale_zh_CN),
+  ENTRY("locales/zh-TW", locale_zh_TW),
   ENTRY("jieba", jieba), ENTRY("jieba-hmm", jieba_hmm), ENTRY("pyvi", pyvi), ENTRY("pyvi-words", pyvi_words),
 };
 /* The file `name`; nothing for one there isn't. */

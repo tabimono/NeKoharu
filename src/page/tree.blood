@@ -24,6 +24,8 @@ struct Kept { key: scene.Hash, content: Content, used: u64, levels: Vec<Level> =
 struct Node {
     /// The layer it draws, a block's clean-up by its own id; `None` for the background and a translation.
     layer: Option<scene.Id>
+    /// The text layer whose text it draws, or the block whose translation.
+    letters: Option<scene.Id> = .None
     visible: bool
     opacity: f32 = 1.0
     blend: scene.Blend = .Normal
@@ -161,7 +163,7 @@ priv fn Renderer.layer(mut r: Renderer, session: scene.Session, layer: scene.Lay
         .Balloon(_) => group = true
         .Block(b) => {
             group = true
-            children = r.block(session, b.get())?
+            children = r.block(session, layer.head.id, b.get())?
         }
         .Text(t) => {
             let text = t.get()
@@ -188,11 +190,11 @@ priv fn Renderer.layer(mut r: Renderer, session: scene.Session, layer: scene.Lay
             out.bounds = .Some(if out.bounds is .Some(all) { all.union(own) } else { own })
         }
     }
-    Node { opacity: layer.head.opacity, blend: layer.head.blend, group, children, masks, ..out }
+    Node { opacity: layer.head.opacity, blend: layer.head.blend, letters: if layer.kind() is .Text { .Some(layer.head.id) } else { .None }, group, children, masks, ..out }
 }
 
 /// A block draws its clean-up through its mask, then its translation; its source is never drawn.
-priv fn Renderer.block(mut r: Renderer, session: scene.Session, b: scene.Block) -> Vec<Node> needs { native.C } fails { scene.Error, native.Failed } {
+priv fn Renderer.block(mut r: Renderer, session: scene.Session, id: scene.Id, b: scene.Block) -> Vec<Node> needs { native.C } fails { scene.Error, native.Failed } {
     let (cover, cleaned): (Option<Drawn>, Option<Drawn>) = (.None, .None)
     if r.tiles(session, b.mask.head.id, .Gray8)? is .Some(at) { cover = .Some(Drawn { at, map: moved(b.mask.offset) }) }
     if r.tiles(session, b.cleanup.head.id, .Rgba8)? is .Some(at) { cleaned = .Some(Drawn { at, map: moved(b.cleanup.offset) }) }
@@ -205,7 +207,7 @@ priv fn Renderer.block(mut r: Renderer, session: scene.Session, b: scene.Block) 
     if b.translation.get() is .Some(text) {
         let set: Option<Drawn> = .None
         if r.text(session.project.meta, text)? is .Some(at) { set = .Some(Drawn { at, map: text.transform }) }
-        out.push(r.node(.None, true, set))
+        out.push(Node { letters: .Some(id), ..r.node(.None, true, set) })
     }
     out
 }
@@ -266,4 +268,42 @@ priv fn Renderer.tiles(mut r: Renderer, session: scene.Session, id: scene.Id, fo
     if r.known(key) is .Some(at) { return .Some(at) }
     let .Some((own, level)) = assembled(session, id, format)? else { return .None }
     .Some(r.keep_pixels(key, own, level))
+}
+
+/// What a layer draws, in its own coordinates: for a text the box it laid out in, and whether it runs past its frame.
+@derive(Copy, Eq) pub struct Extent { pub box: geom.Rect, pub overflowed: bool }
+
+/// What `id` draws on its own: a layer, a block's clean-up by its own id, or a block's translation; `None` when nothing.
+pub fn Renderer.extent(r: Renderer, frame: Frame, id: scene.Id) -> Option<Extent> { r.extent_in(frame.nodes, id) }
+
+priv fn Renderer.extent_in(r: Renderer, nodes: Vec<Node>, id: scene.Id) -> Option<Extent> {
+    for node in nodes {
+        if (node.letters == .Some(id) || node.letters is .None && node.layer == .Some(id)) && node.content is .Some(d) {
+            return match r.kept[d.at].content {
+                .Text(t) => .Some(Extent { box: t.frame, overflowed: t.overflowed })
+                .Shape(v) => .Some(Extent { box: v.path.bounds(), overflowed: false })
+                .Pixels(p) => .Some(Extent { box: p.bounds(), overflowed: false })
+                .Drawing => .None
+            }
+        }
+        if r.extent_in(node.children, id) is .Some(e) { return .Some(e) }
+    }
+    .None
+}
+
+/// Whether the raster layer `id` has a pixel at `at`, on the page.
+pub fn Renderer.paints(r: Renderer, frame: Frame, id: scene.Id, at: geom.Point) -> bool { r.paints_in(frame.nodes, id, at) }
+
+priv fn Renderer.paints_in(r: Renderer, nodes: Vec<Node>, id: scene.Id, at: geom.Point) -> bool {
+    for node in nodes {
+        if node.layer == .Some(id) && node.content is .Some(d) && r.kept[d.at].content is .Pixels(own) && d.map.affine() is .Some(m) {
+            let p = m.inverse().map(at)
+            let box = own.bounds()
+            if !box.contains(p) { return false }
+            let level: view Level = r.kept[d.at].levels[0]
+            return level.data[((p.y - box.y0).to_u64() * level.width.to_u64() + (p.x - box.x0).to_u64()) * 4 + 3] > 0
+        }
+        if r.paints_in(node.children, id, at) { return true }
+    }
+    false
 }

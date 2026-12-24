@@ -61,16 +61,23 @@ fn mixed(mode: u32, b: vec3f, s: vec3f) -> vec3f {
 }
 fn plain(c: vec4f) -> vec3f { if (c.a <= 0.0) { return vec3f(0.0); } return c.rgb / c.a; }
 
+/* How much of the pixel at `at` `inner` covers, through the command's map. */
+fn covered(at: vec2f) -> f32 {
+  let p = vec2f(dot(c.m0.xy, at) + c.m1.x, dot(c.m0.zw, at) + c.m1.y);
+  let step = vec2f(length(c.m0.xy), length(c.m0.zw));
+  let part = clamp((min(p + step * 0.5, c.inner.zw) - max(p - step * 0.5, c.inner.xy)) / step, vec2f(0.0), vec2f(1.0));
+  return part.x * part.y;
+}
+
 @fragment fn fragment(@builtin(position) at: vec4f) -> @location(0) vec4f {
   switch c.op {
     case 0u: {
       let p = vec2f(dot(c.m0.xy, at.xy) + c.m1.x, dot(c.m0.zw, at.xy) + c.m1.y);
-      let step = vec2f(length(c.m0.xy), length(c.m0.zw));
-      let covered = clamp((min(p + step * 0.5, c.inner.zw) - max(p - step * 0.5, c.inner.xy)) / step, vec2f(0.0), vec2f(1.0));
-      return textureSampleLevel(source, smooth_sampler, p / vec2f(textureDimensions(source)), 0.0) * covered.x * covered.y * c.opacity;
+      return textureSampleLevel(source, smooth_sampler, p / vec2f(textureDimensions(source)), 0.0) * covered(at.xy) * c.opacity;
     }
     case 1u: { return c.color * textureLoad(source, vec2i(at.xy - c.rect.xy) + vec2i(c.inner.xy), 0).r; }
     case 2u: { return c.color; }
+    case 5u: { return c.color * covered(at.xy); }
     default: {
       let top = textureLoad(source, vec2i(at.xy), 0) * c.opacity;
       if (c.mix == 0u) { return top; }
