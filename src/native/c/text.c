@@ -292,6 +292,16 @@ static void put_name(kh_result *r, hb_face_t *face) {
 }
 /* A face for good: its handle, PostScript name, width, slant (0 upright, 1 italic, 2 oblique by an angle), weight and
    variation axes. */
+int64_t kh_faces_in(const uint8_t *path, size_t n) {
+  kh_result *r = kh_result_new();
+  char *name = terminated(path, n);
+  hb_blob_t *file = hb_blob_create_from_file_or_fail(name);
+  free(name);
+  if (!file) return kh_fail(r, 1, "the font file can't be read");
+  kh_put_u32(r, hb_face_count(file));
+  hb_blob_destroy(file);
+  return kh_done(r);
+}
 int64_t kh_face_open(const uint8_t *path, size_t n, uint32_t index) {
   kh_result *r = kh_result_new();
   char *name = terminated(path, n);

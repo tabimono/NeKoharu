@@ -1,0 +1,79 @@
+/// The widest box a text outside a balloon may take.
+namespace pipeline
+
+/// How many times its width a box widens to at most. Without a limit a text covered a face beside it, and hardly more of them
+/// on 28 pages reached their page's size.
+priv const WIDEST: f64 = 2.5;
+
+priv fn area(r: geom.Rect) -> f64 { r.width() * r.height() }
+priv fn moved(r: geom.Rect, by: geom.Point) -> geom.Rect { geom.Rect { x0: r.x0 - by.x, y0: r.y0 - by.y, x1: r.x1 - by.x, y1: r.y1 - by.y } }
+
+/// The widest box block `id`'s translation may take outside a balloon, in its own coordinates: about its source's, along the
+/// lines to `WIDEST` times its shorter side but not past its longer, and across them to three of `line`, off the edges of the
+/// panel it's in or of the page, and off the page's other texts and balloons.
+fn widest(page: scene.Page, id: scene.Id, source: scene.Text, line: Option<f64>) -> Option<geom.Rect> {
+    let .Box { bounds, .. } = source.frame else { return .None }
+    let own = bounds.geom()
+    let center = own.center()
+    let (short, long) = (own.width().min(own.height()), own.width().max(own.height()))
+    let line = line ?? short
+    let gap = line / 4.0
+    // Moved about where its centre lies on the page. Its tilt isn't undone: a page turned back by it bounds far more than the
+    // page.
+    let by = if source.transform.map(center) is .Some(at) { center.to(at) } else { geom.Point { x: 0.0, y: 0.0 } }
+    let sheet = geom.Rect { x0: 0.0, y0: 0.0, x1: page.size.width.to_f64(), y1: page.size.height.to_f64() }
+    let whole = moved(sheet, by)
+    if page.parent(id) is .Some(holder) && holder.content is .Panel(p) {
+        let panel = moved(p.outline.path().bounds().intersect(sheet), by)
+        if area(panel.intersect(own)) > 0.8 * area(own) { whole = panel }
+    }
+    whole = whole.inflate(0.0 - gap, 0.0 - gap)
+    let found: Vec<(geom.Rect, bool)> = []
+    beside(page.layers, id, false, mut found)
+    let others: Vec<(geom.Rect, bool)> = []
+    for (rect, grows) in found {
+        let rect = moved(rect, by)
+        if grows || area(rect.intersect(own)) < 0.5 * area(own) { others.push((rect, grows)) }
+    }
+    let room = own
+    let most = (WIDEST * short).min(long).max(own.width())
+    let (x0, x1) = grown((own.x0, own.x1), (center.x - most / 2.0, center.x + most / 2.0), (whole.x0, whole.x1), [((o.0.x0, o.0.x1), o.1) for o in others if o.0.y1 > room.y0 && o.0.y0 < room.y1], gap)
+    room.x0 = x0
+    room.x1 = x1
+    let most = own.height().max(3.0 * line)
+    let (y0, y1) = grown((own.y0, own.y1), (center.y - most / 2.0, center.y + most / 2.0), (whole.y0, whole.y1), [((o.0.y0, o.0.y1), o.1) for o in others if o.0.x1 > room.x0 && o.0.x0 < room.x1], gap)
+    room.y0 = y0
+    room.y1 = y1
+    if x0.is_finite() && x1.is_finite() && y0.is_finite() && y1.is_finite() { .Some(room) } else { .None }
+}
+
+/// `own` grown to `wanted` along one axis: within `whole`, `gap` off the others or, where one may grow toward it too, halfway
+/// to it. What one side has no room for, the other takes.
+priv fn grown(own: (f64, f64), wanted: (f64, f64), whole: (f64, f64), others: Vec<((f64, f64), bool)>, gap: f64) -> (f64, f64) {
+    let middle = (own.0 + own.1) / 2.0
+    let (low, high) = whole
+    for ((from, to), grows) in others {
+        if to <= middle { low = low.max(if grows { (to + own.0) / 2.0 } else { to + gap }) } else if from >= middle { high = high.min(if grows { (from + own.1) / 2.0 } else { from - gap }) }
+    }
+    let (low, high) = (low.min(own.0), high.max(own.1))
+    let (start, end) = wanted
+    if start < low {
+        end += low - start
+        start = low
+    }
+    if end > high {
+        start = (start - (end - high)).max(low)
+        end = high
+    }
+    (start.min(own.0), end.max(own.1))
+}
+
+/// Where the page's other texts and its balloons lie, each with whether it may grow too, as a text outside a balloon may. A
+/// balloon's text counts beside its balloon, which a text written over the balloon's edge may lie across.
+priv fn beside(layers: Vec<scene.Layer>, id: scene.Id, enclosed: bool, mut found: Vec<(geom.Rect, bool)>) {
+    for layer in layers {
+        if layer.content is .Balloon(b) { found.push((b.outline.path().bounds(), false)) }
+        if layer.content is .Block(b) && layer.head.id != id && b.view().source.bounds() is .Some(rect) { found.push((rect, !enclosed)) }
+        beside(layer.children, id, enclosed || layer.content is .Balloon(_), mut found)
+    }
+}

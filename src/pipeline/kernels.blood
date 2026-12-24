@@ -1,0 +1,215 @@
+/// Which kernel's style a translation is lettered in: its source's, as detection read it and pooled with the project's readings
+/// of its kind, when detection is sure of its group, a sound effect's as a text's; a speech balloon's text read as antique or
+/// mincho in the project's dialogue face of the two, as a book letters its dialogue in one and the font network can't tell them
+/// apart; and bold when its source is heavier than the book's dialogue, as a shout's is.
+namespace pipeline
+
+/// The least probability of a source's likeliest group of kernels that letters it in that group's likeliest kernel's style
+/// rather than antique's. A group's, since detection splits a face among the kernels of its look.
+priv const SURE: f64 = 0.6;
+/// The least probability of the mincho kernels that letters a text as them. Antique kana with gothic kanji, the commonest
+/// dialogue face, reads as them, as the network knows 21 antique fonts against 1,189 mincho ones, often past 0.9: of Manga109
+/// texts read at 0.9 and up, every fourth book's middle pages, 91 were in a mincho face and 48 in an antique one, and from
+/// 0.995 on, 87 and 27. Neither a text's share of kanji nor a book's share of mincho readings told the two apart.
+priv const MINCHO: f64 = 0.995;
+/// How much heavier than the book's dialogue a source's stroke is to be bold.
+priv const HEAVY: f64 = 1.3;
+priv const BOLD: u16 = 700;
+/// How far a block's reading leans to its project's reading of its kind: the power the others' mean takes in their product. On
+/// Manga109, with the five crops detection averages, 0.5 left a style changed by a crop's margin for none of the balloon
+/// texts, 5% of free texts, and 4% of sound effects.
+priv const POOL: f64 = 0.5;
+/// The share of Han among a text's Han and kana from which it's kanji-heavy, and the least such balloon texts, and their least
+/// mean reading as the mincho kernels, that set a project's dialogue in mincho. Antique sets its kanji in gothic, so its
+/// kanji-heavy texts seldom read as mincho, where its kana-heavy ones often do: on Manga109, the books whose dialogue is in
+/// mincho read 0.92 and 1.00, those in antique 0.26 at most, and Dorohedoro's first volume, in antique, 0.22 over 112 texts.
+priv const KANJI: f64 = 0.4;
+priv const KANJI_TEXTS: u64 = 5;
+priv const MINCHO_DIALOGUE: f64 = 0.7;
+/// The least share of a balloon's outline, simplified to within a fiftieth of its diagonal, running within `SQUARE` degrees of
+/// horizontal or vertical that makes it a box. Narration and monologue sit in boxes, one or two run together, often in a face
+/// of their own, where speech balloons curve and a shout's spikes run diagonal: in chapter 119 of Tensei Goblin, 22 of the 28
+/// balloon texts read as mincho, its narration, were in boxes, against 1 of the 36 read as antique and none of the 10 gothic
+/// shouts; in Dorohedoro's first volume, 22 of the 474 read as mincho.
+priv const BOX: f64 = 0.8;
+priv const SQUARE: f64 = 10.0;
+
+/// The kernels in the order they're declared, which a reading's probabilities follow.
+priv const ORDERED: [scene.Kernel; 19] = [
+    .Antique, .Mincho, .Fangsong, .Kaisho, .Textbook, .Gothic, .Rounded, .Handwriting, .Brush, .Gyosho, .Gyokai, .Sosho
+    .Reisho, .Tensho, .Kointai, .Weibei, .Design, .Pop, .Decorative
+];
+priv fn place_of(k: scene.Kernel) -> u64 {
+    let at: u64 = 0
+    for i in 0..ORDERED.len() { if ORDERED[i] == k { at = i } }
+    at
+}
+
+/// What a block is, which a project letters alike: a text in a speech balloon, a text in a box, a text outside both, or a
+/// sound effect.
+@derive(Copy, Eq) priv enum Sort { Balloon, Box, Free, Sfx }
+
+/// A block's reading: how likely each style is to be its source's, 0 for one detection didn't read, and its stroke over its
+/// size, what it is, and whether its source is kanji-heavy.
+priv struct Reading { id: scene.Id, kernels: Vec<f64>, stroke: Option<f64>, sort: Sort, kanji: bool }
+
+/// Its likeliest group, with the probability its kernels sum to, and the likeliest kernel in it.
+priv fn Reading.top(r: Reading) -> Option<(scene.Kernel, f64, scene.Kernel)> {
+    let groups: Vec<f64> = Vec.filled(ORDERED.len(), 0.0)
+    for i in 0..ORDERED.len() { groups[place_of(ORDERED[i].group())] += r.kernels[i] }
+    let group: Option<u64> = .None
+    for i in 0..groups.len() { if groups[i] > 0.0 && (group is .None || group is .Some(g) && groups[i] >= groups[g]) { group = .Some(i) } }
+    let group = group?
+    let best: Option<u64> = .None
+    for i in 0..ORDERED.len() {
+        if ORDERED[i].group() != ORDERED[group] || r.kernels[i] == 0.0 { continue }
+        if best is .None || best is .Some(b) && r.kernels[i] >= r.kernels[b] { best = .Some(i) }
+    }
+    .Some((ORDERED[group], groups[group], ORDERED[best?]))
+}
+
+/// Each block's reading, the project's dialogue face, and how heavy its dialogue is, read once for a project. The dialogue is
+/// its texts in speech balloons, or every text outside them when none is in one: per page, a page of mostly monologue would
+/// weigh rounded gothic as its dialogue.
+struct Kernels {
+    readings: Vec<Reading>
+    face: scene.Kernel
+    /// The median stroke of the dialogue texts read as antique or mincho.
+    stroke: Option<f64>
+}
+
+fn Kernels.of(project: scene.Project) -> Kernels needs { native.C } fails { scene.Error } {
+    let readings: Vec<Reading> = []
+    for id in project.order {
+        let .Some(page) = project.page(id) else { continue }
+        for (block, held) in page.blocks() { readings.push(reading(page, block, held)?) }
+    }
+    let spoken = false
+    for r in readings { if r.sort == .Balloon { spoken = true } }
+    let face = face([r.clone() for r in readings if is_dialogue(r, spoken)])
+    pool(mut readings)
+    let strokes: Vec<f64> = []
+    for r in readings { if is_dialogue(r, spoken) && r.top() is .Some((group, _, _)) && confused(group) && r.stroke is .Some(s) { strokes.push(s) } }
+    Kernels { readings, face, stroke: middle(strokes) }
+}
+priv fn is_dialogue(r: Reading, spoken: bool) -> bool { r.sort == .Balloon || !spoken && r.sort != .Sfx }
+
+/// The style block `id` of the project is lettered in, and the weight it's set at when its source is heavier than the book's
+/// dialogue. A speech balloon's text read as antique or mincho takes the project's dialogue face, as a book's dialogue keeps
+/// one face from balloon to balloon where the network reads antique's kana as mincho; any other block keeps its own, antique's
+/// when detection isn't sure of it, so a gothic shout, a rounded thought, or a box's narration keeps its face.
+fn Kernels.style(k: Kernels, id: scene.Id) -> (scene.Kernel, Option<u16>) {
+    for r in k.readings {
+        if r.id != id { continue }
+        let kernel: scene.Kernel = .Antique
+        if r.top() is .Some((group, sum, own)) && sum >= SURE && !(group == .Mincho && sum < MINCHO) { kernel = own }
+        if r.sort == .Balloon && confused(kernel.group()) { kernel = k.face }
+        let heavy = r.stroke is .Some(own) && k.stroke is .Some(dialogue) && own >= HEAVY * dialogue
+        return (kernel, if heavy { .Some(BOLD) } else { .None })
+    }
+    (.Antique, .None)
+}
+
+/// Whether `group` is antique or mincho, which the font network confuses.
+priv fn confused(group: scene.Kernel) -> bool { group == .Antique || group == .Mincho }
+
+/// The face of a project's `dialogue`: mincho when its kanji-heavy texts read as the mincho kernels, else antique.
+priv fn face(dialogue: Vec<Reading>) -> scene.Kernel {
+    let (sum, count): (f64, u64) = (0.0, 0)
+    for r in dialogue {
+        if !r.kanji { continue }
+        count += 1
+        for i in 0..ORDERED.len() { if ORDERED[i].group() == .Mincho { sum += r.kernels[i] } }
+    }
+    if count >= KANJI_TEXTS && sum / count.to_f64() >= MINCHO_DIALOGUE { .Mincho } else { .Antique }
+}
+
+/// Whether a balloon's `outline` is a box: `BOX` or more of it, simplified, runs within `SQUARE` degrees of horizontal or
+/// vertical.
+priv fn squared_off(outline: geom.Path) -> bool {
+    let points: Vec<geom.Point> = []
+    for el in outline.els { match el {
+        .Move(a) | .Line(a) => points.push(a)
+        .Quad(_, a) => points.push(a)
+        .Cubic(_, _, a) => points.push(a)
+        .Close => ()
+    } }
+    if points.len() < 4 { return false }
+    let bounds = outline.bounds()
+    let epsilon = geom.Point { x: bounds.width(), y: bounds.height() }.length() / 50.0
+    // Simplified as two halves split at the point farthest from the first: a closed simplification measures from a chord
+    // between the first point and the last, which a closed outline makes a point.
+    let start = points[0]
+    let far: u64 = 0
+    for i in 0..points.len() { if start.to(points[i]).length() >= start.to(points[far]).length() { far = i } }
+    if far == 0 { return false }
+    let back: Vec<geom.Point> = [points[i] for i in far..points.len()]
+    back.push(start)
+    let ring: Vec<geom.Point> = [points[i] for i in pix.corners([points[i] for i in 0..far + 1], epsilon)]
+    for i in pix.corners(back, epsilon) { ring.push(back[i]) }
+    let (total, square): (f64, f64) = (0.0, 0.0)
+    for i in 0..ring.len() {
+        let side = ring[i].to(ring[(i + 1) % ring.len()])
+        let angle = side.y.abs().atan2(side.x.abs()) * (180.0 / std.f64.PI)
+        total += side.length()
+        if angle <= SQUARE || angle >= 90.0 - SQUARE { square += side.length() }
+    }
+    total > 0.0 && square >= BOX * total
+}
+
+/// Each reading times the mean of its project's other readings of its kind, to the power `POOL`, so a reading the crop swings
+/// doesn't stand alone.
+priv fn pool(mut readings: Vec<Reading>) {
+    let sorts: [Sort; 4] = [.Balloon, .Box, .Free, .Sfx]
+    for sort in sorts {
+        let (sums, count): (Vec<f64>, f64) = (Vec.filled(ORDERED.len(), 0.0), 0.0)
+        for r in readings {
+            if r.sort != sort || r.top() is .None { continue }
+            for i in 0..sums.len() { sums[i] += r.kernels[i] }
+            count += 1.0
+        }
+        if count < 2.0 { continue }
+        for r in mut readings {
+            if r.sort != sort { continue }
+            let total: f64 = 0.0
+            for i in 0..sums.len() {
+                if r.kernels[i] == 0.0 { continue }
+                r.kernels[i] = r.kernels[i] * ((sums[i] - r.kernels[i]) / (count - 1.0) + 0.001).pow(POOL)
+                total += r.kernels[i]
+            }
+            if total > 0.0 { for i in 0..sums.len() { r.kernels[i] = r.kernels[i] / total } }
+        }
+    }
+}
+
+/// Block `id`'s reading, which fails on a detection it can't read, with the mincho kernels, which kana alone can't tell from
+/// antique, read as antique when its source has no Han character.
+priv fn reading(page: scene.Page, id: scene.Id, block: scene.Block) -> Reading needs { native.C } fails { scene.Error } {
+    let (han, kana): (u64, u64) = (0, 0)
+    for c in native.chars(block.source.content.text()) {
+        if c.script == native.Tag.of("Hani") { han += 1 } else if c.script == native.Tag.of("Hira") || c.script == native.Tag.of("Kana") { kana += 1 }
+    }
+    let kernels: Vec<f64> = Vec.filled(ORDERED.len(), 0.0)
+    let stroke: Option<f64> = .None
+    if page.layer(id) is .Some(layer) && layer.head.attributes.get_view("koharu") is .Some(own) && own.get_view("detection") is .Some(found) {
+        try {
+            if found.get_view("stroke") is .Some(s) { stroke = std.json.decode<Option<f64>>(s.encode())? }
+            if found.get_view("kernels") is .Some(read) {
+                for (name, probability) in std.json.decode<Map<str, f64>>(read.encode())?.entries() {
+                    let kernel = std.json.decode<scene.Kernel>(std.json.encode(name))?
+                    if kernel.group() == .Mincho && han == 0 { kernel = .Antique }
+                    kernels[place_of(kernel)] += probability
+                }
+            }
+        } catch { _ => fail scene.Error.Corrupt("block $id's detection can't be read") }
+    }
+    let sort: Sort = if block.role == .Sfx { .Sfx } else if page.parent(id) is .Some(holder) && holder.content is .Balloon(b) { if squared_off(b.outline.path()) { .Box } else { .Balloon } } else { .Free }
+    Reading { id, kernels, stroke, sort, kanji: han > 0 && han.to_f64() >= KANJI * (han + kana).to_f64() }
+}
+
+/// The middle of `values`, the larger of two.
+fn middle(values: Vec<f64>) -> Option<f64> {
+    let sorted = values.clone()
+    sorted.sort_by { a, b => pix.order(a, b) }
+    if sorted.len() == 0 { .None } else { .Some(sorted[sorted.len() / 2]) }
+}

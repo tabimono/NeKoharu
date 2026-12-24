@@ -15,6 +15,10 @@ pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std
         stages_match(args[1], args[2], args[3])
         return
     }
+    if args[0] == "places" {
+        places_match(args[1], args[2], args[3], args[4], if args.len() > 5 { args[5].clone() } else { "" })
+        return
+    }
     if args[0] == "models" {
         models_match(args[1], args[2], args[3])
         return

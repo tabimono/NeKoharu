@@ -1,0 +1,335 @@
+/// The size a page is lettered at, measured as the renderer draws it, and how a text that draws smaller is brought up to it, or
+/// kept at it past a balloon too narrow for its words, off the page's other balloons and texts. One its room holds larger
+/// still fills its room.
+namespace pipeline
+
+/// The margins a balloon's text may have, in ems, the widest first. Three quarters keeps a gap from the balloon's border the
+/// eye sees; half held a text 15 to 17% larger but set letters against the border.
+priv const MARGINS_OF_ROOM: [f64; 3] = [1.0, 0.875, 0.75];
+/// Of a balloon's text's size, how large a narrower margin lets it draw before the margin stops narrowing.
+priv const ROOMY: f64 = 1.15;
+/// The steps a frame widens in, along its lines and across them.
+priv const ALONG: u64 = 16;
+priv const ACROSS: u64 = 4;
+/// Of the page's size, the least a text draws at rather than run past its room: under it, as under the share the renderer
+/// starts a hyphen at, it looks smaller than its neighbours.
+priv const NEAR: f64 = 0.9;
+/// Of its room's height, the most a balloon's text at the page's size may take and leave the balloon empty, as a word as wide
+/// as the room holds it small. Of a chapter's 92 balloon texts, those that looked empty took at most 0.38 of it, and the rest
+/// 0.59 or more.
+priv const EMPTY: f64 = 0.5;
+/// The margin, in ems, of a text lifted toward its source's size: up to the balloon's border but off it. Half an em held
+/// "Leave it to me!" at 24 px in a balloon its 40 px original filled.
+priv const BORDER: f64 = 0.125;
+/// Of the larger of two sources' sizes, the least the smaller is for a balloon's two texts to be set alike: a remark lettered
+/// at 19 pixels beside 23 is set apart, and 24 beside 26 alike.
+priv const ALIKE: f64 = 0.85;
+
+/// A text of the page, its translation in the room it has.
+struct Placed {
+    id: scene.Id
+    role: scene.Role
+    source: scene.Text
+    /// The balloon it's in.
+    balloon: Option<scene.Id>
+    text: scene.Text
+    /// The widest box it may take outside a balloon.
+    widest: Option<geom.Rect>
+}
+priv fn Placed.at(p: Placed, frame: scene.Frame, size: Option<f64>) -> scene.Text {
+    let text = p.text.clone()
+    text.frame = frame.clone()
+    if size is .Some(_) { text.style.chars.size = size }
+    text
+}
+priv fn at(text: scene.Text, size: f64) -> scene.Text {
+    let out = text.clone()
+    out.style.chars.size = .Some(size)
+    out
+}
+fn boxed(r: geom.Rect) -> scene.Frame { .Box { bounds: scene.Bounds { x: r.x0, y: r.y0, width: r.width(), height: r.height() }, fit: .Best, anchor: .Center } }
+
+/// The size of the page `placed` are on: the median of the largest its dialogue's rooms hold in whole words, each measured
+/// from its sources' size, `source`. Its dialogue is its texts in balloons, or every text when none is in one: a running
+/// head's or a title's widened frame holds far more than a balloon, and two set a page's one balloon text past its balloon at
+/// nearly three times its source's size. Page medians agree within a work, where a size over its pages followed the tightest
+/// one.
+fn page_size(mut lib: page.Library, meta: scene.Meta, placed: Vec<Placed>, source: Option<f64>) -> Option<f64> needs { native.C } fails { native.Failed } {
+    let enclosed = false
+    for p in placed { if p.role == .Text && p.balloon is .Some(_) { enclosed = true } }
+    let held: Vec<f64> = []
+    for p in placed {
+        if p.role != .Text || enclosed && p.balloon is .None { continue }
+        let text = p.at(if p.widest is .Some(r) { boxed(r) } else { p.text.frame.clone() }, source)
+        // A text of no language has no hyphens.
+        text.language = "und"
+        let size = drawn(mut lib, meta, text)?
+        // A text of no characters draws at none.
+        if size > 0.0 { held.push(size) }
+    }
+    middle(held)
+}
+
+/// Brings `p` up to `size`, the page's, or toward `source`, its source's, when that's larger and its balloon would look empty
+/// at the page's size, as the original fills it: as large as its balloon holds up to `source`, within `BORDER` of its border;
+/// and when the balloon still looks empty there, past its border too, up to the size at which it no longer does or `source`.
+/// Taking `source` whole overfilled tall balloons whose lines it multiplied, and stopping at the border left a word as wide as
+/// a narrow balloon at a fraction of its original. Gives the size it's set at, and what its room holds when it runs past the
+/// room.
+fn lift(mut lib: page.Library, meta: scene.Meta, mut p: Placed, size: f64, source: Option<f64>) -> (f64, Option<f64>) needs { native.C } fails { native.Failed } {
+    let given = p.text.frame.clone()
+    let held = reach(mut lib, meta, mut p, size)?
+    let .Some(source) = source else { return (size, held) }
+    if source <= size || !empty(mut lib, meta, at(p.text, size))? { return (size, held) }
+    let before = p.text.frame.clone()
+    p.text.frame = given
+    if reach(mut lib, meta, mut p, source)? is .None { return (source, .None) }
+    // What the balloon holds up to its border, as the original's letters reach it; shrinking from its source's size finds that
+    // in a narrow balloon, where growing from the page's stopped short of it.
+    if p.text.frame is .Path { path, anchor, inset, .. } { p.text.frame = .Path { path: path.clone(), fit: .Best, anchor, inset: inset.min(BORDER) } }
+    let fills = drawn(mut lib, meta, at(p.text, source))?
+    let (start, set, holds): (f64, f64, Option<f64>) = if fills >= size { (fills, source, .None) } else {
+        p.text.frame = before
+        (size, size, held)
+    }
+    // Past the border, in the same room.
+    let .Path { path, anchor, inset, .. } = p.text.frame else { return (set, holds) }
+    let past = p.text.clone()
+    past.frame = .Path { path: path.clone(), fit: .None, anchor, inset }
+    if start >= 0.999 * source || !empty(mut lib, meta, at(past, start))? { return (set, holds) }
+    let grown = source
+    if !empty(mut lib, meta, at(past, source))? {
+        let (low, high) = (start, source)
+        for _ in 0..8 {
+            let middle = (low + high) / 2.0
+            if empty(mut lib, meta, at(past, middle))? { low = middle } else { high = middle }
+        }
+        grown = high
+    }
+    p.text.frame = past.frame.clone()
+    (grown, .Some(holds ?? start))
+}
+
+/// Narrows the margin of `p`, a balloon's text set at `size` and filling its room, a step of the margins at a time, until it
+/// draws `ROOMY` times that size or the margin is the narrowest: one its share holds only at about the page's size looked
+/// small beside texts that grow to fill roomier balloons.
+fn roomier(mut lib: page.Library, meta: scene.Meta, mut p: Placed, size: f64) needs { native.C } fails { native.Failed } {
+    let .Path { path, fit: .Best, anchor, inset } = p.text.frame.clone() else { return }
+    let margins: Vec<f64> = [inset]
+    for m in MARGINS_OF_ROOM { if m < inset { margins.push(m) } }
+    for margin in margins {
+        p.text.frame = .Path { path: path.clone(), fit: .Best, anchor, inset: margin }
+        if drawn(mut lib, meta, at(p.text, size))? >= ROOMY * size { break }
+    }
+}
+
+/// Whether `text` takes under `EMPTY` of its room's extent across its lines.
+priv fn empty(mut lib: page.Library, meta: scene.Meta, text: scene.Text) -> bool needs { native.C } fails { native.Failed } {
+    let .Path { path, .. } = text.frame else { return false }
+    let .Some(laid) = page.layout(mut lib, meta, text)? else { return false }
+    let room = path.path().bounds()
+    let down = text.direction == .Horizontal
+    let (low, high) = (std.f64.MAX, std.f64.MIN)
+    for line in laid.lines {
+        low = low.min(if down { line.y0 } else { line.x0 })
+        high = high.max(if down { line.y1 } else { line.x1 })
+    }
+    high - low < EMPTY * (if down { room.height() } else { room.width() })
+}
+
+/// Brings `p` up to `size` in the least of its rooms that holds it so, in whole words if one does, or else in the most it may
+/// take. A balloon's text that room holds under `NEAR` of `size` keeps `size` there, running past the room, and what the room
+/// holds is given, the least `clear` shrinks it to. A free text doesn't: its frame has widened as far as it may, and one still
+/// smaller, such as a chapter's subtitle under its title, is a smaller text.
+priv fn reach(mut lib: page.Library, meta: scene.Meta, mut p: Placed, size: f64) -> Option<f64> needs { native.C } fails { native.Failed } {
+    let rooms = frames(p)
+    if rooms.len() == 0 { return .None }
+    let most = rooms[rooms.len() - 1].clone()
+    let held: f64 = 0.0
+    for language in ["und", p.text.language.clone()] {
+        let text = p.at(most, .Some(size))
+        text.language = language.clone()
+        held = drawn(mut lib, meta, text)?
+        if held < 0.999 * size { continue }
+        for room in rooms {
+            text.frame = room.clone()
+            if drawn(mut lib, meta, text)? >= 0.999 * size {
+                p.text.frame = room.clone()
+                return .None
+            }
+        }
+    }
+    p.text.frame = most.clone()
+    if most is .Path { path, anchor, inset, .. } && held < NEAR * size {
+        p.text.frame = .Path { path: path.clone(), fit: .None, anchor, inset }
+        return .Some(held)
+    }
+    .None
+}
+
+/// The rooms `p`'s text may take, from the one it has to the most: in a balloon narrower margins, and outside one wider
+/// frames, along its lines first and then across them.
+priv fn frames(p: Placed) -> Vec<scene.Frame> {
+    match p.text.frame {
+        .Path { path, fit, anchor, inset } => [scene.Frame.Path { path: path.clone(), fit, anchor, inset: inset.min(m) } for m in MARGINS_OF_ROOM]
+        .Box { bounds, .. } => {
+            let .Some(most) = p.widest else { return [] }
+            let own = bounds.geom()
+            let out: Vec<scene.Frame> = []
+            for across in 0..ACROSS + 1 { for along in 0..ALONG + 1 {
+                let (u, v) = (along.to_f64() / ALONG.to_f64(), across.to_f64() / ACROSS.to_f64())
+                out.push(boxed(geom.Rect { x0: own.x0 + (most.x0 - own.x0) * u, y0: own.y0 + (most.y0 - own.y0) * v, x1: own.x1 + (most.x1 - own.x1) * u, y1: own.y1 + (most.y1 - own.y1) * v }))
+            } }
+            out
+        }
+        .Point => []
+    }
+}
+
+/// What a text moves off: the others' lines, each with whether a sound effect's, the page's other balloons, and the page's edge.
+priv struct Around { others: Vec<(geom.Rect, bool)>, walls: Vec<geom.Path>, sheet: geom.Rect }
+priv fn Around.clear(a: Around, lines: Vec<geom.Rect>, sounds: bool) -> bool {
+    for line in lines {
+        if !(a.sheet.x0 <= line.x0 && a.sheet.y0 <= line.y0 && a.sheet.x1 >= line.x1 && a.sheet.y1 >= line.y1) { return false }
+        for (other, sound) in a.others { if (sounds || !sound) && shared(line, other) > 0.0 { return false } }
+        for wall in a.walls { if meets(line, wall) { return false } }
+    }
+    true
+}
+priv fn Around.covered(a: Around, lines: Vec<geom.Rect>) -> f64 {
+    let sum: f64 = 0.0
+    for line in lines { for (other, sound) in a.others { if !sound { sum += shared(line, other) } } }
+    sum
+}
+priv fn shared(a: geom.Rect, b: geom.Rect) -> f64 {
+    let both = a.intersect(b)
+    both.width() * both.height()
+}
+/// Whether `rect` and the inside of `outline` share any area: a corner of either inside the other, or an edge across one of the
+/// other's.
+priv fn meets(rect: geom.Rect, outline: geom.Path) -> bool {
+    let b = outline.bounds()
+    if !(rect.x0 <= b.x1 && rect.x1 >= b.x0 && rect.y0 <= b.y1 && rect.y1 >= b.y0) { return false }
+    let (corners, lines) = (rect.corners(), outline.flatten(0.05))
+    for c in corners { if geom.winding(lines, c) != 0 { return true } }
+    for s in outline.segments() {
+        if rect.contains(s.start()) { return true }
+        for i in 0..4u64 { if s.crosses(corners[i], corners[(i + 1) % 4]) { return true } }
+    }
+    false
+}
+
+/// Keeps the texts that may move off the others' letters, off `fixed`, those of the page's texts kept as they are, and off the
+/// other texts' `sources`, whose clean-ups hid an overflowing letter, each shrinking only as far as that takes: a free text or
+/// a sound effect from what fills its frame down to half of it, as less is too small to read, and a balloon's text set above
+/// what fills its room, running past it or lifted to its source's size, from its size, of `sizes`, down to its `floors`, what
+/// its room holds or the page's size, which also keeps off the page's other `balloons`; all on the page, `sheet`. A sound
+/// effect lying across dialogue takes the size covering least of it. Sound effects move first, then free texts, then those
+/// balloons' texts, each the largest first, so a balloon's text keeps its size before what lies on art does. Sound effects
+/// drawn over balloons and over each other, and remarks beside them, had covered their texts.
+fn clear(mut lib: page.Library, meta: scene.Meta, mut placed: Vec<Placed>, mut sizes: Vec<Option<f64>>, floors: Vec<Option<f64>>, fixed: Vec<geom.Rect>, sources: Vec<(scene.Id, geom.Rect)>, balloons: Vec<(scene.Id, geom.Path)>, sheet: geom.Rect) needs { native.C } fails { native.Failed } {
+    let current: Vec<Vec<geom.Rect>> = []
+    for i in 0..placed.len() { current.push(lines_of(mut lib, meta, placed[i].at(placed[i].text.frame, sizes[i]))?) }
+    let order: Vec<(u64, f64, u64)> = []
+    for i in 0..placed.len() {
+        let covers: f64 = 0.0
+        for line in current[i] { covers += line.width() * line.height() }
+        if floors[i] is .Some(_) { order.push((2, covers, i)) } else if placed[i].text.frame is .Box { .. } { order.push((if placed[i].role == .Sfx { 0 } else { 1 }, covers, i)) }
+    }
+    order.sort_by { a, b => if a.0 != b.0 { if a.0 < b.0 { .Less } else { .Greater } } else { pix.order(b.1, a.1) } }
+    for (_, _, i) in order {
+        let p = placed[i].clone()
+        let around = Around { others: [], walls: [], sheet }
+        for k in 0..placed.len() { if k != i { for line in current[k] { around.others.push((line, placed[k].role == .Sfx)) } } }
+        for line in fixed { around.others.push((line, false)) }
+        for (id, source) in sources { if id != p.id { around.others.push((source, false)) } }
+        if floors[i] is .Some(_) { for (id, outline) in balloons { if p.balloon is .None || p.balloon is .Some(own) && own != id { around.walls.push(outline.clone()) } } }
+        if around.clear(current[i], true) { continue }
+        // The least and most it's set at, in a frame that sets it so.
+        let fills = drawn(mut lib, meta, p.at(p.text.frame, sizes[i]))?
+        let (least, most, frame): (f64, f64, scene.Frame) = match p.text.frame {
+            .Path { path, anchor, inset, .. } => {
+                let (.Some(floor), .Some(size)) = (floors[i], sizes[i]) else { continue }
+                // No larger than it draws, which a lifted text's room holds.
+                (floor, size.min(fills), .Path { path: path.clone(), fit: .None, anchor, inset })
+            }
+            .Box { bounds, anchor, .. } => (fills / 2.0, fills, .Box { bounds, fit: .Shrink, anchor })
+            .Point => continue
+        }
+        let smallest = lines_of(mut lib, meta, p.at(frame, .Some(least)))?
+        // A sound effect lying across another keeps off the rest at least, as a letterer lays one sound effect over another.
+        let sounds = p.role != .Sfx || around.clear(smallest, true)
+        let found: Option<f64> = .None
+        if around.clear(smallest, sounds) {
+            let (low, high) = (least, most)
+            for _ in 0..8 {
+                let middle = (low + high) / 2.0
+                if around.clear(lines_of(mut lib, meta, p.at(frame, .Some(middle)))?, sounds) { low = middle } else { high = middle }
+            }
+            found = .Some(low)
+        }
+        // With nothing clear past its floor, it fills its room from there.
+        if found is .Some(size) && floors[i] is .Some(floor) && size <= 1.01 * floor { found = .None }
+        // A sound effect no size keeps off the dialogue covers the least of it.
+        if found is .None && p.role == .Sfx {
+            let covers = around.covered(current[i])
+            for step in 0..9u64 {
+                let size = least + (most - least) * step.to_f64() / 8.0
+                let here = around.covered(lines_of(mut lib, meta, p.at(frame, .Some(size)))?)
+                if here < covers {
+                    found = .Some(size)
+                    covers = here
+                }
+            }
+        }
+        if found is .Some(size) {
+            placed[i].text.frame = frame.clone()
+            sizes[i] = .Some(size)
+        } else {
+            // A free text that no size clears, lying across another, stays.
+            let .Some(floor) = floors[i] else { continue }
+            if p.text.frame is .Path { path, anchor, inset, .. } { placed[i].text.frame = .Path { path: path.clone(), fit: .Best, anchor, inset } }
+            sizes[i] = .Some(floor)
+        }
+        current[i] = lines_of(mut lib, meta, placed[i].at(placed[i].text.frame, sizes[i]))?
+    }
+}
+
+/// Sets the texts of a balloon, of `placed` at `sizes`, whose sources are set alike at one size, the smallest any of them
+/// draws at, as a letterer sets one speaker's balloon: a short text filling its share grew past the long one beside it, which
+/// the original set alike. A remark its original set smaller, under `ALIKE` of another's size, stays apart: matched, it held
+/// the balloon's main text at its own narrow share's size. One that would draw larger stops filling its room.
+fn together(mut lib: page.Library, meta: scene.Meta, mut placed: Vec<Placed>, mut sizes: Vec<Option<f64>>) needs { native.C } fails { native.Failed } {
+    let texts: Vec<(scene.Id, u64, f64, f64)> = []
+    for i in 0..placed.len() {
+        let (.Some(balloon), .Some(size), .Some(source)) = (placed[i].balloon, sizes[i], placed[i].source.style.chars.size) else { continue }
+        if placed[i].role == .Text { texts.push((balloon, i, drawn(mut lib, meta, at(placed[i].text, size))?, source)) }
+    }
+    for (balloon, i, draws, source) in texts {
+        let least = draws
+        for (other, _, size, own) in texts { if other == balloon && source.min(own) >= ALIKE * source.max(own) { least = least.min(size) } }
+        if draws <= 1.001 * least { continue }
+        if placed[i].text.frame.clone() is .Path { path, fit: .Best, anchor, inset } {
+            placed[i].text.frame = .Path { path: path.clone(), fit: .Shrink, anchor, inset }
+            sizes[i] = .Some(least)
+        }
+    }
+}
+
+priv fn largest_of(laid: page.Layout) -> f64 {
+    let most: f64 = 0.0
+    for run in laid.runs { most = most.max(run.size.to_f64()) }
+    most
+}
+/// The boxes of `text`'s lines on the page, each grown by an eighth of the text's size for its outline or the air beside it.
+fn lines_of(mut lib: page.Library, meta: scene.Meta, text: scene.Text) -> Vec<geom.Rect> needs { native.C } fails { native.Failed } {
+    let .Some(laid) = page.layout(mut lib, meta, text)? else { return [] }
+    let by = largest_of(laid) / 8.0
+    let out: Vec<geom.Rect> = []
+    for line in laid.lines { if text.transform.map_rect(line.inflate(by, by)) is .Some(r) { out.push(r) } }
+    out
+}
+/// The size `text` draws at; 0 when it has no characters.
+priv fn drawn(mut lib: page.Library, meta: scene.Meta, text: scene.Text) -> f64 needs { native.C } fails { native.Failed } {
+    if page.layout(mut lib, meta, text)? is .Some(laid) { largest_of(laid) } else { 0.0 }
+}

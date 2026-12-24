@@ -1,0 +1,59 @@
+/// The room each text has in its balloon.
+namespace pipeline
+
+/// The balloon a text is in and its room there. A sound effect in a balloon, and a text written across its edge, keep their
+/// source frame and have none.
+struct Room { balloon: Option<scene.Id> = .None, outline: Option<geom.Path> = .None }
+
+/// The room of each of `blocks`, in their order, on `page`. A balloon parts among its texts reaching `past` beyond the lines
+/// that part it, from its flood in `floods` when an earlier pass left one, else flooded and kept there.
+fn rooms_of(page: scene.Page, blocks: Vec<(scene.Id, scene.Role)>, past: f64, mut floods: Map<scene.Id, layout.Split>) -> Vec<Room> {
+    let out: Vec<Room> = Vec.filled(blocks.len(), Room {})
+    let holders: Vec<scene.Id> = []
+    for i in 0..blocks.len() {
+        if page.parent(blocks[i].0) is .Some(holder) && holder.content is .Balloon(_) {
+            out[i].balloon = .Some(holder.head.id)
+            if blocks[i].1 == .Text && !holders.contains(holder.head.id) { holders.push(holder.head.id) }
+        }
+    }
+    if holders.len() == 0 { return out }
+    let boxes: Vec<(scene.Id, geom.Rect)> = []
+    texts_in(page.layers, true, mut boxes)
+    for holder in holders {
+        let .Some(layer) = page.layer(holder) else { continue }
+        let .Balloon(b) = layer.content else { continue }
+        // The balloon parts among its own source boxes and the neighbouring boxes that reach into its bounds, since their
+        // clean-up can cover its lettering.
+        let outline = b.outline.path()
+        let bounds = outline.bounds()
+        let own: Vec<(scene.Id, geom.Rect)> = []
+        texts_in(layer.children, false, mut own)
+        let ids: Vec<scene.Id> = [o.0 for o in own]
+        let groups: Vec<Vec<geom.Rect>> = [[o.1] for o in own]
+        for (id, rect) in boxes {
+            let both = rect.intersect(bounds)
+            if !ids.contains(id) && both.width() * both.height() > 0.0 { groups.push([rect]) }
+        }
+        // A text straddling a shared balloon uses its source frame as free text, while its box still seeds the partition.
+        let targets: Vec<(u64, u64)> = []
+        for i in 0..blocks.len() {
+            if blocks[i].1 != .Text { continue }
+            for k in 0..ids.len() { if ids[k] == blocks[i].0 && (groups.len() <= 1 || !layout.straddles(outline, groups[k])) { targets.push((i, k)) } }
+        }
+        if targets.len() == 0 { continue }
+        let kept = floods.get_view(holder) is .Some(flood) && flood.is_of(outline, groups)
+        if !kept { floods.replace(holder, layout.split(outline, groups)) }
+        let .Some(flood) = floods.get_view(holder) else { continue }
+        let parts = flood.rooms(past)
+        for (i, k) in targets { out[i].outline = .Some(simplified(parts[k])) }
+    }
+    out
+}
+
+/// The text blocks among `layers`, and among their children when `deep`, with where their sources lie.
+priv fn texts_in(layers: Vec<scene.Layer>, deep: bool, mut found: Vec<(scene.Id, geom.Rect)>) {
+    for layer in layers {
+        if layer.content is .Block(b) && b.view().role == .Text && b.view().source.bounds() is .Some(rect) { found.push((layer.head.id, rect)) }
+        if deep { texts_in(layer.children, deep, mut found) }
+    }
+}

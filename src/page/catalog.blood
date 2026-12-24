@@ -1,0 +1,109 @@
+/// The bundled catalog, the `mayocream/fonts` dataset: families whose faces are downloaded when a text first asks for one.
+/// A library only says which of its files it wants; who holds it fetches them and calls `Library.gather`.
+namespace page
+
+pub const FONTS_REPOSITORY: str = "mayocream/fonts"
+/// The catalog and every face and preview come from one immutable snapshot.
+pub const FONTS_REVISION: str = "304901a868bebd5f31f95664a462e5839873d939"
+priv const INDEX: str = "index.json"
+
+struct Bundled { name: str, faces: Vec<BundledFace> }
+struct BundledFace { weight: f32, weights: Option<(f32, f32)>, style: str, width: f32, widths: Option<(f32, f32)>, file: str, preview: str }
+
+// The index as far as the catalog reads it.
+@derive(std.Json) priv struct CatalogIndex { families: Vec<IndexFamily> }
+@derive(std.Json) priv struct IndexFamily { family_name: str, weights: Vec<IndexWeight> }
+@derive(std.Json) priv struct IndexWeight { weight: f32, fonts: Vec<IndexFace> }
+@derive(std.Json) priv struct IndexFace { file_name: str, style: str, width: f32, weight_range: Option<IndexRange>, width_range: Option<IndexRange>, preview: IndexFile }
+@derive(std.Json) priv struct IndexRange { minimum: f32, maximum: f32 }
+@derive(std.Json) priv struct IndexFile { file: str }
+
+/// A CSS weight or width: a whole number from 1 to 1000.
+priv fn whole(value: f32) -> f32 { value.round().max(1.0).min(1000.0) }
+priv fn whole_range(range: Option<IndexRange>, scale: f32) -> Option<(f32, f32)> { if range is .Some(r) { .Some((whole(r.minimum * scale), whole(r.maximum * scale))) } else { .None } }
+
+/// The families an index describes, by the name they're matched by. A family with no faces is left out.
+priv fn bundled_of(text: str) -> Map<str, Bundled> fails { std.json.Bad } {
+    let out: Map<str, Bundled> = Map.new()
+    for family in std.json.decode<CatalogIndex>(text)?.families {
+        let faces: Vec<BundledFace> = []
+        for w in family.weights { for f in w.fonts {
+            faces.push(BundledFace { weight: w.weight, weights: whole_range(f.weight_range, 1.0), style: f.style.clone(), width: whole(f.width * 100.0), widths: whole_range(f.width_range, 100.0), file: f.file_name.clone(), preview: f.preview.file.clone() })
+        } }
+        if faces.len() > 0 { let _ = out.replace(normal(family.family_name), Bundled { name: family.family_name.clone(), faces }) }
+    }
+    out
+}
+
+/// The family's face nearest `weight` and `italic`, by CSS font matching's distances on each axis, its style first.
+priv fn Bundled.nearest(b: Bundled, weight: f32, italic: bool) -> BundledFace {
+    let (best, least): (u64, f32) = (0, std.f32.MAX)
+    for i in 0..b.faces.len() {
+        let f = b.faces[i]
+        let far = (if f.style == (if italic { "italic" } else { "normal" }) { 0.0 } else { 2000.0 }) + off(weight, f.weight, f.weights) + off(100.0, f.width, f.widths)
+        if far < least {
+            best = i
+            least = far
+        }
+    }
+    b.faces[best].clone()
+}
+priv fn off(value: f32, own: f32, range: Option<(f32, f32)>) -> f32 {
+    (if range is .Some((low, high)) { (low - value).max(value - high).max(0.0) } else { (own - value).abs() }).round()
+}
+
+/// Wants what `families` lack of the catalog: its index, then each family's face nearest `weight` and `italic`.
+fn Library.want(mut lib: Library, families: Vec<str>, weight: f32, italic: bool) {
+    for name in families {
+        let key = normal(name)
+        if key == "" || lib.names.get_cloned(key) is .Some(id) && lib.families[id].installed { continue }
+        let file = INDEX
+        if lib.catalog is .Some(catalog) {
+            let .Some(family) = catalog.get_view(key) else { continue }
+            file = family.nearest(weight, italic).file
+        }
+        if !lib.asked.contains(file) {
+            lib.asked.push(file.clone())
+            lib.wanted.push((file, name.clone()))
+        }
+    }
+}
+
+/// Takes in the wanted files that are in `folder`, the dataset's in the store, and says whether any was, in which case texts
+/// may be set otherwise now. The rest stay wanted until they're there or `forgo` drops them.
+pub fn Library.gather(mut lib: Library, folder: str) -> bool needs { std.sys.Fs, native.C } fails { native.Failed } {
+    let (found, rest): (bool, Vec<(str, str)>) = (false, [])
+    for (file, family) in lib.wanted.clone() {
+        let path = "$folder/$file"
+        if (try std.sys.Fs.exists(path)).ok() != .Some(true) {
+            rest.push((file.clone(), family.clone()))
+            continue
+        }
+        found = true
+        if file == INDEX {
+            lib.catalog = .Some(try { bundled_of(std.sys.Fs.read_text(path)?)? } catch { _ => fail native.Failed { code: 1, message: "the bundled font catalog isn't what it should be" } })
+            // What asked for the index asks for its face next.
+        } else { lib.register(path, family)? }
+    }
+    lib.wanted = rest
+    found
+}
+/// Leaves `file`, which couldn't be downloaded, out until the app starts again.
+pub fn Library.forgo(mut lib: Library, file: str) { lib.wanted = [w.clone() for w in lib.wanted if w.0 != file] }
+
+/// Adds the faces of the file at `path` as `family`, the catalog's name for them: CJK fonts often carry a localized one.
+priv fn Library.register(mut lib: Library, path: str, family: str) needs { native.C } fails { native.Failed } {
+    let members: Vec<Member> = []
+    for index in 0..native.faces_in(path)? {
+        let face = native.Face.open(path, index)?
+        members.push(Member { path: path.clone(), index, width: face.width, slant: face.slant, weight: face.weight, face })
+    }
+    if lib.names.get_cloned(normal(family)) is .Some(id) {
+        let all: Vec<Member> = if lib.families[id].members is .Some(own) { own.clone() } else { [] }
+        for m in members { all.push(m.clone()) }
+        lib.families[id].members = .Some(all)
+        return
+    }
+    let _ = lib.names.replace(normal(family), lib.families.len())
+    lib.families.push(Family { name: family.clone(), members: .Some(members), installed: false })
+}

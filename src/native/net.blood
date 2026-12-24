@@ -1,0 +1,67 @@
+/// Requests, several at once from one thread, and the files of archives.
+namespace native
+
+/// Requests on their way over shared connections, moved on by `wait`.
+@derive(Copy) pub struct Net { priv handle: i64 }
+@derive(Copy) pub struct Request { priv handle: i64 }
+@derive(Copy, Eq) pub enum Progress { Running, Done, Broken }
+
+pub fn Net.open() -> Net needs { C } { Net { handle: C.net_open() } }
+pub fn Net.close(n: Net) needs { C } { C.net_close(n.handle) }
+
+/// Sends a request, its answer into memory. It may take `limit` milliseconds in all, or with 0 any time.
+pub fn Net.send(n: Net, method: str, url: str, headers: Vec<(str, str)>, body: [u8], limit: i64) -> Request needs { C } {
+    Request { handle: C.net_send(n.handle, method, url, lines_of(headers), body, "", 0, limit) }
+}
+/// Sends a request whose answer goes into the file at `path`, from `offset` on.
+pub fn Net.fetch(n: Net, url: str, headers: Vec<(str, str)>, path: str, offset: u64) -> Request needs { C } {
+    Request { handle: C.net_send(n.handle, "GET", url, lines_of(headers), "", path, offset.to_i64(), 0) }
+}
+/// Header lines; a break within one, which would start another, is dropped.
+priv fn lines_of(headers: Vec<(str, str)>) -> str { std.text.join(["$name: $value".replace("\r", "").replace("\n", "") for (name, value) in headers], "\n") }
+
+/// Moves every request on, waiting up to `ms` for something to come.
+pub fn Net.wait(n: Net, ms: i32) needs { C } { C.net_wait(n.handle, ms) }
+pub fn Request.progress(q: Request) -> Progress needs { C } { match C.net_state(q.handle) { 0 => .Running, 1 => .Done, _ => Progress.Broken } }
+/// The answer's status; 0 before one came.
+pub fn Request.status(q: Request) -> u32 needs { C } { C.net_status(q.handle).to_u32() }
+pub fn Request.received(q: Request) -> u64 needs { C } { C.net_received(q.handle).to_u64() }
+/// What came into memory since the last call.
+pub fn Request.take(q: Request) -> Vec<u8> needs { C } { bytes_of(C.net_take(q.handle)) }
+/// What broke it off.
+pub fn Request.error(q: Request) -> str needs { C } { std.text.from_utf8_lossy(bytes_of(C.net_error(q.handle))) }
+/// The answer's header `name`, in any case.
+pub fn Request.header(q: Request, name: str) -> Option<str> needs { C } {
+    let found: Option<str> = .None
+    for line in std.text.from_utf8_lossy(bytes_of(C.net_headers(q.handle))).split("\n") {
+        if (try line.split_once(":")).ok() is .Some((own, value)) && own.trim().lower() == name.lower() { found = .Some(value.trim().to_owned()) }
+    }
+    found
+}
+/// Ends it, done or not.
+pub fn Request.end(q: Request) needs { C } { C.net_end(q.handle) }
+
+priv fn bytes_of(res: i64) -> Vec<u8> needs { C } { if (try taken(res)).ok() is .Some(r) { r.bytes.clone() } else { [] } }
+
+/// An archive's files in order: a zip, a tar in any wrapping, a RAR, a 7z.
+@derive(Copy) pub struct Archive { priv handle: i64 }
+/// A file in an archive: its path there, and where it points when it's a symbolic link.
+pub struct Packed { pub path: str, pub link: str }
+
+pub fn Archive.open(path: str) -> Archive needs { C } fails { Failed } {
+    let r = taken(C.archive_open(path))?
+    Archive { handle: r.i64() }
+}
+/// Comes to the next file; `None` after the last.
+pub fn Archive.next(a: Archive) -> Option<Packed> needs { C } fails { Failed } {
+    let r = taken(C.archive_next(a.handle))?
+    if !r.more() { return .None }
+    .Some(Packed { path: r.text(), link: r.text() })
+}
+/// The bytes of the file it came to.
+pub fn Archive.read(a: Archive) -> Vec<u8> needs { C } fails { Failed } { taken(C.archive_read(a.handle, ""))?.bytes.clone() }
+/// Writes the file it came to at `path`.
+pub fn Archive.save(a: Archive, path: str) needs { C } fails { Failed } {
+    let _ = taken(C.archive_read(a.handle, path))?
+}
+pub fn Archive.close(a: Archive) needs { C } { C.archive_close(a.handle) }

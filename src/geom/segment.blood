@@ -1,0 +1,222 @@
+/// A path's segments: how near a point comes to one, and where a line crosses it, as kurbo 0.13 finds them.
+namespace geom
+
+@derive(Copy, Eq, Show) pub enum Segment { Line(Point, Point), Quad(Point, Point, Point), Cubic(Point, Point, Point, Point) }
+
+/// The segments, one for each line closing a part that doesn't end where it starts.
+pub fn Path.segments(p: Path) -> Vec<Segment> {
+    let out: Vec<Segment> = []
+    let (at, start) = (Point { x: 0.0, y: 0.0 }, Point { x: 0.0, y: 0.0 })
+    for el in p.els {
+        match el {
+            .Move(a) => {
+                at = a
+                start = a
+            }
+            .Line(a) => {
+                out.push(.Line(at, a))
+                at = a
+            }
+            .Quad(a, b) => {
+                out.push(.Quad(at, a, b))
+                at = b
+            }
+            .Cubic(a, b, c) => {
+                out.push(.Cubic(at, a, b, c))
+                at = c
+            }
+            .Close => {
+                if at != start { out.push(.Line(at, start)) }
+                at = start
+            }
+        }
+    }
+    out
+}
+pub fn Segment.start(s: Segment) -> Point { match s { .Line(a, _) => a, .Quad(a, _, _) => a, .Cubic(a, _, _, _) => a } }
+priv fn dot(a: Point, b: Point) -> f64 { a.x * b.x + a.y * b.y }
+
+/// The squared distance from `p` to the segment, the parameter of a cubic's nearest point found only to `accuracy`.
+pub fn Segment.distance_squared(s: Segment, p: Point, accuracy: f64) -> f64 {
+    match s {
+        .Line(a, b) => {
+            let (d, v) = (a.to(b), a.to(p))
+            let t = (dot(d, v) / dot(d, d)).max(0.0).min(1.0)
+            let off = d.times(t).to(v)
+            dot(off, off)
+        }
+        .Quad(a, b, c) => {
+            let (d0, d1, d) = (a.to(b), a.plus(c).plus(b.times(-2.0)), p.to(a))
+            let ts = [t for t in cubic_roots(dot(d, d0), 2.0 * dot(d0, d0) + dot(d, d1), 3.0 * dot(d1, d0), dot(d1, d1))]
+            nearest([quad_at(a, b, c, t) for t in ts if t >= 0.0 && t <= 1.0], a, c, p)
+        }
+        .Cubic(a, b, c, d) => {
+            let (q0, q1) = (p.to(a), a.to(b).times(3.0))
+            let q2 = a.plus(b.times(-2.0)).plus(c).times(3.0)
+            let q3 = a.times(-1.0).plus(b.times(3.0)).plus(c.times(-3.0)).plus(d)
+            let slope: Vec<f64> = [
+                dot(q0, q1), dot(q1, q1) + 2.0 * dot(q2, q0), 3.0 * (dot(q2, q1) + dot(q3, q0))
+                4.0 * dot(q3, q1) + 2.0 * dot(q2, q2), 5.0 * dot(q3, q2), 3.0 * dot(q3, q3)
+            ]
+            nearest([cubic_at(a, b, c, d, t) for t in roots_between(slope, accuracy)], a, d, p)
+        }
+    }
+}
+priv fn nearest(move points: Vec<Point>, start: Point, end: Point, p: Point) -> f64 {
+    let least = std.f64.INFINITY
+    points.push(start)
+    points.push(end)
+    for q in points {
+        let d = p.to(q)
+        least = least.min(dot(d, d))
+    }
+    least
+}
+
+/// Whether the segment meets the line from `from` to `to`.
+pub fn Segment.crosses(s: Segment, from: Point, to: Point) -> bool {
+    let d = from.to(to)
+    let near: f64 = 0.000000001
+    let ts = match s {
+        .Line(a, b) => {
+            let det = d.x * (b.y - a.y) - d.y * (b.x - a.x)
+            if det.abs() < near { return false }
+            let t = (d.x * (from.y - a.y) - d.y * (from.x - a.x)) / det
+            let u = ((a.x - from.x) * (b.y - a.y) - (a.y - from.y) * (b.x - a.x)) / det
+            return t >= 0.0 - near && t <= 1.0 + near && u >= 0.0 && u <= 1.0
+        }
+        .Quad(a, b, c) => quadratic_roots(d.y * (a.x - from.x) - d.x * (a.y - from.y), d.y * 2.0 * (b.x - a.x) - d.x * 2.0 * (b.y - a.y), d.y * (c.x - 2.0 * b.x + a.x) - d.x * (c.y - 2.0 * b.y + a.y))
+        .Cubic(a, b, c, e) => cubic_roots(
+            d.y * (a.x - from.x) - d.x * (a.y - from.y), d.y * 3.0 * (b.x - a.x) - d.x * 3.0 * (b.y - a.y)
+            d.y * 3.0 * (c.x - 2.0 * b.x + a.x) - d.x * 3.0 * (c.y - 2.0 * b.y + a.y)
+            d.y * (e.x - 3.0 * c.x + 3.0 * b.x - a.x) - d.x * (e.y - 3.0 * c.y + 3.0 * b.y - a.y)
+        )
+    }
+    for t in ts {
+        if t < 0.0 - near || t > 1.0 + near { continue }
+        let q = match s { .Line(a, _) => a, .Quad(a, b, c) => quad_at(a, b, c, t), .Cubic(a, b, c, e) => cubic_at(a, b, c, e, t) }
+        let u = dot(from.to(q), d) / dot(d, d)
+        if u >= 0.0 && u <= 1.0 { return true }
+    }
+    false
+}
+
+/// The real roots of `c0 + c1 x + c2 x²`.
+priv fn quadratic_roots(c0: f64, c1: f64, c2: f64) -> Vec<f64> {
+    let (p, q) = (c0 / c2, c1 / c2)
+    if !p.is_finite() || !q.is_finite() {
+        let root = (0.0 - c0) / c1
+        return if root.is_finite() { [root] } else if c0 == 0.0 && c1 == 0.0 { [0.0] } else { [] }
+    }
+    let under = q * q - 4.0 * p
+    if under < 0.0 { return [] }
+    if under == 0.0 { return [-0.5 * q] }
+    let first = if under.is_finite() { -0.5 * (q + std.f64.copysign(under.sqrt(), q)) } else { 0.0 - q }
+    let second = p / first
+    if !second.is_finite() { return [first] }
+    [first.min(second), first.max(second)]
+}
+/// The real roots of `c0 + c1 x + c2 x² + c3 x³`, by Blinn's "How to Solve a Cubic Equation".
+priv fn cubic_roots(c0: f64, c1: f64, c2: f64, c3: f64) -> Vec<f64> {
+    let (a, b, c) = (c0 / c3, c1 / 3.0 / c3, c2 / 3.0 / c3)
+    if !(a.is_finite() && b.is_finite() && c.is_finite()) { return quadratic_roots(c0, c1, c2) }
+    let (d0, d1, d2) = (b - c * c, a - b * c, c * a - b * b)
+    let d = 4.0 * d0 * d2 - d1 * d1
+    let depressed = d1 - 2.0 * c * d0
+    if d < 0.0 {
+        let (sq, r) = ((-0.25 * d).sqrt(), -0.5 * depressed)
+        return [(r + sq).cbrt() + (r - sq).cbrt() - c]
+    }
+    if d == 0.0 {
+        let t = std.f64.copysign((0.0 - d0).sqrt(), depressed)
+        return [t - c, -2.0 * t - c]
+    }
+    let third = d.sqrt().atan2(0.0 - depressed) / 3.0
+    let (cos, side) = (third.cos(), third.sin() * std.f64.sqrt(3.0))
+    let t = 2.0 * (0.0 - d0).sqrt()
+    [t * cos - c, t * 0.5 * (side - cos) - c, t * 0.5 * (0.0 - cos - side) - c]
+}
+
+priv fn value(c: Vec<f64>, x: f64) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..c.len() { sum = sum * x + c[c.len() - 1 - i] }
+    sum
+}
+priv fn derived(c: Vec<f64>) -> Vec<f64> { [i.to_f64() * c[i] for i in 1..c.len()] }
+/// The roots from 0 to 1 of the polynomial with coefficients `c`, a cubic or higher, each to within `accuracy`, as polycool
+/// 0.4 finds them: a loose accuracy leaves a root short of its place, and the same distance short is what the reference
+/// measures.
+priv fn roots_between(c: Vec<f64>, accuracy: f64) -> Vec<f64> {
+    let slope = derived(c)
+    let out: Vec<f64> = []
+    let (last, before) = (0.0f64, value(c, 0.0))
+    if c.len() == 4 {
+        let ends: Vec<f64> = []
+        let (a, b) = (3.0 * c[3], c[2])
+        let under = b * b - a * c[1]
+        if under > 0.0 {
+            let q = 0.0 - (b + std.f64.copysign(under.sqrt(), b))
+            ends.push((q / a).min(c[1] / q))
+            ends.push((q / a).max(c[1] / q))
+        }
+        ends.push(1.0)
+        for x in ends {
+            if !(x > last && x <= 1.0) { continue }
+            let here = value(c, x)
+            if (before < 0.0) != (here < 0.0) {
+                let r = root(c, slope, last, x, before, here, accuracy)
+                out.push(r)
+                // The two others are what's left without it.
+                let second = c[3] * r + c[2]
+                let first = second * r + c[1]
+                let under = second * second - 4.0 * c[3] * first
+                if under > 0.0 {
+                    let q = -0.5 * (second + std.f64.copysign(under.sqrt(), second))
+                    for x in [(q / c[3]).min(first / q), (q / c[3]).max(first / q)] { if x >= 0.0 && x <= 1.0 { out.push(x) } }
+                }
+                out.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+                break
+            }
+            last = x
+            before = here
+        }
+        return out
+    }
+    for v in slope { if !v.is_finite() { return out } }
+    let ends = roots_between(slope, accuracy)
+    ends.push(1.0)
+    for x in ends {
+        let here = value(c, x)
+        if (before < 0.0) != (here < 0.0) { out.push(root(c, slope, last, x, before, here, accuracy)) }
+        last = x
+        before = here
+    }
+    out
+}
+/// Newton's method kept between `lower` and `upper`, by Yuksel.
+priv fn root(c: Vec<f64>, slope: Vec<f64>, from: f64, to: f64, at_lower: f64, at_upper: f64, accuracy: f64) -> f64 {
+    if !at_lower.is_finite() || !at_upper.is_finite() { return std.f64.NAN }
+    let (lower, upper) = (from, to)
+    let step = (upper - lower) / 2.0
+    let x = lower + step
+    while step.abs() > accuracy && x.is_finite() {
+        let (rise, here) = (value(slope, x), value(c, x))
+        if here == 0.0 { return x }
+        if (at_lower < 0.0) != (here < 0.0) { upper = x } else { lower = x }
+        let next = x - here / rise
+        if next <= lower || next >= upper {
+            next = lower + (upper - lower) / 2.0
+            if next == upper || next == lower { return next }
+        }
+        step = next - x
+        x = next
+    }
+    x
+}
+
+test "a point's distance to a circle's quarter, and lines across it" {
+    let quarter = Segment.Cubic(Point { x: 1.0, y: 0.0 }, Point { x: 1.0, y: 0.551915 }, Point { x: 0.551915, y: 1.0 }, Point { x: 0.0, y: 1.0 })
+    assert (quarter.distance_squared(Point { x: 1.0, y: 1.0 }, 0.000001).sqrt() - 0.414).abs() < 0.001
+    assert quarter.crosses(Point { x: 0.0, y: 0.0 }, Point { x: 1.0, y: 1.0 })
+    assert !quarter.crosses(Point { x: 0.0, y: 0.0 }, Point { x: 0.5, y: 0.5 })
+}

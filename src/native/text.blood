@@ -171,6 +171,12 @@ pub fn Face.open(path: str, index: u32) -> Face needs { C } fails { Failed } {
     Face { handle, name, width, slant: match slant { 1 => .Italic, 2 => .Oblique(angle), _ => Slant.Upright }, weight, axes }
 }
 
+/// How many faces the font file at `path` holds.
+pub fn faces_in(path: str) -> u32 needs { C } fails { Failed } {
+    let r = taken(C.faces_in(path))?
+    r.u32()
+}
+
 /// A face at one place on its axes, open for as long as the process. The ascent and the descent are both from the baseline up.
 @derive(Copy) pub struct Font { priv handle: i64, pub units: f32, pub ascent: f32, pub descent: f32, pub centre: f32 }
 

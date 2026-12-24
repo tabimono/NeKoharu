@@ -95,6 +95,13 @@ pub fn Page.layer(p: Page, id: Id) -> Option<view Layer> {
     .Some(at_path(p.layers, path))
 }
 
+/// The layer `id` is in; `None` at the page's top level.
+pub fn Page.parent(p: Page, id: Id) -> Option<view Layer> {
+    let path = p.position(id)
+    if path.len() < 2 { return .None }
+    .Some(at_path(p.layers, path[..path.len() - 1]))
+}
+
 /// The page `id` is on, a block's parts included.
 pub fn Project.page_of(p: Project, id: Id) -> Option<Id> {
     for page in p.order {

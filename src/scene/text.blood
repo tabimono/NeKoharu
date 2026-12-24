@@ -85,6 +85,16 @@ pub enum Kernel {
     Decorative
 }
 
+/// The kernel that names its group.
+pub fn Kernel.group(k: Kernel) -> Kernel {
+    match k {
+        .Fangsong | .Kaisho | .Textbook => .Mincho
+        .Gyosho | .Gyokai | .Sosho | .Reisho | .Tensho | .Kointai | .Weibei => .Brush
+        .Pop | .Decorative => .Design
+        _ => k
+    }
+}
+
 /// A text's character and paragraph values.
 @derive(Eq, Default, std.Json) @std.Json(deny_unknown_fields)
 pub struct TextStyle {

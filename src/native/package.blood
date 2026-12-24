@@ -6,10 +6,10 @@ Package {
     ffi: Ffi {
         symbols: ["kh_*"]
         linux: Link {
-            c_sources: ["c/result.c", "c/db.c", "c/text.c", "c/data.c", "c/gpu.c", "c/torch.c"]
+            c_sources: ["c/result.c", "c/db.c", "c/text.c", "c/data.c", "c/gpu.c", "c/torch.c", "c/net.c"]
             include_dirs: ["c"]
             c_flags: ["-std=c23", "-I/usr/local/include", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz"]
-            libs: ["wgpu_native", "sqlite3", "fontconfig", "harfbuzz", "icui18n", "icuuc"]
+            libs: ["wgpu_native", "sqlite3", "fontconfig", "harfbuzz", "icui18n", "icuuc", "curl", "archive"]
             ld_flags: ["-L/usr/local/lib"]
         }
     }

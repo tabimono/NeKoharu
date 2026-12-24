@@ -1,0 +1,39 @@
+/// The placement of translations against the reference: `compare places KHR SAVED GOLDEN STORE [ROUND]`, with KHR a project with its
+/// texts found, and SAVED and GOLDEN what the reference's `places` example made of it.
+namespace compare
+
+@derive(std.Json) struct PlacedPage { round: u64, page: u64, target: str, texts: Vec<Vec<str>>, patches: Vec<Vec<std.json.Value>> }
+
+pub fn places_match(path: str, saved: str, golden: str, store: str, only: str) needs { native.C, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    try {
+        let first = scene.Session.open(path, scene.Meta {})?
+        let second = scene.Session.open(saved, scene.Meta {})?
+        let lib = page.Library.open()?
+        let (same, all): (u64, u64) = (0, 0)
+        for line in read(golden)?.split("\n") {
+            if line.len() == 0 { continue }
+            let want = std.json.decode<PlacedPage>(line)?
+            if only != "" && only != "${want.round}" { continue }
+            let project = if want.round == 4 { second.project.clone() } else { first.project.clone() }
+            let texts: Vec<(scene.Id, str)> = []
+            for t in want.texts { texts.push((scene.Id.parse(t[0])?, t[1].clone())) }
+            let have = pipeline.place(mut lib, project, project.order[want.page], texts, want.target)?
+            while lib.gather("$store/huggingface/datasets/${page.FONTS_REPOSITORY.replace("/", "--")}/snapshots/${page.FONTS_REVISION}")? { have = pipeline.place(mut lib, project, project.order[want.page], texts, want.target)? }
+            all += want.patches.len()
+            for i in 0..std.num.min(have.len(), want.patches.len()) {
+                let (a, b) = (worded_as(want.patches[i][1]), worded_as(have[i].1))
+                if lines_alike(a, b, 0.0001) { same += 1 } else { std.sys.Stdio.eprintln("${want.round} ${want.target} page ${want.page} text $i ${want.texts[i][1]}\n  want $a\n  have $b") }
+            }
+        }
+        for (file, _) in lib.wanted { std.sys.Stdio.eprintln("$file isn't in the store") }
+        std.sys.Stdio.eprintln("$same of $all translations placed alike")
+        first.close()
+        second.close()
+    } catch {
+        native.Failed { message, .. } => std.sys.Stdio.eprintln(message)
+        std.json.Bad { at, expected, .. } => std.sys.Stdio.eprintln("the golden file wants $expected at $at")
+        std.Malformed { at } => std.sys.Stdio.eprintln("an id is malformed at $at")
+        e => std.sys.Stdio.eprintln("$e")
+    }
+}
+priv fn worded_as(v: std.json.Value) -> str { v.encode().replace(":", ",").replace("{", ",").replace("}", ",").replace("M", "M,").replace("L", "L,").replace("C", "C,").replace("Q", "Q,").replace(" ", ",") }

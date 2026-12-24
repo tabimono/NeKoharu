@@ -12,3 +12,4 @@ void kh_put_f32(kh_result *r, float v);
 void kh_put_text(kh_result *r, const void *data, size_t n);
 int64_t kh_fail(kh_result *r, int32_t code, const char *message);
 static inline int64_t kh_done(kh_result *r) { return (int64_t)(intptr_t)r; }
+void kh_res_free(int64_t h);

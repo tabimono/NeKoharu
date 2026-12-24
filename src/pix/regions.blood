@@ -174,30 +174,29 @@ pub fn closed_length(points: [Spot]) -> f64 {
 priv fn far(a: Spot, b: Spot) -> f64 { a.point().to(b.point()).length() }
 
 /// The closed line `points` with no more corners than keep it within `epsilon`, by Douglas and Peucker.
-pub fn simplified(points: [Spot], epsilon: f64) -> Vec<Spot> {
-    let out: Vec<Spot> = []
-    fewer(points, epsilon, mut out)
+pub fn simplified(points: [Spot], epsilon: f64) -> Vec<Spot> { [points[i] for i in corners([p.point() for p in points], epsilon)] }
+/// Which of the open line `points`, short of its last, are the corners that keep it within `epsilon`.
+pub fn corners(points: Vec<geom.Point>, epsilon: f64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    fewer(points, 0, points.len() - 1, epsilon, mut out)
     out
 }
-/// Adds the corners of the open line `points` short of its last.
-priv fn fewer(points: [Spot], epsilon: f64, mut out: Vec<Spot>) {
-    let end = points.len - 1
-    let (p, q) = (points[0].point(), points[end].point())
+priv fn fewer(points: Vec<geom.Point>, from: u64, end: u64, epsilon: f64, mut out: Vec<u64>) {
+    let (p, q) = (points[from], points[end])
     let (l, m) = (p.y - q.y, q.x - p.x)
     let n = p.x * q.y - q.x * p.y
     let (most, index): (f64, u64) = (0.0, 0)
-    for i in 1..points.len {
-        let s = points[i].point()
-        let d = (l * s.x + m * s.y + n).abs() / (l * l + m * m).sqrt()
+    for i in from + 1..end + 1 {
+        let d = (l * points[i].x + m * points[i].y + n).abs() / (l * l + m * m).sqrt()
         if d > most {
             most = d
             index = i
         }
     }
     if most > epsilon {
-        fewer(points[0..index + 1], epsilon, mut out)
-        fewer(points[index..end + 1], epsilon, mut out)
-    } else { out.push(points[0]) }
+        fewer(points, from, index, epsilon, mut out)
+        fewer(points, index, end, epsilon, mut out)
+    } else { out.push(from) }
 }
 
 /// Fills the polygon with `corners` and draws its edges.

@@ -1,0 +1,202 @@
+/// Where a page's translations go and how large they're lettered, written when they're translated. A frame is its room,
+/// simplified, so a later edit of the balloon leaves it as is.
+namespace pipeline
+
+/// The patch of each of `translated`, blocks of page `id` and their new wordings, that places its translation into `target`:
+/// in its room in its balloon, the share of the outline its source's box gets beside the other texts standing in the balloon,
+/// or in its source's frame when it's free or a sound effect. It fills its frame at every render, centred on the frame's block
+/// axis, its lines centred, as a Western balloon's are lettered, or in Japanese and Chinese started together at the top or the
+/// left, as JLREQ aligns a line to its head. A text that would draw smaller than the page's size, which every text of the page
+/// has a say in, is brought up to it, and a sound effect to its source's size when that's smaller; a balloon's text its room
+/// can't hold near that size keeps it, running past the room. Then whatever may move, a free text, a sound effect, or a text
+/// running past its balloon, shrinks as far as keeps it off the others' letters.
+pub fn place(mut lib: page.Library, project: scene.Project, id: scene.Id, translated: Vec<(scene.Id, str)>, target: str) -> Vec<(scene.Id, std.json.Value)> needs { native.C } fails { scene.Error, native.Failed } {
+    let .Some(on) = project.page(id) else { return [] }
+    let meta = project.meta.clone()
+    let words: Map<scene.Id, str> = Map.new()
+    for (block, text) in translated { words.replace(block, text.clone()) }
+    let blocks = on.blocks()
+    let own: Vec<f64> = []
+    for (_, b) in blocks { if b.role == .Text && b.source.style.chars.size is .Some(size) { own.push(size) } }
+    let source = middle(own)
+    let kernels = Kernels.of(project)?
+    let requested: Vec<(scene.Id, scene.Block, scene.Text)> = []
+    for (block, b) in blocks {
+        if words.get_cloned(block) is .Some(text) { requested.push((block, b.clone(), worded(b, text, target, kernels.style(block)))) } else if b.translation.get() is .Some(text) { requested.push((block, b.clone(), text.clone())) }
+    }
+    // Each balloon floods once: the second pass cuts its rooms from the first's.
+    let floods: Map<scene.Id, layout.Split> = Map.new()
+    let rooms = rooms_of(on, [(r.0, r.1.role) for r in requested], 0.0, mut floods)
+    let placed: Vec<Placed> = [in_room(on, requested[i].0, requested[i].1, requested[i].2, source, rooms[i]) for i in 0..requested.len()]
+    let size = page_size(mut lib, meta, placed, source)?
+    // The split's reach is a share of the page's size, which the balloons' texts measure in their shares.
+    if size is .Some(size) {
+        let rooms = rooms_of(on, [(r.0, r.1.role) for r in requested], SPLIT * size, mut floods)
+        for i in 0..placed.len() { if placed[i].balloon is .Some(_) { placed[i] = in_room(on, requested[i].0, requested[i].1, placed[i].text, source, rooms[i]) } }
+    }
+    // The page, its balloons, the lines of its texts kept as they are, and where every text's source lies, which its clean-up
+    // covers, drawn over an earlier layer's lettering: what those that move keep within and off.
+    let sheet = geom.Rect { x0: 0.0, y0: 0.0, x1: on.size.width.to_f64(), y1: on.size.height.to_f64() }
+    let outlines: Vec<(scene.Id, geom.Path)> = []
+    balloons(on.layers, mut outlines)
+    let (fixed, sources): (Vec<geom.Rect>, Vec<(scene.Id, geom.Rect)>) = ([], [])
+    for (block, b) in blocks {
+        if words.get_cloned(block) is .None && b.translation.get() is .Some(text) { for line in lines_of(mut lib, meta, text)? { fixed.push(line) } }
+        if b.source.bounds() is .Some(r) { sources.push((block, r)) }
+    }
+    let placed: Vec<Placed> = [p.clone() for p in placed if words.get_cloned(p.id) is .Some(_)]
+    // Each text's size, and what it may shrink back to: what its room holds when it runs past it, or the page's size when it's
+    // lifted above that.
+    let (sizes, floors): (Vec<Option<f64>>, Vec<Option<f64>>) = ([], [])
+    for p in mut placed {
+        let own = p.source.style.chars.size
+        let wanted: Option<f64> = if p.role == .Text { size } else if own is .Some(a) && size is .Some(b) { .Some(a.min(b)) } else if own is .Some(_) { own } else { size }
+        let .Some(most) = wanted else {
+            sizes.push(.None)
+            floors.push(.None)
+            continue
+        }
+        let (set, held) = lift(mut lib, meta, mut p, most, if p.role == .Text { own } else { .None })?
+        if held is .None && set <= most && p.balloon is .Some(_) { roomier(mut lib, meta, mut p, set)? }
+        sizes.push(.Some(set))
+        floors.push(if held is .Some(_) { held } else if set > most { .Some(most) } else { .None })
+    }
+    clear(mut lib, meta, mut placed, mut sizes, floors, fixed, sources, outlines, sheet)?
+    together(mut lib, meta, mut placed, mut sizes)?
+    for i in 0..placed.len() { placed[i].letter(sizes[i]) }
+    [(p.id, patch_of(p.text)) for p in placed]
+}
+
+/// The outlines of the balloons among `layers`, each with its layer.
+priv fn balloons(layers: Vec<scene.Layer>, mut found: Vec<(scene.Id, geom.Path)>) {
+    for layer in layers {
+        if layer.content is .Balloon(b) { found.push((layer.head.id, b.outline.path())) }
+        balloons(layer.children, mut found)
+    }
+}
+
+/// `block`'s translation worded `words` in `target`, lettered in `style`'s kernel's style, and at its weight when its source is
+/// heavy.
+priv fn worded(block: scene.Block, words: str, target: str, style: (scene.Kernel, Option<u16>)) -> scene.Text {
+    let text = block.translation.get() ?? block.source.blank()
+    text.content = text.content.replaced(words)
+    text.language = target.clone()
+    text.style.kernel = .Some(style.0)
+    if style.1 is .Some(_) { text.style.chars.weight = style.1 }
+    text
+}
+
+/// Of the page's size, how far a balloon text's share reaches past the lines splitting the balloon among its texts, which
+/// aren't drawn: within a three-quarter margin, its letters keep a quarter of an em off one, and half an em off the other
+/// text's. A short text beside another, its share narrowing away from the balloon's side, fitted only at the wide end.
+priv const SPLIT: f64 = 0.5;
+
+/// `text`, block `id`'s translation, in its room. It is vertical only when its source is and it's Japanese or Chinese, which
+/// are written so; any other language runs horizontally, turned by the source's tilt as the source is.
+priv fn in_room(on: scene.Page, id: scene.Id, block: scene.Block, text: scene.Text, line: Option<f64>, room: Room) -> Placed {
+    let source = block.source.clone()
+    let text = text.clone()
+    if room.outline is .Some(outline) {
+        let (frame, transform) = turned(outline, source.transform)
+        text.frame = frame
+        text.transform = transform
+    } else {
+        text.frame = match source.frame {
+            .Point => .Point
+            .Box { bounds, .. } => boxed(bounds.geom())
+            .Path { path, inset, .. } => .Path { path: path.clone(), fit: .Best, anchor: .Center, inset }
+        }
+        text.transform = source.transform
+    }
+    let language = text.language.split("-")[0]
+    let cjk = language == "ja" || language == "zh"
+    let vertical = source.direction == .Vertical && cjk
+    text.direction = if vertical { .Vertical } else { .Horizontal }
+    if text.style.align is .None { text.style.align = .Some(if cjk { .Start } else { .Center }) }
+    let widest: Option<geom.Rect> = if room.balloon is .Some(_) || vertical { .None } else { widest(on, id, source, line) }
+    Placed { id, role: block.role, source, balloon: room.balloon, text, widest }
+}
+
+/// Sets it at `size`, in its source's ink as its fill unless its style sets one, and an outline in proportion, at most
+/// `OUTLINE` of its size: its own, or its source's, or one unlike its fill, which keeps it legible over art, tone, or a
+/// balloon's border, a sixteenth of a sound effect's size and an eighth of a text's. On paper the outline's colour it can't be
+/// seen, so a balloon's text has one too: telling plain paper from tone takes the page's pixels, which placement doesn't read.
+/// A grey fill is black or white instead, and a grey outline white or black.
+priv fn Placed.letter(mut p: Placed, size: Option<f64>) {
+    let source = p.source.style.chars.clone()
+    let chars = p.text.style.chars.clone()
+    // A fill of no hue is black or white, the nearer: read off a scan, black ink comes out grey, which looks faded.
+    if (if chars.fill is .Some(_) { chars.fill } else { source.fill }) is .Some(fill) { chars.fill = .Some(if !is_grey(fill) { fill } else if luminance(fill) > 0.5 { WHITE } else { BLACK }) }
+    let outlined: Option<(scene.Rgba, f64)> = .None
+    for own in [source, chars.clone()] {
+        if own.stroke is .Some(stroke) && own.stroke_width is .Some(width) {
+            let scale = if size is .Some(to) && own.size is .Some(from) { to / from } else { 1.0 }
+            outlined = .Some((stroke, width * scale))
+        }
+    }
+    if outlined is .None && chars.stroke is .None && size is .Some(size) { outlined = .Some((unlike(chars.fill), size * (if p.role == .Sfx { 1.0 / 16.0 } else { 1.0 / 8.0 }))) }
+    if outlined is .Some((stroke, width)) {
+        let most = if (if size is .Some(_) { size } else { chars.size }) is .Some(s) { OUTLINE * s } else { width }
+        // An outline of no hue is white or black, unlike its fill: read off a scan, a white or black one comes out grey, which
+        // looks dirty around the letters.
+        chars.stroke = .Some(if is_grey(stroke) { unlike(chars.fill) } else { stroke })
+        chars.stroke_width = .Some(width.min(most))
+    }
+    if size is .Some(_) { chars.size = size }
+    p.text.style.chars = chars
+}
+
+/// Of a text's size, the widest outline it's given. A sound effect's measured outline, scaled to a size read small from its
+/// source, had come to a third.
+priv const OUTLINE: f64 = 1.0 / 8.0;
+/// The most a colour's channels may differ for it to have no hue, and be set in black or white.
+priv const GREY: f32 = 0.1;
+priv const BLACK: scene.Rgba = scene.Rgba { r: 0.0, g: 0.0, b: 0.0 };
+priv const WHITE: scene.Rgba = scene.Rgba { r: 1.0, g: 1.0, b: 1.0 };
+
+/// Whether `c` has no hue.
+priv fn is_grey(c: scene.Rgba) -> bool { c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b) < GREY }
+priv fn luminance(c: scene.Rgba) -> f32 { 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b) }
+priv fn linear(v: f32) -> f32 { if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).pow(2.4) } }
+/// The colour of an outline around `fill`: black around a light one, and white around any other, the renderer's black included.
+priv fn unlike(fill: Option<scene.Rgba>) -> scene.Rgba { if fill is .Some(c) && luminance(c) > 0.5 { BLACK } else { WHITE } }
+
+priv fn value<T: std.Json>(x: T) -> std.json.Value { scene.value_of(std.json.encode(x)) }
+/// What places `text`, as a merge patch of a block: its frame's other variant cleared.
+priv fn patch_of(text: scene.Text) -> std.json.Value {
+    let frame = std.json.object()
+    let own = value(text.frame)
+    let (used, unused) = if text.frame is .Box { .. } { ("box", "path") } else { ("path", "box") }
+    if own.get_view(used) is .Some(v) { frame.push(used, v.to_owned()) }
+    frame.push(unused, std.json.Value.Null)
+    let chars = std.json.object()
+    chars.push("size", value(text.style.chars.size))
+    chars.push("weight", value(text.style.chars.weight))
+    chars.push("fill", value(text.style.chars.fill))
+    chars.push("stroke", value(text.style.chars.stroke))
+    chars.push("stroke_width", value(text.style.chars.stroke_width))
+    let style = std.json.object()
+    style.push("chars", chars.finish())
+    style.push("align", value(text.style.align))
+    style.push("kernel", value(text.style.kernel))
+    let out = std.json.object()
+    out.push("frame", if text.frame is .Point { own.clone() } else { frame.finish() })
+    out.push("transform", value(text.transform))
+    out.push("direction", value(text.direction))
+    out.push("style", style.finish())
+    pair("translation", out.finish())
+}
+
+/// A frame of `room`, filled at every render, and where it lies: the tilt `source`'s map gives its lines where the room's
+/// centre lies, about that centre, the room turned back by it into the text's own coordinates, which the turn takes onto the
+/// page again. A balloon is flat, so a source in perspective gives only its tilt there.
+priv fn turned(room: geom.Path, source: scene.Projection) -> (scene.Frame, scene.Projection) {
+    let center = room.bounds().center()
+    let along = tilt_at(source, center) ?? geom.Point { x: 1.0, y: 0.0 }
+    let turn = geom.Affine.translate(center.x, center.y).after(geom.Affine.rotate(along.y.atan2(along.x)).after(geom.Affine.translate(0.0 - center.x, 0.0 - center.y)))
+    (.Path { path: scene.Outline.of(room.map(turn.inverse())), fit: .Best, anchor: .Center, inset: 1.0 }, scene.Projection.of(turn))
+}
+priv fn tilt_at(source: scene.Projection, center: geom.Point) -> Option<geom.Point> {
+    let at = source.inverse()?.map(center)?
+    .Some(source.map(at)?.to(source.map(geom.Point { x: at.x + 1.0, y: at.y })?))
+}

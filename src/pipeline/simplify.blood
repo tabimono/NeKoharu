@@ -1,0 +1,234 @@
+/// A room's outline as a text's frame takes it. A balloon's outline is traced from its mask, with an anchor every few pixels and
+/// around every spike, and a frame is reshaped by its anchors. So a frame has the few that keep the shape of its room's body:
+/// the four of a rectangle or an ellipse, or those of a smooth curve. Of 183 balloons, 120 of Manga109's test pages and 63 of
+/// Blue Archive's comics, whose traced outlines had a median of 76 anchors and at most 155, the frames have a median of 5 and
+/// at most 11. The median frame holds 96% of its balloon with 0.7% of itself outside, and none has 2.5% outside.
+namespace pipeline
+
+/// A spike or a tail narrower than twice this share of the room's shorter side isn't part of its body.
+priv const SPIKE: f64 = 0.06;
+/// The least share of a room its body is; one losing more to `SPIKE` is thin all over, and is its own body. Of 3,004 rooms in
+/// Manga109's test balloons holding several texts, the spikiest three were 71 to 77% body.
+priv const BODY: f64 = 0.5;
+/// How far along the outline its points are averaged, as a share of the room's shorter side, which takes out the steps of the
+/// pixels.
+priv const SMOOTHING: f64 = 0.04;
+/// The furthest a frame strays from its room's body, as a share of the room's shorter side.
+priv const STRAY: f64 = 0.04;
+/// The points along an outline that a curve is fitted to.
+priv const POINTS: u64 = 128;
+
+/// `room` simplified; itself when that takes no fewer anchors.
+fn simplified(room: geom.Path) -> geom.Path {
+    let anchors = room.segments().len()
+    // No frame has fewer.
+    if anchors <= 4 { return room.clone() }
+    let bounds = room.bounds()
+    let side = bounds.width().min(bounds.height())
+    let body = body_of(room, bounds, side)
+    if body.len() == 0 { return room.clone() }
+    let simple = primitive(body, side * STRAY) ?? curve(body, side)
+    if simple.segments().len() < anchors { simple } else { room.clone() }
+}
+
+/// The largest of `outlines`, and its area.
+priv fn largest(outlines: Vec<Vec<pix.Spot>>) -> (Vec<pix.Spot>, f64) {
+    let (best, most): (Vec<pix.Spot>, f64) = ([], 0.0)
+    for o in outlines {
+        let area = pix.area(o.view_of())
+        if area >= most {
+            best = o.clone()
+            most = area
+        }
+    }
+    (best, most)
+}
+priv fn outer(g: pix.Grid<u8>) -> Vec<Vec<pix.Spot>> { [c.points.clone() for c in pix.contours(g) if !c.hole && pix.area(c.points.view_of()) > 0.0] }
+
+/// The outline of `room`'s body, a point for each of its pixels.
+priv fn body_of(room: geom.Path, bounds: geom.Rect, side: f64) -> Vec<geom.Point> {
+    // With a pixel outside the room all around.
+    let rect = scene.Rect { x: bounds.x0.floor().to_i32() - 1, y: bounds.y0.floor().to_i32() - 1, width: bounds.width().ceil().to_u32() + 3, height: bounds.height().ceil().to_u32() + 3 }
+    let pixels = held(room, rect)
+    let (whole, area) = largest(outer(pixels))
+    // Two outlines are lobes either side of a neck, which a room keeps.
+    let opened = outer(pix.open(pixels, .L2, (side * SPIKE).round().max(1.0).min(255.0).to_u8()))
+    let body = if opened.len() == 1 && pix.area(opened[0].view_of()) >= BODY * area { opened[0].clone() } else { whole }
+    [geom.Point { x: s.x.to_f64() + rect.x.to_f64() + 0.5, y: s.y.to_f64() + rect.y.to_f64() + 0.5 } for s in body]
+}
+
+/// The rectangle or ellipse, upright or else tilted, that `body` is, if none of it strays further than `stray`: the one with
+/// `body`'s area moments, as scikit-image's `regionprops` gives a region's ellipse.
+priv fn primitive(body: Vec<geom.Point>, stray: f64) -> Option<geom.Path> {
+    let (area, mx, my, mxx, mxy, myy): (f64, f64, f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    for i in 0..body.len() {
+        let (a, b) = (body[i], body[(i + 1) % body.len()])
+        let turn = a.cross(b)
+        area += turn / 2.0
+        mx += turn * (a.x + b.x) / 6.0
+        my += turn * (a.y + b.y) / 6.0
+        mxx += turn * (a.x * a.x + a.x * b.x + b.x * b.x) / 12.0
+        mxy += turn * (a.x * b.y + 2.0 * a.x * a.y + 2.0 * b.x * b.y + b.x * a.y) / 24.0
+        myy += turn * (a.y * a.y + a.y * b.y + b.y * b.y) / 12.0
+    }
+    let (cx, cy) = (mx / area, my / area)
+    let (xx, xy, yy) = (mxx / area - cx * cx, mxy / area - cx * cy, myy / area - cy * cy)
+    // Along and across the tilt its variance is greatest at.
+    let tilt = (2.0 * xy).atan2(xx - yy) / 2.0
+    let (middle, spread) = ((xx + yy) / 2.0, geom.Point { x: (xx - yy) / 2.0, y: xy }.length())
+    for (tilt, along, across) in [(0.0f64, xx, yy), (tilt, middle + spread, middle - spread)] {
+        let placed = geom.Affine.translate(cx, cy).after(geom.Affine.rotate(tilt).after(geom.Affine.scale(along.max(0.0).sqrt(), across.max(0.0).sqrt())))
+        // A square and a circle whose variance is 1 each way.
+        let half = std.f64.sqrt(3.0)
+        for shape in [geom.Path.rect(geom.Rect { x0: 0.0 - half, y0: 0.0 - half, x1: half, y1: half }), circle(2.0)] {
+            let shape = shape.map(placed)
+            if follows(shape.segments(), body, stray * stray) { return .Some(shape) }
+        }
+    }
+    .None
+}
+priv fn follows(segments: Vec<geom.Segment>, body: Vec<geom.Point>, most: f64) -> bool {
+    for point in body {
+        let near = false
+        for s in segments { if s.distance_squared(point, 0.1) <= most {
+            near = true
+            break
+        } }
+        if !near { return false }
+    }
+    true
+}
+priv fn spot_at(x: f64, y: f64) -> geom.Point { geom.Point { x, y } }
+/// Four arcs about the origin, by http://spencermortensen.com/articles/bezier-circle/.
+priv fn circle(r: f64) -> geom.Path {
+    let a = r * 0.551915024494
+    geom.Path { els: [
+        .Move(spot_at(r, 0.0)), .Cubic(spot_at(r, a), spot_at(a, r), spot_at(0.0, r)), .Cubic(spot_at(0.0 - a, r), spot_at(0.0 - r, a), spot_at(0.0 - r, 0.0))
+        .Cubic(spot_at(0.0 - r, 0.0 - a), spot_at(0.0 - a, 0.0 - r), spot_at(0.0, 0.0 - r)), .Cubic(spot_at(a, 0.0 - r), spot_at(r, 0.0 - a), spot_at(r, 0.0)), .Close
+    ] }
+}
+
+/// `body` smoothed into the fewest cubics straying no further than `STRAY`, starting at its top. Each is a quarter of the
+/// outline at most, so a balloon's four anchors lie about its top, bottom, and sides.
+priv fn curve(body: Vec<geom.Point>, side: f64) -> geom.Path {
+    let points = smoothed(body, (side * SMOOTHING).max(1.0))
+    let stray = side * STRAY
+    // The cheapest chain of cubics to each point, from the top: what it costs, a cubic each and their strays, and the point its
+    // last one starts at.
+    let chains: Vec<(f64, u64)> = [(0.0, 0)]
+    for to in 1..POINTS + 1 {
+        let best: (f64, u64) = (std.f64.INFINITY, to - 1)
+        for from in (if to > POINTS / 4 { to - POINTS / 4 } else { 0 })..to {
+            let strayed = cubic(points, from, to).1
+            let cost = chains[from].0 + 1.0 + strayed / stray
+            if strayed <= stray && cost < best.0 { best = (cost, from) }
+        }
+        chains.push(best)
+    }
+    let ends: Vec<u64> = [POINTS]
+    while ends[ends.len() - 1] > 0 { ends.push(chains[ends[ends.len() - 1]].1) }
+    let els: Vec<geom.El> = [.Move(points[0])]
+    for i in 1..ends.len() {
+        let c = cubic(points, ends[ends.len() - i], ends[ends.len() - 1 - i]).0
+        els.push(.Cubic(c[1], c[2], c[3]))
+    }
+    els.push(.Close)
+    geom.Path { els }
+}
+
+/// `POINTS` points evenly along `body` from its top, each the Gaussian mean of those around it along the outline.
+priv fn smoothed(body: Vec<geom.Point>, deviation: f64) -> Vec<geom.Point> {
+    let length: f64 = 0.0
+    let placed: Vec<f64> = []
+    for i in 0..body.len() {
+        placed.push(length)
+        length += body[i].to(body[(i + 1) % body.len()]).length()
+    }
+    let points: Vec<geom.Point> = []
+    let top: u64 = 0
+    for index in 0..POINTS {
+        let here = length * index.to_f64() / POINTS.to_f64()
+        let (sum, total): (geom.Point, f64) = (geom.Point { x: 0.0, y: 0.0 }, 0.0)
+        for i in 0..body.len() {
+            let apart = (placed[i] - here).abs()
+            let apart = apart.min(length - apart) / deviation
+            let weight = (-0.5 * apart * apart).exp()
+            sum = sum.plus(body[i].times(weight))
+            total += weight
+        }
+        points.push(geom.Point { x: sum.x / total, y: sum.y / total })
+        if points[index].y < points[top].y { top = index }
+    }
+    [points[(top + i) % POINTS] for i in 0..POINTS]
+}
+
+/// The cubic along the closed `points` from one to another, and the furthest a point between strays from it. Its handles lie
+/// along the outline, so the next cubic goes on smoothly, as long as bring it nearest the points, as Schneider fits digitized
+/// curves in Graphics Gems.
+priv fn cubic(points: Vec<geom.Point>, from: u64, to: u64) -> ([geom.Point; 4], f64) {
+    let n = points.len()
+    let (start, end) = (points[from % n], points[to % n])
+    let (out, back) = (heading(points, from), heading(points, to).times(-1.0))
+    let (oo, ob, bb, o, b): (f64, f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0, 0.0)
+    let length = points[from % n].to(points[(from + 1) % n]).length()
+    for index in from + 1..to {
+        length += points[index % n].to(points[(index + 1) % n]).length()
+        let t = (index - from).to_f64() / (to - from).to_f64()
+        let (first, second) = (3.0 * t * (1.0 - t) * (1.0 - t), 3.0 * t * t * (1.0 - t))
+        let rest = geom.cubic_at(start, start, end, end, t).to(points[index % n])
+        oo += first * first
+        ob += first * second * (out.x * back.x + out.y * back.y)
+        bb += second * second
+        o += first * (out.x * rest.x + out.y * rest.y)
+        b += second * (back.x * rest.x + back.y * rest.y)
+    }
+    let solved = oo * bb - ob * ob
+    // Too few points tell.
+    let (by, back_by) = if solved > 0.000000001 { ((o * bb - b * ob) / solved, (b * oo - o * ob) / solved) } else { (length / 3.0, length / 3.0) }
+    // Neither folding back nor reaching past the other's end.
+    let (by, back_by) = (by.max(0.15 * length).min(0.6 * length), back_by.max(0.15 * length).min(0.6 * length))
+    let c = [start, start.plus(out.times(by)), end.plus(back.times(back_by)), end]
+    let strayed: f64 = 0.0
+    for index in from + 1..to { strayed = strayed.max(geom.cubic_at(c[0], c[1], c[2], c[3], (index - from).to_f64() / (to - from).to_f64()).to(points[index % n]).length()) }
+    (c, strayed)
+}
+priv fn heading(points: Vec<geom.Point>, index: u64) -> geom.Point {
+    let n = points.len()
+    let along = points[(index + n - 1) % n].to(points[(index + 1) % n])
+    along.times(1.0 / along.length().max(0.0000000000000002220446049250313))
+}
+
+/// A closed outline through a point at each of `count` angles, `reach` from (300, 300) as a share of 120 by 200.
+priv fn traced(count: u64, reach: (u64) -> f64) -> geom.Path {
+    let els: Vec<geom.El> = []
+    for i in 0..count {
+        let angle = 6.283185307179586 * i.to_f64() / count.to_f64()
+        let p = geom.Point { x: 300.0 + 120.0 * reach(i) * angle.cos(), y: 300.0 + 200.0 * reach(i) * angle.sin() }
+        els.push(if i == 0 { .Move(p) } else { .Line(p) })
+    }
+    els.push(.Close)
+    geom.Path { els }
+}
+
+test "a spiky balloon becomes the ellipse its spikes stand on" {
+    let simple = simplified(traced(120, { i => if i % 3 == 0 { 1.2 } else { 1.0 } }))
+    assert simple.segments().len() == 4
+    let bounds = simple.bounds()
+    assert (bounds.width() - 240.0).abs() < 24.0 && (bounds.height() - 400.0).abs() < 24.0
+}
+
+test "a balloon like neither keeps its shape in a few smooth anchors" {
+    // Two lobes about a waist, too wide a neck to part them.
+    let outline = traced(160, { i => {
+        let c = (6.283185307179586 * i.to_f64() / 160.0).cos()
+        1.0 - 0.3 * c * c
+    } })
+    let simple = simplified(outline)
+    assert simple.segments().len() <= 10
+    // No point of the outline strays past the tolerance and the smoothing.
+    for s in outline.segments() {
+        let strayed = std.f64.INFINITY
+        for curve in simple.segments() { strayed = strayed.min(curve.distance_squared(s.start(), 0.1)) }
+        assert strayed.sqrt() <= 0.08 * 168.0
+    }
+}

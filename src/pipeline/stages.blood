@@ -7,20 +7,18 @@ pub const VERSION: str = "0.128.0"
 @derive(Copy, Eq, Ord, std.Hash, std.Json) @std.Json(rename_all: "snake_case") pub enum Stage { Detect, Recognize, Inpaint, Translate }
 
 /// The page's scan, or the region of it the page shows; `None` when the page is gone or has no scan.
-pub fn scan(s: scene.Session, page: scene.Id) -> Option<pix.Grid<pix.Rgb>> needs { native.C } fails { scene.Error } {
-    let .Some(held) = s.project.page(page) else { return .None }
+pub fn scan(s: scene.Session, id: scene.Id) -> Option<pix.Grid<pix.Rgb>> needs { native.C } fails { scene.Error } {
+    let .Some(held) = s.project.page(id) else { return .None }
     let .Some(background) = held.background else { return .None }
     let bytes = s.file(background.file)?
-    let .Some(whole) = pictured(bytes) else { fail scene.Error.Rejected("file ${background.file} is not a supported image") }
+    let whole = pictured(bytes)?
     let .Some(r) = background.r#region else { return .Some(whole) }
     .Some(cut(whole, r))
 }
-/// An image file's pixels, its transparency dropped; `None` when it isn't one this reads.
-pub fn pictured(bytes: Vec<u8>) -> Option<pix.Grid<pix.Rgb>> {
-    if pix.jpeg(bytes.view_of()) is .Some(g) { return .Some(g) }
-    let own = (try image.decode(bytes, image.Caps { max_pixels: 1 << 28 })).ok()?
-    let count = own.w.to_u64() * own.h.to_u64()
-    .Some(pix.Grid { w: own.w.to_u64(), h: own.h.to_u64(), data: [pix.Rgb { r: own.pixels[4 * i], g: own.pixels[4 * i + 1], b: own.pixels[4 * i + 2] } for i in 0..count] })
+/// An image file's pixels, its transparency dropped.
+pub fn pictured(bytes: Vec<u8>) -> pix.Grid<pix.Rgb> fails { scene.Error } {
+    let (w, h, data) = page.decoded(bytes)?
+    pix.Grid { w: w.to_u64(), h: h.to_u64(), data: [pix.Rgb { r: data[4 * i], g: data[4 * i + 1], b: data[4 * i + 2] } for i in 0..data.len() / 4] }
 }
 /// The pixels of `g` in `r`, which lies inside it.
 fn cut<T: std.Clone>(g: pix.Grid<T>, r: scene.Rect) -> pix.Grid<T> { g.crop(r.x.to_u64(), r.y.to_u64(), r.width.to_u64(), r.height.to_u64()) }

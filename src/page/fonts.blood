@@ -21,7 +21,7 @@ pub struct Font {
 
 struct Member { path: str, index: u32, face: native.Face, width: f32, slant: native.Slant, weight: f32 }
 
-struct Family { name: str, members: Option<Vec<Member>> = .None }
+struct Family { name: str, members: Option<Vec<Member>> = .None, installed: bool = true }
 
 /// The fonts, each opened once, and the dictionaries words break by.
 pub struct Library {
@@ -32,6 +32,11 @@ pub struct Library {
     /// The family the system falls back on, by script and language.
     fallbacks: Map<str, Option<u64>> = Map.new()
     words: Words = Words {}
+    /// The bundled families by name, once their index is here.
+    catalog: Option<Map<str, Bundled>> = .None
+    /// The catalog's files that texts have asked for so far, and those still to come, each with the family it's for.
+    asked: Vec<str> = []
+    pub wanted: Vec<(str, str)> = []
 }
 
 /// A family's name as they're matched: trimmed, in any case.
@@ -59,7 +64,7 @@ pub fn Library.open() -> Library needs { native.C } fails { native.Failed } {
 }
 
 /// The installed families' names.
-pub fn Library.families(lib: Library) -> Vec<str> { [f.name.clone() for f in lib.families] }
+pub fn Library.families(lib: Library) -> Vec<str> { [f.name.clone() for f in lib.families if f.installed] }
 
 /// Fontconfig's weight in OpenType's terms, between the ones it names by a straight line.
 priv fn weight_of(fc: i32) -> f32 {
@@ -290,6 +295,9 @@ struct Asked { families: Vec<str>, weight: f32, italic: bool }
 /// text's scripts, then symbol and emoji families; the system's sans-serif when none of them is installed.
 fn Library.chain(mut lib: Library, asked: Asked, text: str, tag: str) -> Vec<u64> needs { native.C } fails { native.Failed } {
     let chars = native.chars(text)
+    let named = asked.families.clone()
+    named.push("Arial")
+    lib.want(named, asked.weight, asked.italic)
     let own: Vec<u64> = []
     for name in asked.families { if lib.names.get_cloned(normal(name)) is .Some(id) && !own.contains(id) { own.push(id) } }
     if lib.names.get_cloned("arial") is .Some(id) && !own.contains(id) { own.push(id) }
