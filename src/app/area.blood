@@ -1,0 +1,316 @@
+/// A box of text of several lines, typed into. The box holds what's typed; the settings take it as it changes.
+namespace app
+
+/// Which text a box holds.
+@derive(Copy, Eq) enum Place { Prompt, Instructions }
+
+/// A line as it's set: its text, and where each caret stop in it is across.
+priv struct Line { from: u64, to: u64, stops: Vec<u64>, across: Vec<f32> }
+
+struct Area {
+    place: Place
+    text: str
+    caret: u64 = 0
+    anchor: u64 = 0
+    /// What the input method composes at the caret, and its own caret.
+    composing: Option<(str, u64)> = .None
+    /// Where moving up and down keeps the caret across.
+    goal: Option<f32> = .None
+    undone: Vec<(str, u64)> = []
+    redone: Vec<(str, u64)> = []
+    /// Whether typing goes on, which undoes as one.
+    runs: bool = false
+    focused: bool = false
+    held: bool = false
+    over: bool = false
+    /// The box in the window, as the last event on it gave it.
+    at: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    lines: Vec<Line> = []
+    /// What the lines are set of: the text, and how wide.
+    set: Option<(str, f32)> = .None
+}
+
+const LINE: f32 = 20.0
+priv const PAD_X: f32 = 10.0
+priv const PAD_Y: f32 = 8.0
+priv const SIZE: f32 = 12.0
+
+/// The text with what's composed in it.
+priv fn Area.shown(a: Area) -> str { if a.composing is .Some((own, _)) { "${a.text[..a.caret]}$own${a.text[a.caret..]}" } else { a.text.clone() } }
+priv fn Area.shown_caret(a: Area) -> u64 { a.caret + if a.composing is .Some((_, at)) { at } else { 0 } }
+fn Area.selected(a: Area) -> scene.Range { scene.Range { from: std.num.min(a.caret, a.anchor), to: std.num.max(a.caret, a.anchor) } }
+
+/// Sets the text in lines `width` points long at most.
+fn Area.lay(mut a: Area, host: u64, width: f32) needs { ui.WindowHost, native.C } {
+    let text = a.shown()
+    if a.set is .Some((was, wide)) && was == text && wide == width { return }
+    let room = width - 2.0 * PAD_X - 2.0
+    let breaks = (try native.boundaries(text, .Line)).ok() ?? []
+    a.lines.clear()
+    let from: u64 = 0
+    for part in text.split("\n") {
+        let end = from + part.len()
+        let whole = line(host, text, from, end)
+        let start = from
+        // The last place the line may break, and still fit but for the spaces before it.
+        let fit = from
+        let base: f32 = 0.0
+        for i in 0..whole.stops.len() {
+            let at = whole.stops[i]
+            if at <= start || at != end && !breaks.contains(at) { continue }
+            let kept = text[start..at].trim_end().len() + start
+            let reach: f32 = 0.0
+            for j in 0..i + 1 { if whole.stops[j] <= kept { reach = whole.across[j] } }
+            if std.f32.abs(reach - base) > room && fit > start {
+                a.lines.push(line(host, text, start, fit))
+                start = fit
+                for j in 0..i + 1 { if whole.stops[j] == start { base = whole.across[j] } }
+            }
+            fit = at
+        }
+        a.lines.push(line(host, text, start, end))
+        from = end + 1
+    }
+    a.set = .Some((text, width))
+}
+priv fn line(host: u64, text: str, from: u64, to: u64) -> Line needs { ui.WindowHost, native.C } {
+    let own = text[from..to].clone()
+    let stops: Vec<u64> = if own == "" { [0] } else { (try native.boundaries(own, .Grapheme)).ok() ?? [0, own.len()] }
+    let across: Vec<f32> = []
+    if ui.host_field_offsets(host, std.bytes.of_str(own), SIZE, ui.FACE_REGULAR.to_u64(), stops, mut across) != stops.len() { across = [i.to_f32() * SIZE * 0.55 for i in 0..stops.len()] }
+    Line { from, to, stops: [from + at for at in stops], across }
+}
+
+priv fn Area.line_of(a: Area, offset: u64) -> u64 {
+    let out: u64 = 0
+    for i in 0..a.lines.len() { if a.lines[i].from <= offset { out = i } }
+    out
+}
+priv fn Area.across(a: Area, offset: u64) -> f32 {
+    if a.lines.len() == 0 { return 0.0 }
+    let on: view Line = a.lines[a.line_of(offset)]
+    let out: f32 = 0.0
+    for i in 0..on.stops.len() { if on.stops[i] <= offset { out = on.across[i] } }
+    out
+}
+/// The offset in line `at` nearest `x`; one its text wraps at is the next line's.
+priv fn Area.nearest(a: Area, at: u64, x: f32) -> u64 {
+    let on: view Line = a.lines[at]
+    let wraps = at + 1 < a.lines.len() && a.lines[at + 1].from == on.to
+    let (out, far) = (on.from, 1e9f32)
+    for i in 0..on.stops.len() {
+        if wraps && i + 1 == on.stops.len() && i > 0 { break }
+        let away = std.f32.abs(on.across[i] - x)
+        if away < far {
+            far = away
+            out = on.stops[i]
+        }
+    }
+    out
+}
+priv fn Area.hit(a: Area, x: f32, y: f32) -> u64 {
+    if a.lines.len() == 0 { return 0 }
+    let at = std.num.min(((y - PAD_Y) / LINE).max(0.0).to_u64(), a.lines.len() - 1)
+    a.nearest(at, x - PAD_X)
+}
+
+fn Area.height(a: Area) -> f32 { (std.num.max(a.lines.len(), 1).to_f32() * LINE + 2.0 * PAD_Y).max(112.0) }
+/// The caret, in the window.
+fn Area.caret_box(a: Area) -> geom.Rect {
+    let (x, y) = ((a.at.x + PAD_X + a.across(a.shown_caret())).to_f64(), (a.at.y + PAD_Y + a.line_of(a.shown_caret()).to_f32() * LINE).to_f64())
+    geom.Rect { x0: x, y0: y, x1: x + 1.0, y1: y + LINE.to_f64() }
+}
+
+priv fn Area.place_caret(mut a: Area, offset: u64, extend: bool) {
+    a.caret = offset
+    if !extend { a.anchor = offset }
+    a.runs = false
+}
+/// Puts `text` in place of the selection.
+fn Area.insert(mut a: Area, text: str, runs: bool) {
+    if !(runs && a.runs) { a.undone.push((a.text.clone(), a.caret)) }
+    a.redone.clear()
+    let r = a.selected()
+    a.text = "${a.text[..r.from]}$text${a.text[r.to..]}"
+    a.caret = r.from + text.len()
+    a.anchor = a.caret
+    a.goal = .None
+    a.runs = runs
+}
+priv fn Area.settle(mut a: Area) { if std.mem.replace(mut a.composing, .None) is .Some((own, _)) { a.insert(own, true) } }
+priv fn Area.erase(mut a: Area, way: canvas.Way, unit: canvas.Unit) needs { native.C } fails { native.Failed } {
+    let single = a.selected().is_empty()
+    if single { a.anchor = canvas.beside(a.text, a.caret, way, unit)? }
+    if !a.selected().is_empty() { a.insert("", single) }
+}
+priv fn Area.retrace(mut a: Area, back: bool) {
+    let step = if back { a.undone.try_pop() } else { a.redone.try_pop() }
+    if step is .Some((text, caret)) {
+        if back { a.redone.push((a.text.clone(), a.caret)) } else { a.undone.push((a.text.clone(), a.caret)) }
+        a.text = text
+        a.place_caret(caret, false)
+    }
+}
+/// The caret a line on, or back.
+priv fn Area.climb(mut a: Area, on: bool, extend: bool) {
+    let x = a.goal ?? a.across(a.caret)
+    let at = a.line_of(a.caret)
+    let to = if on { if at + 1 < a.lines.len() { a.nearest(at + 1, x) } else { a.text.len() } } else if at > 0 { a.nearest(at - 1, x) } else { 0 }
+    a.place_caret(to, extend)
+    a.goal = .Some(x)
+}
+
+/// What the box does with an event; `None` when it's nothing to it, or the text to copy.
+priv fn Area.take(mut a: Area, e: ui.InputEvent, mut pasting: bool) -> str needs { native.C } fails { native.Failed } {
+    let copied = ""
+    match e.kind {
+        .Down { clicks, .. } => {
+            a.settle()
+            a.held = true
+            let at = std.num.min(a.hit(e.x, e.y), a.text.len())
+            a.goal = .None
+            if clicks < 2 { a.place_caret(at, e.mods.shift) } else {
+                let r = if clicks == 2 { canvas.word_at(a.text, at)? } else { canvas.paragraph_at(a.text, at) }
+                a.anchor = r.from
+                a.place_caret(r.to, true)
+            }
+        }
+        .Move => {
+            a.over = true
+            if a.held { a.place_caret(std.num.min(a.hit(e.x, e.y), a.text.len()), true) }
+        }
+        .Up { .. } | .Cancel => a.held = false
+        .Leave => a.over = false
+        .Focus => a.focused = true
+        .Blur => {
+            a.settle()
+            a.focused = false
+            a.held = false
+            a.runs = false
+        }
+        .Text { text } => {
+            a.composing = .None
+            a.insert(text.replace("\r\n", "\n"), true)
+        }
+        .Composing { text, caret } => {
+            if text != "" && a.composing is .None && !a.selected().is_empty() { a.insert("", false) }
+            a.composing = if text == "" { .None } else { .Some((text.clone(), std.num.min(caret, text.len()))) }
+        }
+        .Key { key, .. } => {
+            let shift = e.mods.shift
+            let unit: canvas.Unit = if e.mods.cmd { .Word } else { .Grapheme }
+            let r = a.selected()
+            match key {
+                .Enter => a.insert("\n", false)
+                .Space => a.insert(" ", true)
+                .Backspace => a.erase(.Back, unit)?
+                .Delete => a.erase(.Forward, unit)?
+                .Left | .Right => {
+                    let way: canvas.Way = if key is .Left { .Back } else { .Forward }
+                    a.goal = .None
+                    a.place_caret(if shift || r.is_empty() { canvas.beside(a.text, a.caret, way, unit)? } else if key is .Left { r.from } else { r.to }, shift)
+                }
+                .Up => a.climb(false, shift)
+                .Down => a.climb(true, shift)
+                .Home => {
+                    a.goal = .None
+                    a.place_caret(if e.mods.cmd || a.lines.len() == 0 { 0 } else { a.lines[a.line_of(a.caret)].from }, shift)
+                }
+                .End => {
+                    a.goal = .None
+                    a.place_caret(if e.mods.cmd || a.lines.len() == 0 { a.text.len() } else { a.nearest(a.line_of(a.caret), 1e8) }, shift)
+                }
+                .Char { ch } => match latin(ch) {
+                    'a' => {
+                        a.anchor = 0
+                        a.place_caret(a.text.len(), true)
+                    }
+                    'v' => pasting = true
+                    'z' => a.retrace(!shift)
+                    'y' => a.retrace(false)
+                    letter => {
+                        copied = a.text[r.from..r.to].clone()
+                        if letter == 'x' && copied != "" { a.insert("", false) }
+                    }
+                }
+                _ => ()
+            }
+        }
+        _ => ()
+    }
+    copied
+}
+
+/// An event on the box that holds `place`.
+fn State.in_area(mut s: State, place: Place, e: ui.InputEvent, mut c: ui.Cmds<Msg>) needs { native.C } fails { native.Failed } {
+    for i in 0..s.areas.len() {
+        if s.areas[i].place != place { continue }
+        s.areas[i].at = e.rect
+        let was = (s.areas[i].text.clone(), s.areas[i].caret, s.areas[i].focused)
+        let copied = s.areas[i].take(e, mut s.pasting)?
+        if copied != "" { s.copied = .Some(copied) }
+        if (s.areas[i].text.clone(), s.areas[i].caret, s.areas[i].focused) != was && s.areas[i].focused { s.shown(mut c) }
+        if s.areas[i].text != was.0 {
+            s.wrote(i)
+            s.edited(mut c)
+        }
+    }
+}
+/// The box typed into.
+fn State.area(s: State) -> Option<u64> {
+    for i in 0..s.areas.len() { if s.areas[i].focused { return .Some(i) } }
+    .None
+}
+/// The settings take the box's text.
+fn State.wrote(mut s: State, i: u64) {
+    let text = s.areas[i].text.clone()
+    match s.areas[i].place {
+        .Prompt => s.pipeline.inpainter.prompt = text
+        .Instructions => s.pipeline.translator.instructions = text
+    }
+}
+
+/// The box that holds `place`, `width` points wide.
+fn State.area_box(s: State, mut v: ui.View<Msg>, place: Place, label: str, width: f32) {
+    let t = s.theme
+    for a in s.areas {
+        if a.place != place { continue }
+        let key = if place is .Prompt { "prompt" } else { "instructions" }
+        v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: a.height() }, style: v.style(ui.Style { bg: .Some(t.field()), border_w: 1.0, border: .Some(if a.focused { t.primary } else { t.input }), radius: 8.0, clip_children: true }) }) { mut v =>
+            let text = a.shown()
+            let r = a.selected()
+            let own = if a.composing is .Some((c, _)) { scene.Range { from: a.caret, to: a.caret + c.len() } } else { scene.Range { from: 0, to: 0 } }
+            let word = ink(mut v, t.fg, font(SIZE))
+            for i in 0..a.lines.len() {
+                let on: view Line = a.lines[i]
+                let y = PAD_Y + i.to_f32() * LINE
+                if a.focused && a.composing is .None && r.from < std.num.max(on.to, on.from + 1) && r.to > on.from {
+                    let (x0, x1) = (a.across(std.num.max(r.from, on.from)), if r.to > on.to { on.across[on.across.len() - 1] + 4.0 } else if r.to == on.to { on.across[on.across.len() - 1] } else { a.across(r.to) })
+                    patch(mut v, "s$i", x0.min(x1), y, std.f32.abs(x1 - x0), LINE, t.thin(t.primary, 0.3))
+                }
+                if own.from < on.to && own.to > on.from {
+                    let (x0, x1) = (a.across(std.num.max(own.from, on.from)), if own.to >= on.to { on.across[on.across.len() - 1] } else { a.across(own.to) })
+                    patch(mut v, "c$i", x0.min(x1), y + LINE - 2.0, std.f32.abs(x1 - x0), 1.0, t.fg)
+                }
+                let piece = text[on.from..on.to].trim_end().clone()
+                if piece != "" {
+                    v.row("l$i", ui.Box { w: .Hug, h: .Fixed { pt: y + LINE }, align: .Center, pad: ui.Insets { left: PAD_X, top: y } }) { mut v => v.text("text", piece, word) }
+                }
+            }
+            if a.focused && s.blinks { patch(mut v, "caret", a.across(a.shown_caret()), PAD_Y + a.line_of(a.shown_caret()).to_f32() * LINE + 2.0, 1.0, LINE - 4.0, t.fg) }
+        }
+        v.on_input { move e =>
+            let taken = match e.kind {
+                .Down { button, .. } => button is .Left
+                .Wheel { .. } | .KeyUp { .. } | .Mods => false
+                .Key { key, .. } => !(key is .Tab || key is .Escape) && typing_takes(key, e.mods)
+                _ => true
+            }
+            if taken { .Send(.Area { place, e }) } else { .Pass }
+        }
+        v.describe(0, label)
+    }
+}
+priv fn patch(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, color: ui.Color) {
+    v.col(key, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: PAD_X + x, top: y } }) { mut v => v.rect("in", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(color) }) }) }
+}

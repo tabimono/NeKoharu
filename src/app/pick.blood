@@ -1,0 +1,197 @@
+/// Lists to pick from: a setting's, opened in place, and the pickers of models and languages with a line to search in.
+namespace app
+
+/// What's picked in a list opened from a setting.
+@derive(Copy, Eq) enum Pick { Language, Around, Detector, Recognizer, Inpainter, Translator, Reasoning, Target }
+
+/// A list open over the setting it's of, whose place in the window it keeps.
+@derive(Copy) struct Picking { what: Pick, at: ui.Rect }
+
+/// A row of a list: the message it sends, or none for a heading, its label, and whether it's the one in use.
+struct Row { msg: Option<Msg> = .None, label: str, picked: bool = false }
+fn Row.height(r: Row) -> f32 { if r.msg is .Some(_) { 28.0 } else { 24.0 } }
+
+/// The most a picker's list shows at once.
+priv const LIST: f32 = 288.0
+/// What a list of rows has above and below them.
+priv const EDGE: f32 = 2.0
+
+const RECOGNIZERS: [pipeline.Recognizer; 4] = [pipeline.Recognizer.MangaOcrAr, pipeline.Recognizer.BaberuOcr, pipeline.Recognizer.HayaiOcr, pipeline.Recognizer.PaddleOcrVl]
+const INPAINTERS: [pipeline.Inpainter; 5] = [pipeline.Inpainter.Lama, pipeline.Inpainter.Flux3Klein, pipeline.Inpainter.QwenImage, pipeline.Inpainter.QwenImageUncensored, pipeline.Inpainter.Ideogram46]
+const REASONING: [llm.Reasoning; 7] = [llm.Reasoning.Off, llm.Reasoning.Minimal, llm.Reasoning.Low, llm.Reasoning.Medium, llm.Reasoning.High, llm.Reasoning.Xhigh, llm.Reasoning.Max]
+fn reasoning_key(r: Option<llm.Reasoning>) -> str { if r is .Some(own) { "reasoning.${if own is .Off { "off" } else { own.word() }}" } else { "inference.providerDefault" } }
+
+/// The models, under who runs them, that match what's searched for.
+priv fn State.models(s: State) -> Vec<Row> {
+    let needle = s.query.trim().lower()
+    let own = s.pipeline.translator.model.clone()
+    let rows: Vec<Row> = []
+    // A model the settings hold that Koharu doesn't have stays picked.
+    if model_name(own) == own && own.lower().contains(needle) {
+        rows.push(Row { label: piece(own.split("/"), 0) })
+        rows.push(Row { msg: .Some(.Model(own.clone())), label: own.clone(), picked: true })
+    }
+    let headed = false
+    for e in llm.models() {
+        let reference = "$KOHARU/${e.id}"
+        if e.kind is .Reading || !(e.name.lower().contains(needle) || reference.contains(needle)) { continue }
+        if !headed { rows.push(Row { label: "Koharu" }) }
+        headed = true
+        rows.push(Row { msg: .Some(.Model(reference.clone())), label: e.name.clone(), picked: reference == own })
+    }
+    rows
+}
+priv fn State.languages(s: State) -> Vec<Row> {
+    let needle = s.query.trim().lower()
+    [Row { msg: .Some(.Output(tag.clone())), label: name.clone(), picked: tag == s.pipeline.translator.target } for (tag, name) in s.words.targets if name.lower().contains(needle)]
+}
+
+/// The rows of a setting's list.
+priv fn State.rows_of(s: State, what: Pick) -> Vec<Row> {
+    let p = s.pipeline.clone()
+    match what {
+        .Language => [Row { msg: .Some(.Language(tag.clone())), label: name.clone(), picked: tag == s.words.tag } for (tag, name) in s.words.names]
+        .Around => [Row { msg: .Some(.Around(a)), label: s.words.t("settings.canvas.colors.${a.name()}"), picked: a == s.chosen.around } for a in AROUND]
+        .Detector => [Row { msg: .Some(.Pipeline(p.clone())), label: p.detector.model.name(), picked: true }]
+        .Recognizer => [Row { msg: .Some(.Pipeline(pipeline.PipelineConfig { recognizer: pipeline.RecognizerConfig { model: r }, ..p.clone() })), label: r.name(), picked: r == p.recognizer.model } for r in RECOGNIZERS]
+        .Inpainter => [Row { msg: .Some(.Pipeline(pipeline.PipelineConfig { inpainter: pipeline.InpainterConfig { model: i, ..p.inpainter.clone() }, ..p.clone() })), label: i.name(), picked: i == p.inpainter.model } for i in INPAINTERS]
+        .Translator => s.models()
+        .Reasoning => {
+            let all: Vec<Option<llm.Reasoning>> = [.None]
+            for r in REASONING { all.push(.Some(r)) }
+            [Row { msg: .Some(.Pipeline(pipeline.PipelineConfig { translator: pipeline.TranslatorConfig { reasoning: r, ..p.translator.clone() }, ..p.clone() })), label: s.words.t(reasoning_key(r)), picked: r == p.translator.reasoning } for r in all]
+        }
+        .Target => s.languages()
+    }
+}
+
+/// The rows of the list that's open.
+priv fn State.open_rows(s: State) -> Vec<Row> {
+    if s.picking is .Some(p) { return s.rows_of(p.what) }
+    match s.choice { .Some(.Model) => s.models(), .Some(.Output) => s.languages(), _ => [] }
+}
+priv fn State.searches(s: State) -> bool { if s.picking is .Some(p) { p.what is .Translator } else { true } }
+
+/// Where a setting's list opens: its picked row over the setting's own box, as far as the window has room, and what's
+/// scrolled past above.
+priv fn placed(rows: Vec<Row>, at: ui.Rect, vp: ui.Size) -> (f32, f32, f32) {
+    let (above, whole): (f32, f32) = (0.0, 2.0 * EDGE)
+    let found = false
+    for r in rows {
+        found = found || r.picked
+        if !found { above += r.height() }
+        whole += r.height()
+    }
+    if !found { above = 0.0 }
+    let y = at.y + (at.h - 28.0) / 2.0 - EDGE - above
+    let top = y.max(8.0).min((vp.h - 8.0 - whole.min(160.0)).max(8.0))
+    (top, whole.min(vp.h - 8.0 - top), (top - y).max(0.0))
+}
+
+fn list_id(searches: bool) -> ui.Id { ui.key("root").child("choices").child("place").child("card").child(if searches { "list" } else { "options" }) }
+
+/// The list that opened shows its picked row, which the keys go on from.
+fn State.opened(mut s: State, mut c: ui.Cmds<Msg>) {
+    let rows = s.open_rows()
+    s.lit = .None
+    let top = EDGE
+    for i in 0..rows.len() {
+        if rows[i].picked {
+            s.lit = .Some(i)
+            if s.searches() { s.reveals.push(Reveal { id: list_id(true), top: top + 14.0 - LIST / 2.0, bottom: top + 14.0 + LIST / 2.0, room: LIST }) }
+        }
+        top += rows[i].height()
+    }
+    if s.picking is .Some(p) && !s.searches() { s.reveals.push(Reveal { id: list_id(false), top: placed(rows, p.at, s.size).2, bottom: 0.0, room: 0.0 }) }
+    if s.searches() { c.focus(query_id()) }
+}
+
+/// The row at `i` is the one Enter picks.
+fn State.light(mut s: State, i: u64) {
+    let rows = s.open_rows()
+    if i >= rows.len() { return }
+    s.lit = .Some(i)
+    let top = EDGE
+    for j in 0..i { top += rows[j].height() }
+    let room = if s.picking is .Some(p) && !s.searches() { placed(rows, p.at, s.size).1 } else { LIST }
+    s.reveals.push(Reveal { id: list_id(s.searches()), top, bottom: top + 28.0, room })
+}
+
+/// The rows of a list, `high` points high at most.
+priv fn State.list(s: State, mut v: ui.View<Msg>, key: str, none: str, rows: Vec<Row>, high: f32) {
+    let t = s.theme
+    if rows.len() == 0 {
+        v.col("none", ui.Box { w: .Fill, pad: ui.Insets.xy(10.0, 20.0) }) { mut v => v.text_box("why", s.words.t(none), .Fill, .Hug, ink(mut v, t.muted, font(11.0))) }
+        return
+    }
+    let (whole, first, last): (f32, Option<u64>, u64) = (2.0 * EDGE, .None, 0)
+    let (before, after): (Option<u64>, Option<u64>) = (.None, .None)
+    for i in 0..rows.len() {
+        whole += rows[i].height()
+        if rows[i].msg is .None { continue }
+        if first is .None { first = .Some(i) }
+        last = i
+        if s.lit is .Some(at) {
+            if i < at { before = .Some(i) }
+            if i > at && after is .None { after = .Some(i) }
+        }
+    }
+    v.key(.Down, ui.Mods {}, .Light(after ?? first ?? 0))
+    v.key(.Up, ui.Mods {}, .Light(before ?? last))
+    if s.lit is .Some(at) && at < rows.len() && rows[at].msg is .Some(m) { v.key(.Enter, ui.Mods {}, m.clone()) }
+    v.scroll(key, ui.Box { w: .Fill, h: .Fixed { pt: whole.min(high) }, pad: ui.Insets.xy(0.0, EDGE) }) { mut v =>
+        for i in 0..rows.len() {
+            let r: view Row = rows[i]
+            let head = r.msg is .None
+            let bg: Option<ui.Color> = if s.lit == .Some(i) { .Some(t.accent) } else { .None }
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: r.height() }, align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0, right: 8.0, top: if head { 6.0 } else { 0.0 } }, style: v.style(ui.Style { radius: 6.0, bg, hover_bg: if head { .None } else { .Some(t.accent) } }) }) { mut v =>
+                if r.msg is .Some(m) { v.on_click(m.clone()) }
+                v.text_box("label", r.label, .Fill, .Fixed { pt: 15.0 }, ink(mut v, if head { t.muted } else if s.lit == .Some(i) { t.on_accent } else { t.fg }, font(if head { 10.0 } else { 11.0 })))
+                if r.picked { icon(mut v, "picked", .Check, 14.0, t.primary) }
+            }
+        }
+    }
+}
+/// The model picker, and the one of languages, in the menu or list that shows it.
+fn State.pick_model(s: State, mut v: ui.View<Msg>) {
+    s.search(mut v, "modelPicker.search")
+    s.list(mut v, "list", "modelPicker.noResults", s.models(), LIST)
+}
+fn State.pick_language(s: State, mut v: ui.View<Msg>) {
+    s.search(mut v, "outputPicker.search")
+    s.list(mut v, "list", "outputPicker.noResults", s.languages(), LIST)
+}
+
+/// A picker's search line.
+priv fn State.search(s: State, mut v: ui.View<Msg>, label: str) {
+    let t = s.theme
+    v.row("search", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0, pad: ui.Insets { left: 8.0, right: 2.0 }, style: v.style(ui.Style { bg: .Some(t.well), radius: 6.0 }) }) { mut v =>
+        icon(mut v, "icon", .Search, 12.0, t.muted)
+        let field = v.style(ui.Style { bg: .Some(t.well), hover_bg: .Some(t.well), color: .Some(t.fg), caret_ink: .Some(t.fg), font: font(11.0) })
+        v.field("query", s.words.t(label), s.query, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: field }) { move text => .Query(text) }
+        if s.query != "" { icon_button(mut v, t, "clear", .X, s.words.t("common.clearSearch"), 24.0, false, t.muted, .Query("")) }
+    }
+    rule(mut v, t, "under", false)
+}
+/// The search line, which takes the keys when its picker opens.
+fn query_id() -> ui.Id { ui.key("root").child("choices").child("place").child("card").child("search").child("query") }
+
+/// The list open over a setting.
+fn State.picker(s: State, mut v: ui.View<Msg>, p: Picking) {
+    let t = s.theme
+    v.stack("choices", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Drop(.None))
+        v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Drop(.None))
+        v.decorative()
+        let rows = s.rows_of(p.what)
+        let below = p.at.y + p.at.h + 4.0
+        let tall = LIST + 44.0
+        let top = if p.what is .Translator { if below + tall > v.vp().h && p.at.y - 4.0 - tall > 0.0 { p.at.y - 4.0 - tall } else { below } } else { placed(rows, p.at, v.vp()).0 - 5.0 }
+        v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: p.at.x, top } }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: p.at.w }, gap: 2.0, style: floating(mut v, t, 4.0) }) { mut v =>
+                if p.what is .Translator { s.pick_model(mut v) } else { s.list(mut v, "options", "", rows, placed(rows, p.at, v.vp()).1) }
+            }
+        }
+    }
+}

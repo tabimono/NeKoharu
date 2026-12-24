@@ -45,6 +45,21 @@ enum Msg {
     /// The lanes may have told something.
     Hear
     Fold
+    /// The settings' page that's open, or none.
+    Settings(Option<Tab>)
+    /// A list to pick a setting from, and the row in it that Enter picks.
+    Drop(Option<Picking>)
+    Light(u64)
+    Look(Look)
+    Language(str)
+    Around(Around)
+    Pipeline(pipeline.PipelineConfig)
+    Advanced
+    Number { which: Number, text: str }
+    Step { which: Number, by: f64 }
+    /// Writes the settings, unless they changed again since.
+    Keep(u64)
+    Area { place: Place, e: ui.InputEvent }
     Copy(str)
     Dismiss(Failure)
     Layer { id: scene.Id, add: bool }
@@ -71,8 +86,11 @@ enum Msg {
 /// A page's picture in the rail, in the window's own memory.
 @derive(Copy) struct Thumb { image: ui.ImageId, width: f32, height: f32, stale: bool = false }
 
+/// What a scrolled list shows next: at least from `top` to `bottom`, in a room this high, all in points.
+@derive(Copy) struct Reveal { id: ui.Id, top: f32, bottom: f32, room: f32 }
+
 /// All that the canvas draws, so nothing draws twice.
-@derive(Eq) struct Drawn { page: scene.Id, revision: u64, view: canvas.View, dark: bool, selection: Vec<scene.Id>, hover: Option<scene.Id>, typed: Option<(scene.Id, u64)>, blinks: bool }
+@derive(Eq) struct Drawn { page: scene.Id, revision: u64, view: canvas.View, dark: bool, around: Around, selection: Vec<scene.Id>, hover: Option<scene.Id>, typed: Option<(scene.Id, u64)>, blinks: bool }
 
 /// The open project.
 struct Project {
@@ -137,9 +155,27 @@ struct State {
     /// None when the file can't be read, which is then left alone.
     settings: Vec<config.File> = []
     pipeline: pipeline.PipelineConfig
-    /// What the run button runs: on every page or on the chosen ones, and which stages.
-    whole: bool = true
-    stages: Vec<pipeline.Stage> = [.Detect, .Recognize, .Inpaint, .Translate]
+    /// The pipeline's settings as the file has them, and a number for each change since.
+    saved: pipeline.PipelineConfig = pipeline.PipelineConfig {}
+    edits: u64 = 0
+    /// What the user chose in the window, and what of it the file has.
+    chosen: Workspace
+    kept: Workspace
+    /// Whether the desktop prefers dark.
+    night: bool
+    /// Whether the window's own look is dark.
+    dressed: bool
+    /// Whether the pointer shows it's over a box of text in the settings.
+    beam: bool = false
+    settings_at: Option<Tab> = .None
+    advanced: bool = false
+    draft: Option<(Number, str)> = .None
+    picking: Option<Picking> = .None
+    lit: Option<u64> = .None
+    areas: Vec<Area> = []
+    reveals: Vec<Reveal> = []
+    /// The window's size, in points.
+    size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
     choice: Option<Choice> = .None
     query: str = ""
     actions: Option<(f32, f32, Vec<scene.Id>)> = .None
@@ -178,7 +214,7 @@ fn State.fail(mut s: State, why: str) { s.failure = why.clone() }
 fn on(mut s: State, lanes: work.Lanes, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let cmds = move c
     // A press on a panel gives the keys back to the canvas.
-    if s.open.len() > 0 && msg.on_panel() { cmds.focus(canvas_id()) }
+    if s.open.len() > 0 && s.settings_at is .None && msg.on_panel() { cmds.focus(canvas_id()) }
     try {
         s.take(lanes, move msg, mut cmds)?
         s.build()
@@ -192,6 +228,7 @@ fn on(mut s: State, lanes: work.Lanes, move msg: Msg, move c: ui.Cmds<Msg>) -> u
     s.build()
     s.listen(mut cmds)
     s.told()
+    s.keep()
     move cmds
 }
 
@@ -255,24 +292,31 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
         .Choose(choice) => {
             s.choice = choice
             s.query = ""
-            if choice is .Some(.Model) || choice is .Some(.Output) { c.focus(query_id()) }
+            if choice is .Some(.Model) || choice is .Some(.Output) { s.opened(mut c) }
         }
-        .Query(text) => s.query = text
+        .Query(text) => {
+            s.query = text
+            s.lit = .None
+        }
         .Model(model) => {
+            if s.choice is .Some(_) && s.running() { return }
+            s.picking = .None
             s.set(lanes, pipeline.PipelineConfig { translator: pipeline.TranslatorConfig { model, ..s.pipeline.translator.clone() }, ..s.pipeline.clone() })
         }
         .Output(target) => {
+            if s.choice is .Some(_) && s.running() { return }
+            s.picking = .None
             s.set(lanes, pipeline.PipelineConfig { translator: pipeline.TranslatorConfig { target, ..s.pipeline.translator.clone() }, ..s.pipeline.clone() })
         }
         .Scope(whole) => {
-            s.whole = whole
+            s.chosen.whole = whole
             s.choice = .Some(.Root)
         }
         .Stage(stage) => {
-            let held = s.stages.contains(stage)
-            if !held || s.stages.len() > 1 { s.stages = [x for x in pipeline.STAGES if if x == stage { !held } else { s.stages.contains(x) }] }
+            let held = s.chosen.stages.contains(stage)
+            if !held || s.chosen.stages.len() > 1 { s.chosen.stages = [x for x in pipeline.STAGES if if x == stage { !held } else { s.chosen.stages.contains(x) }] }
         }
-        .Run => if s.open.len() > 0 { s.start(lanes, if s.whole { .Project } else { .Pages(s.open[0].chosen.clone()) }, s.stages.clone())? }
+        .Run => if s.open.len() > 0 { s.start(lanes, if s.chosen.whole { .Project } else { .Pages(s.open[0].chosen.clone()) }, s.chosen.stages.clone())? }
         .RunOn { pages, stage } => {
             s.actions = .None
             s.start(lanes, .Pages(pages), [stage])?
@@ -311,12 +355,15 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
         }
         .Zoom(percent) => if s.open.len() > 0 { s.open[0].view.zoom_to(percent.to_f64() / 100.0) }
         .Blink(beat) => {
-            if beat != s.beat || s.open.len() == 0 || s.open[0].typing.len() == 0 { return }
+            if beat != s.beat || s.area() is .None && (s.open.len() == 0 || s.open[0].typing.len() == 0) { return }
             s.blinks = !s.blinks
             c.after(BLINK, .Blink(beat))
         }
         .Thumb => s.next_thumb(mut c)
-        other => s.on_canvas(move other, mut c)?
+        other => {
+            let own = other is .Settings(_) || other is .Drop(_) || other is .Light(_) || other is .Look(_) || other is .Language(_) || other is .Around(_) || other is .Pipeline(_) || other is .Advanced || other is .Number { .. } || other is .Step { .. } || other is .Keep(_) || other is .Area { .. }
+            if own { s.on_settings(lanes, move other, mut c)? } else { s.on_canvas(move other, mut c)? }
+        }
     }
 }
 

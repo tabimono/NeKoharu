@@ -4,7 +4,14 @@ namespace app
 priv fn draw(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.canvas) }) }) { mut v =>
-        if s.open.len() > 0 { editor(s, mut v) } else { start(s, mut v) }
+        if s.settings_at is .Some(tab) {
+            v.col("app", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                if s.open.len() > 0 { s.title_bar(mut v) }
+                s.settings_page(mut v, tab)
+            }
+            if s.menu is .Some(menu) { s.dropped(mut v, menu) }
+            if s.picking is .Some(p) { s.picker(mut v, p) }
+        } else if s.open.len() > 0 { editor(s, mut v) } else { start(s, mut v) }
         if s.doomed is .Some(name) { s.ask(mut v, s.words.t("start.deleteTitle"), s.words.with("start.deleteDescription", "name", name), s.words.t("start.deleteAction"), .Doom(.None), .Delete) }
         if s.failure != "" {
             v.col("failure", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(40.0), style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
@@ -48,7 +55,14 @@ priv fn run(mut state: State, lanes: work.Lanes, move first: Option<Msg>) -> u8 
             .Done => break
             .Draw => {
                 state.bring(sh, lanes, mut w)
+                state.size = w.draft.vp()
+                state.lay_areas(sh.host_handle())
                 paint(mut state, mut sh, w.draft.vp())
+                for r in std.mem.replace(mut state.reveals, []) {
+                    let at = w.scroll_of(r.id)
+                    let to = if r.bottom - r.top >= r.room || r.top < at { r.top } else { at.max(r.bottom - r.room) }
+                    if w.eph.scroll_by(r.id, to.max(0.0) - at, 1e6, w.now_ns) { w.scroll_moved = true }
+                }
                 draw(state, mut w.draft)
                 let (d, t) = ui.engine.RunDriver.after_draw(move driver, mut sh, mut w, 16)
                 driver = move d
@@ -61,6 +75,7 @@ priv fn run(mut state: State, lanes: work.Lanes, move first: Option<Msg>) -> u8 
             }
         }
     }
+    state.store(lanes)
     state.end()
     state.rest(lanes)
     0
@@ -90,10 +105,14 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Ra
     } }
     let settings: Result<config.File, config.Bad> = try config.File.open("${std.sys.Env.var("HOME") ?? ""}/.koharu")
     provide { ui.WindowHost, native.C, native.Torch, native.Llama, std.tasks.PoolTasks } {
-        let state = State { words: Words.load(nearest(locale)), theme: Theme.of(prefers_dark()), library, names: (try library.names()).ok() ?? [], pipeline: pipeline.PipelineConfig {}, store: runtime.store_folder() }
+        let night = prefers_dark()
+        let chosen = Workspace.open(library.workspace())
+        let state = State { words: Words.load(chosen.language ?? nearest(locale)), theme: Theme.of(night), night, dressed: night, kept: chosen.clone(), chosen, library, names: (try library.names()).ok() ?? [], pipeline: pipeline.PipelineConfig {}, store: runtime.store_folder() }
+        state.dress()
         match move settings {
             .Ok(file) => {
                 state.pipeline = file.section<pipeline.PipelineConfig>("pipeline", pipeline.PipelineConfig {}) { c => c.detector.thresholds.fit() }
+                state.saved = state.pipeline.clone()
                 state.settings.push(move file)
             }
             .Err(config.Bad { message }) => state.fail(message)

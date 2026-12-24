@@ -23,6 +23,9 @@ fn Library.names(l: Library) -> Vec<str> needs { std.sys.Fs } fails { std.sys.Io
 
 fn Library.path(l: Library, name: str) -> str { "${l.root}/$name.khr" }
 
+/// The file the window's choices are kept in, beside the projects.
+fn Library.workspace(l: Library) -> str { "${l.root[..l.root.len() - "/projects".len()]}/workspace.json" }
+
 /// Whether `name` is a file name on every system.
 fn is_file_name(name: str) -> bool {
     if name.trim() == "" || name.len() > 240 || name.ends_with(".") || name.ends_with(" ") { return false }

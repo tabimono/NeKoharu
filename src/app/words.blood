@@ -2,12 +2,17 @@
 namespace app
 
 struct Words {
+    tag: str
     own: Map<str, str> = Map.new()
     english: Map<str, str> = Map.new()
     /// The language CLDR writes names and numbers in: Wu has none there.
     locale: str
     /// The languages a translation can be in, by tag, named and sorted in this one.
     targets: Vec<(str, str)> = []
+    /// Each interface language by its own name, by tag.
+    names: Vec<(str, str)> = []
+    /// What parts a number's fraction off.
+    point: str
 }
 
 /// With a region or a script only where the variant is a real one.
@@ -29,9 +34,19 @@ fn nearest(locale: str) -> str {
 }
 
 fn Words.load(tag: str) -> Words needs { native.C } {
-    let locale = match tag { "wuu" => "zh", "zh-TW" => "zh-Hant", _ => tag.clone() }
-    Words { own: table(tag), english: if tag == "en-US" { Map.new() } else { table("en-US") }, targets: native.languages(locale, TARGETS.split(" ")), locale }
+    let locale = cldr(tag)
+    let names: Vec<(str, str)> = []
+    for own in TAGS {
+        let shown = match own { "zh-CN" => "zh-Hans", "zh-TW" => "zh-Hant", "pt-BR" => own.clone(), _ => piece(own.split("-"), 0) }
+        let (_, name) = native.languages(cldr(own), [shown])[0]
+        let first = name.next_grapheme(0)
+        names.push((own.clone(), "${name[..first].upper()}${name[first..]}"))
+    }
+    let point = native.number(locale, ".0 numbering-system/latn", 0.5).replace("0", "").replace("5", "")
+    Words { tag: tag.clone(), names, point, own: table(tag), english: if tag == "en-US" { Map.new() } else { table("en-US") }, targets: native.languages(locale, TARGETS.split(" ")), locale }
 }
+
+priv fn cldr(tag: str) -> str { match tag { "wuu" => "zh", "zh-TW" => "zh-Hant", _ => tag.clone() } }
 
 priv fn table(tag: str) -> Map<str, str> needs { native.C } {
     let out: Map<str, str> = Map.new()

@@ -48,6 +48,9 @@ fn paint(mut s: State, mut sh: ui.Window, size: ui.Size) needs { ui.WindowHost, 
     let title = if s.open.len() > 0 { "${s.open[0].name} — Koharu" } else { "Koharu" }
     if title != s.title { let _ = sh.set_title(title) }
     s.title = title
+    if s.dressed != s.theme.dark { let _ = sh.set_theme(if s.theme.dark { .Dark } else { .Light }) }
+    s.dressed = s.theme.dark
+    if s.settings_at is .Some(_) { return s.paint_settings(mut sh) }
     if s.open.len() == 0 || s.renderer.len() == 0 || s.room.width == 0 { return }
     if s.pasting && s.open[0].typing.len() > 0 && sh.clipboard_read() is .Some(text) {
         let meta = s.open[0].session.project.meta.clone()
@@ -62,11 +65,21 @@ fn paint(mut s: State, mut sh: ui.Window, size: ui.Size) needs { ui.WindowHost, 
     let _ = sh.set_cursor(s.cursor())
 }
 
+/// What the settings' boxes of text need of the window.
+priv fn State.paint_settings(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
+    s.pasting = false
+    s.tell_ime(mut sh, if s.area() is .Some(i) { .Some(s.areas[i].caret_box()) } else { .None })
+    let over = false
+    for a in s.areas { over = over || a.over }
+    if over != s.beam { let _ = sh.set_cursor(if over { .Text } else { .Default }) }
+    s.beam = over
+}
+
 /// Draws the page into the output the window doesn't show, and shows it, unless it would look the same.
 priv fn State.compose(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, native.C } {
     let typed: Option<(scene.Id, u64)> = if s.open[0].typing.len() > 0 { .Some((s.open[0].typing[0].layer, s.open[0].typing[0].version)) } else { .None }
     let next = Drawn {
-        page: s.open[0].frame[0].page, revision: s.open[0].frame[0].revision, view: s.open[0].view, dark: s.theme.dark
+        page: s.open[0].frame[0].page, revision: s.open[0].frame[0].revision, view: s.open[0].view, dark: s.theme.dark, around: s.chosen.around
         selection: s.open[0].selection.clone(), hover: s.open[0].hover, typed, blinks: s.blinks
     }
     if s.open[0].drawn is .Some(was) && was == next { return }
@@ -88,7 +101,7 @@ priv fn State.compose(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, na
         }
     }
     let slot: u32 = if s.open[0].slot == 1 { 2 } else { 1 }
-    match (try s.renderer[0].draw(s.open[0].frame[0], view.to_output(), slot, s.room.width, s.room.height, s.theme.ground(), hidden, marks)) {
+    match (try s.renderer[0].draw(s.open[0].frame[0], view.to_output(), slot, s.room.width, s.room.height, s.ground(), hidden, marks)) {
         .Ok(_) => ()
         .Err(native.Failed { message, .. }) => return s.fail(message)
     }
@@ -120,13 +133,18 @@ priv fn State.thumb(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, nati
     let _ = s.open[0].thumbs.replace(id, done)
 }
 
-/// Tells the input method where the caret is, or that nothing takes text.
+/// Tells the input method where the caret is on the canvas, or that nothing takes text.
 priv fn State.place_ime(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
     let at: Option<geom.Rect> = .None
-    if s.open[0].typing.len() > 0 && s.open[0].typing[0].caret_box() is .Some(box) { at = .Some(s.open[0].view.to_output().map_rect(box)) }
+    if s.open[0].typing.len() > 0 && s.open[0].typing[0].caret_box() is .Some(box) {
+        let (r, k, left, top) = (s.open[0].view.to_output().map_rect(box), s.room.scale, s.room.rail.to_f64(), (s.room.top + s.room.bar).to_f64())
+        at = .Some(geom.Rect { x0: left + r.x0 / k, y0: top + r.y0 / k, x1: left + r.x1 / k, y1: top + r.y1 / k })
+    }
+    s.tell_ime(mut sh, at)
+}
+/// Tells the input method the caret's place in the window, once it changed.
+priv fn State.tell_ime(mut s: State, mut sh: ui.Window, at: Option<geom.Rect>) needs { ui.WindowHost } {
     if at == s.ime { return }
     s.ime = at
-    let _ = sh.set_ime_cursor(if at is .Some(r) {
-        ui.ImeCursor.at(ui.Rect.new(s.room.rail + (r.x0 / s.room.scale).to_f32(), s.room.top + s.room.bar + (r.y0 / s.room.scale).to_f32(), (r.width() / s.room.scale).to_f32().max(1.0), (r.height() / s.room.scale).to_f32().max(1.0)), 0, 0)
-    } else { ui.ImeCursor.inactive() })
+    let _ = sh.set_ime_cursor(if at is .Some(r) { ui.ImeCursor.at(ui.Rect.new(r.x0.to_f32(), r.y0.to_f32(), r.width().to_f32().max(1.0), r.height().to_f32().max(1.0)), 0, 0) } else { ui.ImeCursor.inactive() })
 }

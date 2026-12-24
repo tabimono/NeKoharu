@@ -1,0 +1,325 @@
+/// The settings, in the editor's place while they're open.
+namespace app
+
+@derive(Copy, Eq) enum Tab { Appearance, Canvas, Pipeline }
+/// A setting that's a number.
+@derive(Copy, Eq) enum Number { Dilation, Text, Onomatopoeia }
+
+priv const TABS: [(Tab, str, Icon); 3] = [(Tab.Appearance, "appearance", Icon.Palette), (Tab.Canvas, "canvas", Icon.Pencil), (Tab.Pipeline, "pipeline", Icon.Cpu)]
+priv const NAV: f32 = 256.0
+/// How long the settings wait for the next change before they're written.
+priv const SETTLE: std.time.Duration = std.time.millis(260)
+
+/// The widths of a page of settings, and of the right part of a row, where its control is.
+priv fn widths(vp: ui.Size) -> (f32, f32) {
+    let page = ((vp.w - NAV).min(896.0) - 80.0).min(768.0).max(440.0)
+    let room = page - 2.0 - 40.0 - 24.0
+    (page, (room - (room * 0.45).max(150.0)).max(220.0))
+}
+
+/// The pipeline's settings changed: they're written once they've stayed so for a while.
+fn State.edited(mut s: State, mut c: ui.Cmds<Msg>) {
+    s.edits += 1
+    c.after(SETTLE, .Keep(s.edits))
+}
+
+fn State.on_settings(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Fs } fails { native.Failed } {
+    match move msg {
+        .Settings(tab) => {
+            s.menu = .None
+            s.choice = .None
+            s.picking = .None
+            s.draft = .None
+            if tab is .None { s.store(lanes) }
+            s.areas = if tab is .None { [] } else { [Area { place: .Prompt, text: s.pipeline.inpainter.prompt.clone() }, Area { place: .Instructions, text: s.pipeline.translator.instructions.clone() }] }
+            s.settings_at = tab
+            if tab is .None && s.open.len() > 0 { c.focus(canvas_id()) }
+        }
+        .Drop(p) => {
+            s.picking = p
+            s.query = ""
+            if p is .Some(_) { s.opened(mut c) }
+        }
+        .Light(i) => s.light(i)
+        .Look(look) => {
+            s.chosen.look = look
+            s.dress()
+        }
+        .Language(tag) => {
+            s.picking = .None
+            s.chosen.language = .Some(tag.clone())
+            s.words = Words.load(tag)
+        }
+        .Around(around) => {
+            s.picking = .None
+            s.chosen.around = around
+        }
+        .Pipeline(next) => {
+            s.picking = .None
+            s.pipeline = move next
+            s.edited(mut c)
+        }
+        .Advanced => s.advanced = !s.advanced
+        .Number { which, text } => {
+            let (least, most, _) = which.range()
+            let clean = text.trim().replace(",", ".")
+            let value: Option<f64> = .None
+            if clean != "" {
+                let .Ok(x) = (try std.num.parse_f64(clean)) else { return }
+                value = .Some((if which is .Dilation { x.round() } else { x }).max(least).min(most))
+            }
+            s.draft = .Some((which, text))
+            s.put(which, value)
+            s.edited(mut c)
+        }
+        .Step { which, by } => {
+            let (least, most, step) = which.range()
+            s.draft = .None
+            s.put(which, .Some(((s.value(which) ?? 0.0) + by * step).max(least).min(most)))
+            s.edited(mut c)
+        }
+        .Keep(edits) => if edits == s.edits { s.store(lanes) }
+        .Area { place, e } => s.in_area(place, e, mut c)?
+        _ => ()
+    }
+}
+
+/// The least and the most a number can be, and what an arrow key changes it by.
+priv fn Number.range(n: Number) -> (f64, f64, f64) { if n is .Dilation { (0.0, 255.0, 1.0) } else { (0.0, 1.0, 0.05) } }
+priv fn State.value(s: State, n: Number) -> Option<f64> {
+    let d: view pipeline.DetectorConfig = s.pipeline.detector
+    let held: Option<f32> = match n { .Dilation => return if d.dilation is .Some(x) { .Some(x.to_f64()) } else { .None }, .Text => d.thresholds.text, .Onomatopoeia => d.thresholds.onomatopoeia }
+    // As written, in as many digits as a number shows.
+    if held is .Some(x) { .Some((x.to_f64() * 1000.0).round() / 1000.0) } else { .None }
+}
+priv fn State.put(mut s: State, n: Number, value: Option<f64>) {
+    let small: Option<f32> = if value is .Some(x) { .Some(((x * 1000.0).round() / 1000.0).to_f32()) } else { .None }
+    match n {
+        .Dilation => s.pipeline.detector.dilation = if value is .Some(x) { .Some(x.to_u8()) } else { .None }
+        .Text => s.pipeline.detector.thresholds.text = small
+        .Onomatopoeia => s.pipeline.detector.thresholds.onomatopoeia = small
+    }
+}
+/// What a number's field shows: what's being typed, while the setting is that, or the setting.
+priv fn State.written(s: State, n: Number) -> str {
+    let value = s.value(n)
+    if s.draft is .Some((which, text)) && which == n {
+        let own = (try std.num.parse_f64(text.trim().replace(",", "."))).ok()
+        if own == value { return text.clone() }
+    }
+    if value is .Some(x) { "$x".replace(".0", if x == x.round() { "" } else { ".0" }).replace(".", s.words.point) } else { "" }
+}
+
+fn State.settings_page(s: State, mut v: ui.View<Msg>, tab: Tab) {
+    let t = s.theme
+    v.row("settings", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.title) }) }) { mut v =>
+        v.col("nav", ui.Box { w: .Fixed { pt: NAV }, h: .Fill, pad: ui.Insets.xy(12.0, 16.0) }) { mut v =>
+            v.row("back", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+                v.on_click(.Settings(.None))
+                icon(mut v, "icon", .ArrowLeft, 16.0, t.muted)
+                v.text("label", s.words.t("settings.backToEditor"), ink(mut v, t.muted, medium(12.0)))
+            }
+            v.spacer("gap", .Fill, .Fixed { pt: 20.0 })
+            v.row("title", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 8.0, bottom: 8.0 } }) { mut v => v.text("text", s.words.t("settings.title").upper(), ink(mut v, t.muted, semibold(10.0))) }
+            v.col("tabs", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                for (own, key, i) in TABS {
+                    let on = own == tab
+                    let color = if on { t.on_accent } else { t.muted }
+                    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: if on { .Some(t.accent) } else { .None }, hover_bg: .Some(if on { t.accent } else { t.hover() }) }) }) { mut v =>
+                        v.on_click(.Settings(.Some(own)))
+                        icon(mut v, "icon", i, 16.0, color)
+                        v.text("label", s.words.t("settings.tabs.$key"), ink(mut v, color, font(12.0)))
+                    }
+                }
+            }
+        }
+        v.col("main", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.canvas), radii: .Some(ui.CornerRadii { tl: 16.0, tr: 0.0, br: 0.0, bl: 0.0 }), shadow_blur: 12.0, shadow_alpha: 0.08, clip_children: true }) }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, pad: ui.Insets.xy(32.0, 0.0) }) { mut v => v.text("title", s.words.t("settings.title"), ink(mut v, t.fg, semibold(13.0))) }
+            rule(mut v, t, "rule", false)
+            let key = match tab { .Appearance => "appearance", .Canvas => "canvas", .Pipeline => "pipeline" }
+            v.scroll(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                let room = v.vp().w - NAV
+                v.col("wide", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 40.0 + ((room - 896.0) / 2.0).max(0.0), right: 40.0, top: 40.0, bottom: 40.0 } }) { mut v =>
+                    v.col("page", ui.Box { w: .Fixed { pt: widths(v.vp()).0 }, h: .Hug, gap: 32.0 }) { mut v =>
+                        v.col("about", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                            v.text("title", s.words.t("settings.$key.title"), ink(mut v, t.fg, semibold(20.0)))
+                            v.text_box("text", s.words.t("settings.$key.description"), .Fill, .Hug, ink(mut v, t.muted, font(12.0)))
+                        }
+                        match tab { .Appearance => s.appearance(mut v), .Canvas => s.around(mut v), .Pipeline => s.stages(mut v) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Settings under a heading.
+priv fn State.section(s: State, mut v: ui.View<Msg>, key: str, about: str, rows: |mut ui.View<Msg>| -> ()) {
+    let t = s.theme
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        v.col("about", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text("title", s.words.t(key), ink(mut v, t.fg, semibold(12.0)))
+            if about != "" { v.text_box("text", s.words.t(about), .Fill, .Hug, ink(mut v, t.muted, font(11.0))) }
+        }
+        v.col("rows", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(20.0, 0.0), style: v.style(ui.Style { bg: .Some(t.panel), border_w: 1.0, border: .Some(t.border), radius: 12.0 }) }) { mut v => rows(mut v) }
+    }
+}
+/// A setting: its name and what it does, and its control.
+priv fn State.setting(s: State, mut v: ui.View<Msg>, key: str, about: str, first: bool, high: bool, control: |mut ui.View<Msg>| -> ()) {
+    let t = s.theme
+    let right = widths(v.vp()).1
+    if !first { rule(mut v, t, "above-$key", false) }
+    v.row(key, ui.Box { w: .Fill, h: .Hug, align: if high { .Start } else { .Center }, gap: 24.0, pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
+        v.col("about", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text_box("title", s.words.t(key), .Fill, .Hug, ink(mut v, t.fg, medium(12.0)))
+            if about != "" { v.text_box("text", s.words.t(about), .Fill, .Hug, ink(mut v, t.muted, font(10.0))) }
+        }
+        v.col("control", ui.Box { w: .Fixed { pt: right }, h: .Hug }) { mut v => control(mut v) }
+    }
+}
+
+/// A box that opens the list of what a setting can be.
+priv fn State.choice_box(s: State, mut v: ui.View<Msg>, what: Pick, label: str, value: str, badge: str) {
+    let t = s.theme
+    v.row("choice", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 10.0, right: 8.0 }, style: v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), bg: .Some(t.field()), hover_bg: .Some(ui.Color.over_srgb(t.field(), t.fg, 0.03)) }) }) { mut v =>
+        if badge != "" {
+            v.row("badge", ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 9.0, border_w: 1.0, border: .Some(t.border) }) }) { mut v => v.text("name", badge, ink(mut v, t.fg, medium(9.0))) }
+        }
+        v.text_box("value", value, .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.fg, font(if badge == "" { 12.0 } else { 11.0 })))
+        icon(mut v, "more", .ChevronDown, 14.0, t.muted)
+    }
+    v.on_input { move e =>
+        let opens = match e.kind {
+            .Down { button, .. } => button is .Left
+            .Key { key, .. } => key is .Enter || key is .Space || key is .Down || key is .Up
+            _ => false
+        }
+        if opens { .Send(.Drop(.Some(Picking { what, at: e.rect }))) } else { .Pass }
+    }
+    v.describe(0, label)
+}
+
+/// A switch.
+priv fn State.flip(s: State, mut v: ui.View<Msg>, label: str, on: bool, move msg: Msg) {
+    let t = s.theme
+    let fill = if on { t.primary } else if t.dark { t.thin(t.input, 0.8) } else { t.input }
+    v.row("switch", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 18.0 }, align: .Center, pad: ui.Insets { left: if on { 15.0 } else { 1.0 } }, style: v.style(ui.Style { radius: 9.0, bg: .Some(fill), hover_bg: .Some(fill) }) }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if on { ui.CHECKED } else { 0 }, label)
+        v.rect("thumb", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { radius: 8.0, bg: .Some(if !t.dark { t.canvas } else if on { t.on_primary } else { t.fg }) }) })
+    }
+}
+
+/// A number's field, under its name.
+priv fn State.number_field(s: State, mut v: ui.View<Msg>, n: Number, key: str, width: f32) {
+    let t = s.theme
+    v.col(key, ui.Box { w: .Fixed { pt: width }, h: .Hug, gap: 4.0 }) { mut v =>
+        v.text_box("name", s.words.t(key), .Fill, .Hug, ink(mut v, t.muted, font(10.0)))
+        let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), radius: 8.0, color: .Some(if s.written(n) == "" { t.muted } else { t.fg }), caret_ink: .Some(t.fg), font: font(12.0), pad: ui.Insets.xy(10.0, 7.0) })
+        v.field("value", s.words.t("model.default"), s.written(n), ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: field }) { move text => .Number { which: n, text } }
+        v.on_key(.Up, ui.Mods {}, .Step { which: n, by: 1.0 })
+        v.on_key(.Down, ui.Mods {}, .Step { which: n, by: -1.0 })
+        v.on_key(.Up, ui.Mods { shift: true }, .Step { which: n, by: 10.0 })
+        v.on_key(.Down, ui.Mods { shift: true }, .Step { which: n, by: -10.0 })
+    }
+}
+
+priv fn State.appearance(s: State, mut v: ui.View<Msg>) {
+    s.section(mut v, "settings.appearance.interface", "") { mut v =>
+        s.setting(mut v, "settings.appearance.theme", "settings.appearance.themeDescription", true, false) { mut v =>
+            s.looks(mut v)
+        }
+        s.setting(mut v, "settings.appearance.language", "", false, false) { mut v =>
+            let name = ""
+            for (tag, own) in s.words.names { if tag == s.words.tag { name = own.clone() } }
+            s.choice_box(mut v, .Language, s.words.t("settings.appearance.language"), name, "")
+        }
+    }
+}
+
+priv fn State.around(s: State, mut v: ui.View<Msg>) {
+    s.section(mut v, "settings.canvas.background", "settings.canvas.backgroundDescription") { mut v =>
+        s.setting(mut v, "settings.canvas.color", "", true, false) { mut v => s.choice_box(mut v, .Around, s.words.t("settings.canvas.color"), s.words.t("settings.canvas.colors.${s.chosen.around.name()}"), "") }
+    }
+}
+
+/// The stages in the order they run, each with its model first.
+priv fn State.stages(s: State, mut v: ui.View<Msg>) {
+    let p = s.pipeline.clone()
+    let right = widths(v.vp()).1
+    s.stage(mut v, .Detect, .Detector, p.detector.model.name()) { mut v => s.detecting(mut v) }
+    s.stage(mut v, .Recognize, .Recognizer, p.recognizer.model.name()) { mut _v => () }
+    s.stage(mut v, .Inpaint, .Inpainter, p.inpainter.model.name()) { mut v =>
+        s.setting(mut v, "settings.pipeline.options.prompt", "settings.pipeline.options.promptDescription", false, true) { mut v => s.area_box(mut v, .Prompt, s.words.t("settings.pipeline.options.prompt"), right) }
+    }
+    s.stage(mut v, .Translate, .Translator, model_name(p.translator.model)) { mut v =>
+        s.setting(mut v, "settings.pipeline.translator.vision", "settings.pipeline.translator.visionDescription", false, false) { mut v =>
+            s.flip(mut v, s.words.t("settings.pipeline.translator.vision"), p.translator.vision, .Pipeline(pipeline.PipelineConfig { translator: pipeline.TranslatorConfig { vision: !p.translator.vision, ..p.translator.clone() }, ..p.clone() }))
+        }
+        s.setting(mut v, "settings.pipeline.translator.reasoning", "settings.pipeline.translator.reasoningDescription", false, false) { mut v => s.choice_box(mut v, .Reasoning, s.words.t("settings.pipeline.translator.reasoning"), s.words.t(reasoning_key(p.translator.reasoning)), "") }
+        s.setting(mut v, "model.targetLanguage", "settings.pipeline.translator.targetLanguageDescription", false, false) { mut v => s.choice_box(mut v, .Target, s.words.t("model.targetLanguage"), s.words.target(p.translator.target), "") }
+        s.setting(mut v, "settings.pipeline.translator.instructions", "settings.pipeline.translator.instructionsDescription", false, true) { mut v => s.area_box(mut v, .Instructions, s.words.t("settings.pipeline.translator.instructions"), right) }
+    }
+}
+/// The detector's options.
+priv fn State.detecting(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let p = s.pipeline.clone()
+    let half = (widths(v.vp()).1 - 8.0) / 2.0
+    s.setting(mut v, "settings.pipeline.options.onomatopoeia", "settings.pipeline.options.onomatopoeiaDescription", false, false) { mut v =>
+        s.flip(mut v, s.words.t("settings.pipeline.options.onomatopoeia"), p.detector.onomatopoeia, .Pipeline(pipeline.PipelineConfig { detector: pipeline.DetectorConfig { onomatopoeia: !p.detector.onomatopoeia, ..p.detector.clone() }, ..p.clone() }))
+    }
+    s.setting(mut v, "settings.pipeline.options.style", "settings.pipeline.options.styleDescription", false, false) { mut v =>
+        s.flip(mut v, s.words.t("settings.pipeline.options.style"), p.detector.style, .Pipeline(pipeline.PipelineConfig { detector: pipeline.DetectorConfig { style: !p.detector.style, ..p.detector.clone() }, ..p.clone() }))
+    }
+    rule(mut v, t, "above-advanced", false)
+    v.row("advanced", ui.Box { w: .Fill, h: .Fixed { pt: 46.0 }, align: .Center, gap: 6.0 }) { mut v =>
+        v.on_click(.Advanced)
+        icon(mut v, "icon", if s.advanced { .ChevronDown } else { .ChevronRight }, 14.0, t.muted)
+        v.text("label", s.words.t("settings.pipeline.advanced"), ink(mut v, t.muted, medium(12.0)))
+    }
+    if s.advanced {
+        s.setting(mut v, "settings.pipeline.options.dilation", "settings.pipeline.options.dilationDescription", false, false) { mut v => s.number_field(mut v, .Dilation, "settings.pipeline.options.dilationPixels", half) }
+        s.setting(mut v, "settings.pipeline.thresholds", "", false, true) { mut v =>
+            s.thresholds(mut v, half)
+        }
+    }
+}
+/// A stage's settings: its model, then its options.
+priv fn State.stage(s: State, mut v: ui.View<Msg>, stage: pipeline.Stage, what: Pick, model: str, options: |mut ui.View<Msg>| -> ()) {
+    let key = "settings.pipeline.stages.${stage.name()}"
+    let badge = if what is .Translator { let own = piece(s.pipeline.translator.model.split("/"), 0); if own == KOHARU { "Koharu" } else { own } } else { "" }
+    s.section(mut v, "$key.title", "$key.description") { mut v =>
+        s.setting(mut v, "settings.pipeline.model", "", true, false) { mut v => s.choice_box(mut v, what, s.words.with("settings.pipeline.modelLabel", "stage", s.words.t("$key.title")), model, badge) }
+        options(mut v)
+    }
+}
+
+/// Sets the boxes' lines before they're drawn.
+fn State.lay_areas(mut s: State, host: u64) needs { ui.WindowHost, native.C } {
+    let width = widths(s.size).1
+    for i in 0..s.areas.len() { s.areas[i].lay(host, width) }
+}
+
+/// The interface's themes.
+priv fn State.looks(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    v.row("looks", ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, pad: ui.Insets.all(2.0), style: v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(t.input), bg: .Some(t.canvas) }) }) { mut v =>
+        for look in LOOKS {
+            let on = s.chosen.look == look
+            let color = if on { t.on_primary } else { t.muted }
+            v.row(look.name(), ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0, style: v.style(ui.Style { radius: 10.0, bg: if on { .Some(t.primary) } else { .None }, hover_bg: .Some(if on { t.thin(t.primary, 0.9) } else { t.hover() }) }) }) { mut v =>
+                v.on_click(.Look(look))
+                icon(mut v, "icon", match look { .Light => .Sun, .Dark => .Moon, .System => .Monitor }, 14.0, color)
+                v.text("label", s.words.t("settings.appearance.themes.${look.name()}"), ink(mut v, color, medium(10.0)))
+            }
+        }
+    }
+}
+
+priv fn State.thresholds(s: State, mut v: ui.View<Msg>, half: f32) {
+    v.row("both", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .End }) { mut v =>
+        s.number_field(mut v, .Text, "settings.pipeline.options.textThreshold", half)
+        s.number_field(mut v, .Onomatopoeia, "settings.pipeline.options.onomatopoeiaThreshold", half)
+    }
+}

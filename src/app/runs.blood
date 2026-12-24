@@ -146,7 +146,13 @@ priv fn State.reset(mut s: State, mut c: ui.Cmds<Msg>) {
 
 /// Changes the pipeline's settings, in the file too, and unloads the models they no longer use.
 fn State.set(mut s: State, lanes: work.Lanes, move next: pipeline.PipelineConfig) needs { std.sys.Fs } {
-    if s.settings.len() > 0 { try { s.settings[0].update("pipeline", pipeline.PipelineConfig {}, s.pipeline, next)? } catch { config.Bad { message } => return s.fail(message) } }
     s.pipeline = move next
+    s.store(lanes)
+}
+/// Writes what changed in them.
+fn State.store(mut s: State, lanes: work.Lanes) needs { std.sys.Fs } {
+    if s.pipeline == s.saved { return }
+    if s.settings.len() > 0 { try { s.settings[0].update("pipeline", pipeline.PipelineConfig {}, s.saved, s.pipeline)? } catch { config.Bad { message } => return s.fail(message) } }
+    s.saved = s.pipeline.clone()
     for lane in [work.Lane.Networks, work.Lane.Words] { lanes.order(lane, .Settle(.Some(s.pipeline.clone()))) }
 }

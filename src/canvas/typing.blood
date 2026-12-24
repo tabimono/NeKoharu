@@ -151,7 +151,7 @@ pub fn Typing.insert(mut t: Typing, mut lib: page.Library, meta: scene.Meta, tex
 pub fn Typing.delete(mut t: Typing, mut lib: page.Library, meta: scene.Meta, way: Way, unit: Unit) needs { native.C } fails { native.Failed } {
     let range = t.selected()
     if range.is_empty() {
-        let to = t.beside(way, unit)?
+        let to = beside(t.content.text(), t.caret, way, unit)?
         range = scene.Range { from: std.num.min(t.caret, to), to: std.num.max(t.caret, to) }
     }
     t.remove(mut lib, meta, range)?
@@ -177,34 +177,50 @@ priv fn Typing.place(mut t: Typing, offset: u64, extend: bool) {
     t.touch()
 }
 
-/// The offset a `unit` from the caret.
-priv fn Typing.beside(t: Typing, way: Way, unit: Unit) -> u64 needs { native.C } fails { native.Failed } {
-    let text = t.content.text()
+/// The offset a `unit` from `from` in `text`.
+pub fn beside(text: str, from: u64, way: Way, unit: Unit) -> u64 needs { native.C } fails { native.Failed } {
     match unit {
         .Grapheme => {
             let out = if way is .Forward { text.len() } else { 0 }
             for at in native.boundaries(text, .Grapheme)? {
-                if way is .Forward && at > t.caret { return at }
-                if way is .Back && at < t.caret { out = at }
+                if way is .Forward && at > from { return at }
+                if way is .Back && at < from { out = at }
             }
             out
         }
         .Word => {
-            let (from, back): (u64, u64) = (0, 0)
+            let (start, back): (u64, u64) = (0, 0)
             for (end, word) in native.words(text)? {
-                if word && way is .Forward && end > t.caret { return end }
-                if word && from < t.caret { back = from }
-                from = end
+                if word && way is .Forward && end > from { return end }
+                if word && start < from { back = start }
+                start = end
             }
             if way is .Forward { text.len() } else { back }
         }
     }
 }
+/// The word, or what's between two, at `offset` of `text`.
+pub fn word_at(text: str, offset: u64) -> scene.Range needs { native.C } fails { native.Failed } {
+    let from: u64 = 0
+    for (end, _) in native.words(text)? {
+        if offset >= from && (offset < end || end == text.len()) { return scene.Range { from, to: end } }
+        from = end
+    }
+    scene.Range { from: offset, to: offset }
+}
+/// The paragraph at `offset` of `text`.
+pub fn paragraph_at(text: str, offset: u64) -> scene.Range {
+    let range = scene.Range { from: offset, to: offset }
+    let bytes: [u8] = text
+    while range.from > 0 && bytes[range.from - 1] != '\n' { range.from -= 1 }
+    while range.to < bytes.len() && bytes[range.to] != '\n' { range.to += 1 }
+    range
+}
 
 /// The caret a `unit` on through the text, or back. Without Shift, an arrow first collapses a selection to its side.
 pub fn Typing.step(mut t: Typing, way: Way, unit: Unit, extend: bool) needs { native.C } fails { native.Failed } {
     let range = t.selected()
-    let to = if extend || range.is_empty() { t.beside(way, unit)? } else if way is .Forward { range.to } else { range.from }
+    let to = if extend || range.is_empty() { beside(t.content.text(), t.caret, way, unit)? } else if way is .Forward { range.to } else { range.from }
     t.goal = .None
     t.place(to, extend)
 }
@@ -249,18 +265,7 @@ pub fn Typing.press(mut t: Typing, mut lib: page.Library, meta: scene.Meta, at: 
     t.goal = .None
     if clicks < 2 { return t.place(offset, extend) }
     let text = t.content.text()
-    let range = scene.Range { from: offset, to: offset }
-    if clicks == 2 {
-        let from: u64 = 0
-        for (end, _) in native.words(text)? {
-            if offset >= from && (offset < end || end == text.len()) { range = scene.Range { from, to: end } }
-            from = end
-        }
-    } else if clicks == 3 { range = t.lettering.line_text(t.lettering.line(offset)) } else {
-        let bytes: [u8] = text
-        while range.from > 0 && bytes[range.from - 1] != '\n' { range.from -= 1 }
-        while range.to < bytes.len() && bytes[range.to] != '\n' { range.to += 1 }
-    }
+    let range = if clicks == 2 { word_at(text, offset)? } else if clicks == 3 { t.lettering.line_text(t.lettering.line(offset)) } else { paragraph_at(text, offset) }
     t.anchor = range.from
     t.place(range.to, true)
 }

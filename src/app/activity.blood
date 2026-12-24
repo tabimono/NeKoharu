@@ -50,7 +50,7 @@ priv fn State.named(s: State, pages: Vec<scene.Id>) -> str {
 }
 
 fn State.told(mut s: State) needs { native.C, std.sys.Clock } {
-    s.stage_count = s.words.counted("inference.stageCount", s.stages.len())
+    s.stage_count = s.words.counted("inference.stageCount", s.chosen.stages.len())
     s.chosen_count = if s.open.len() > 0 { s.words.counted("inference.selectedCount", s.open[0].chosen.len()) } else { "" }
     let a = Activity {}
     let locale = s.words.locale.clone()

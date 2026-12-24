@@ -5,8 +5,13 @@ fn start(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
     v.col("start", ui.Box { w: .Fill, h: .Fill, align: .Center, style: v.style(ui.Style { bg: .Some(t.canvas), pad: ui.Insets.xy(40.0, 48.0) }) }) { mut v =>
         v.col("page", ui.Box { w: .Fill, h: .Fill, max_w: 880.0 }) { mut v =>
-            v.text("title", s.words.t("start.title"), ink(mut v, t.fg, semibold(24.0)))
-            v.text("about", s.words.t("start.description"), ink(mut v, t.muted, font(12.0)))
+            v.row("head", ui.Box { w: .Fill, h: .Hug, align: .End }) { mut v =>
+                v.col("about", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    v.text("title", s.words.t("start.title"), ink(mut v, t.fg, semibold(24.0)))
+                    v.text("about", s.words.t("start.description"), ink(mut v, t.muted, font(12.0)))
+                }
+                icon_button(mut v, t, "settings", .Settings, s.words.t("menu.settings"), 32.0, false, t.muted, .Settings(.Some(.Appearance)))
+            }
             v.spacer("gap", .Fill, .Fixed { pt: 28.0 })
             let frame = v.style(ui.Style { bg: .Some(t.panel), border_w: 1.0, border: .Some(t.border), radius: 16.0, clip_children: true })
             v.row("panel", ui.Box { w: .Fill, h: .Fill, style: frame }) { mut v =>

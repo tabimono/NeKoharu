@@ -20,6 +20,13 @@ fn State.pick(mut s: State, lanes: work.Lanes, folder: bool) {
 
 /// Reads what was dropped on the window, or is pasted as a page, which only the window has.
 fn State.bring(mut s: State, sh: ui.Window, lanes: work.Lanes, mut w: ui.Scene<Msg>) needs { ui.WindowHost } {
+    if s.pasting && s.area() is .Some(i) && sh.clipboard_read() is .Some(text) {
+        s.pasting = false
+        s.areas[i].insert(text.replace("\r\n", "\n"), false)
+        s.wrote(i)
+        s.edits += 1
+        w.send(.Keep(s.edits))
+    }
     let (dropped, pasted) = (s.dropped, s.pasting_page)
     s.dropped = false
     s.pasting_page = false

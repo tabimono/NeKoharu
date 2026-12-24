@@ -35,9 +35,17 @@ fn Theme.of(dark: bool) -> Theme {
     }
 }
 
+/// `color` at `alpha` over the interface, as thin as CSS makes it: colours are blended as light here, which washes a thin one
+/// out in the dark.
+fn Theme.thin(t: Theme, color: ui.Color, alpha: f32) -> ui.Color {
+    let base = t.panel
+    color.with_alpha(((ui.Color.over_srgb(base, color, alpha).g - base.g) / (color.g - base.g)).max(0.0).min(1.0))
+}
 /// The text colour, faint, as hovered things are tinted.
-fn Theme.hover(t: Theme) -> ui.Color { t.fg.with_alpha(0.06) }
+fn Theme.hover(t: Theme) -> ui.Color { t.thin(t.fg, 0.06) }
+
+/// What a field to fill in is filled with.
+fn Theme.field(t: Theme) -> ui.Color { if t.dark { ui.Color.over_srgb(t.panel, t.input, 0.3) } else { t.panel } }
 
 /// The colour the canvas draws a selection in, as pages have their colours.
 fn Theme.selection(t: Theme) -> scene.Rgba { if t.dark { scene.Rgba { r: 0.941, g: 0.482, b: 0.537, a: 1.0 } } else { scene.Rgba { r: 0.847, g: 0.357, b: 0.416, a: 1.0 } } }
-fn Theme.ground(t: Theme) -> scene.Rgba { let v: f32 = if t.dark { 0.0 } else { 1.0 }; scene.Rgba { r: v, g: v, b: v, a: 1.0 } }

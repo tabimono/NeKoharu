@@ -1,0 +1,54 @@
+/// What the user chose once in the window and expects again next time: its look, its language, and what the run button runs.
+namespace app
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") enum Look { Light, Dark, System }
+/// The colour around the page, as Photoshop's canvas color: the theme's, or a gray.
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") enum Around { Default, Black, DarkGray, MediumGray, LightGray }
+
+const LOOKS: [Look; 3] = [Look.Light, Look.Dark, Look.System]
+const AROUND: [Around; 5] = [Around.Default, Around.Black, Around.DarkGray, Around.MediumGray, Around.LightGray]
+fn Look.name(l: Look) -> str { match l { .Light => "light", .Dark => "dark", .System => "system" } }
+fn Around.name(a: Around) -> str { match a { .Default => "default", .Black => "black", .DarkGray => "darkGray", .MediumGray => "mediumGray", .LightGray => "lightGray" } }
+
+@derive(Eq, std.Json) struct Workspace {
+    look: Look = .System
+    /// None for the desktop's.
+    language: Option<str> = .None
+    around: Around = .Default
+    whole: bool = true
+    stages: Vec<pipeline.Stage> = [.Detect, .Recognize, .Inpaint, .Translate]
+}
+
+/// The one kept in `file`, or a new one when it holds none.
+fn Workspace.open(file: str) -> Workspace needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(file)
+    let own: Option<Workspace> = if text is .Some(held) { try std.json.decode<Workspace>(held) } else { .None }
+    let w = own ?? Workspace {}
+    if w.stages.len() == 0 { Workspace {} } else { w }
+}
+
+/// Keeps the choices, if any changed.
+fn State.keep(mut s: State) needs { std.sys.Fs } {
+    if s.chosen == s.kept { return }
+    let bytes: [u8] = std.json.encode(s.chosen)
+    s.kept = s.chosen.clone()
+    try {
+        std.sys.Fs.write("${s.library.workspace()}.new", bytes.to_vec())?
+        std.sys.Fs.rename("${s.library.workspace()}.new", s.library.workspace())?
+    } catch { _ => s.fail("${s.library.workspace()} can't be written") }
+}
+
+/// The window's colours as chosen.
+fn State.dress(mut s: State) { s.theme = Theme.of(match s.chosen.look { .Light => false, .Dark => true, .System => s.night }) }
+
+/// The colour around the page.
+fn State.ground(s: State) -> scene.Rgba {
+    let v: f32 = match s.chosen.around {
+        .Default => if s.theme.dark { 0.0 } else { 1.0 }
+        .Black => 0.0
+        .DarkGray => 64.0 / 255.0
+        .MediumGray => 128.0 / 255.0
+        .LightGray => 192.0 / 255.0
+    }
+    scene.Rgba { r: v, g: v, b: v, a: 1.0 }
+}

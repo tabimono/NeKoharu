@@ -59,13 +59,13 @@ fn editor(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn State.title_bar(s: State, mut v: ui.View<Msg>) {
+fn State.title_bar(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
     let o: view Project = s.open[0]
     v.stack("bar", ui.Box { w: .Fill, h: .Fixed { pt: s.room.top }, style: v.style(ui.Style { bg: .Some(t.title) }) }) { mut v =>
         v.row("name", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
             v.text("project", o.name, ink(mut v, t.fg, medium(11.0)))
-            if o.page is .Some(id) {
+            if s.settings_at is .None && o.page is .Some(id) {
                 v.text("page", "/ ${s.words.with("navigator.pageNumber", "number", "${number(o.session.project, id)}")}", ink(mut v, t.muted, font(11.0)))
             }
         }
@@ -85,7 +85,7 @@ const MENUS: [(Menu, str); 3] = [(.File, "menu.file"), (.Edit, "menu.edit"), (.V
 priv fn number(p: scene.Project, id: scene.Id) -> u64 { (p.order.index_of(id) ?? 0) + 1 }
 
 /// The open menu's entries, under its name.
-priv fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
+fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
     let t = s.theme
     let o: view Project = s.open[0]
     let left: f32 = 8.0
@@ -108,19 +108,27 @@ priv fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
             let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 8.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets.all(4.0) })
             v.col("card", ui.Box { w: .Fixed { pt: 230.0 }, style: card }) { mut v =>
                 if menu == .File || menu == .Import {
-                    let busy = s.importing()
+                    let busy = s.importing() || s.settings_at is .Some(_)
                     v.row("import", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, bg: if menu == .Import { .Some(t.hover()) } else { .None }, hover_bg: if busy { .None } else { .Some(t.hover()) }, opacity: if busy { 0.45 } else { 1.0 } }) }) { mut v =>
                         if !busy { v.on_click(.Menu(.Some(if menu == .Import { .File } else { .Import }))) }
-                        v.text_box("name", s.words.t(if busy { "navigator.importing" } else { "menu.import" }), .Fill, .Hug, ink(mut v, t.fg, font(12.0)))
+                        v.text_box("name", s.words.t(if s.importing() { "navigator.importing" } else { "menu.import" }), .Fill, .Hug, ink(mut v, t.fg, font(12.0)))
                         icon(mut v, "more", .ChevronRight, 14.0, t.muted)
                     }
                 }
-                for (key, keys, act, enabled) in entries {
+                for (key, keys, act, can) in entries {
+                    let enabled = can && (s.settings_at is .None || act is .CloseProject)
                     v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: if enabled { .Some(t.hover()) } else { .None }, opacity: if enabled { 1.0 } else { 0.45 } }) }) { mut v =>
                         if enabled { v.on_click(.Act(act)) }
                         v.text_box("name", s.words.t(key), .Fill, .Hug, ink(mut v, t.fg, font(12.0)))
                         v.text("keys", keys, ink(mut v, t.muted, font(10.0)))
                     }
+                if menu == .File || menu == .Import {
+                    v.col("between", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => rule(mut v, t, "rule", false) }
+                    v.row("settings", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+                        v.on_click(.Settings(.Some(.Appearance)))
+                        v.text("name", s.words.t("menu.settings"), ink(mut v, t.fg, font(12.0)))
+                    }
+                }
                 }
             }
         }
@@ -143,18 +151,23 @@ priv fn State.rail(s: State, mut v: ui.View<Msg>) {
                     v.text("chosen", s.words.with("navigator.selected", "count", "${o.chosen.len()}"), ink(mut v, t.muted, font(9.0)))
                 }
             }
-            if p.order.len() == 0 {
-                v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-                    v.text("title", s.words.t("navigator.emptyTitle"), ink(mut v, t.fg, medium(11.0)))
-                    v.spacer("a", .Fill, .Fixed { pt: 4.0 })
-                    paragraph(mut v, "about", s.words.t("navigator.emptyDescription"), 10.0, t.muted, s.room.rail - 33.0, .Center)
-                    v.spacer("b", .Fill, .Fixed { pt: 12.0 })
-                    s.import_button(mut v)
+            v.col("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                if p.order.len() == 0 {
+                    v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+                        v.text("title", s.words.t("navigator.emptyTitle"), ink(mut v, t.fg, medium(11.0)))
+                        v.spacer("a", .Fill, .Fixed { pt: 4.0 })
+                        paragraph(mut v, "about", s.words.t("navigator.emptyDescription"), 10.0, t.muted, s.room.rail - 33.0, .Center)
+                        v.spacer("b", .Fill, .Fixed { pt: 12.0 })
+                        s.import_button(mut v)
+                    }
+                    return
                 }
-                return
+                v.scroll("pages", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets.all(6.0) }) { mut v =>
+                    for i in 0..p.order.len() { if p.page(p.order[i]) is .Some(on) { s.page(mut v, i, on) } }
+                }
             }
-            v.scroll("pages", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets.all(6.0) }) { mut v =>
-                for i in 0..p.order.len() { if p.page(p.order[i]) is .Some(on) { s.page(mut v, i, on) } }
+            v.row("foot", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets { left: 6.0, right: 6.0, top: 2.0, bottom: 6.0 } }) { mut v =>
+                icon_button(mut v, t, "settings", .Settings, s.words.t("menu.settings"), 24.0, false, t.muted, .Settings(.Some(.Appearance)))
             }
         }
         rule(mut v, t, "rule", true)
