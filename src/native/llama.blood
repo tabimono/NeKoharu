@@ -1,0 +1,166 @@
+/// Language models on llama.cpp: one model each with its context, which decodes one sequence.
+namespace native
+
+pub shareable extern service Llama {
+    fn open(llama: std.ffi.CStr, common: std.ffi.CStr, mtmd: std.ffi.CStr) -> i64 = "kh_llama_open";
+    fn devices() -> i64 = "kh_llama_devices";
+    fn free_memory(device: i32) -> i64 = "kh_llama_free_memory";
+    fn load(path: std.ffi.CStr, device: i32, margin: i64, least: i32, batch: i32, ubatch: i32, threads: i32) -> i64 = "kh_llama_load";
+    fn close(m: i64) -> () = "kh_llama_close";
+    fn facts(m: i64) -> i64 = "kh_llama_facts";
+    fn drafts(m: i64, path: std.ffi.CStr) -> u8 = "kh_llama_drafts";
+    fn projector(m: i64, path: std.ffi.CStr) -> i64 = "kh_llama_projector";
+    fn context(m: i64, context: i32, batch: i32, ubatch: i32, drafts: u8) -> i64 = "kh_llama_context";
+    fn drafting(m: i64) -> u8 = "kh_llama_drafting";
+    fn ubatch(m: i64) -> i32 = "kh_llama_ubatch";
+    fn tokens(m: i64, text: [u8]) -> i64 = "kh_llama_tokens";
+    fn piece(m: i64, token: i32) -> i64 = "kh_llama_piece";
+    fn ends(m: i64, token: i32) -> u8 = "kh_llama_ends";
+    fn pieces(m: i64) -> i64 = "kh_llama_pieces";
+    fn images(m: i64, text: [u8], images: [u8]) -> i64 = "kh_llama_images";
+    fn look(m: i64, position: i32, batch: i32) -> i64 = "kh_llama_look";
+    fn decode(m: i64, tokens: [i32], position: i32, logits: u8, follow: u8) -> i64 = "kh_llama_decode";
+    fn cut(m: i64, from: i32, both: u8) -> u8 = "kh_llama_cut";
+    fn first_held(m: i64) -> i32 = "kh_llama_first_held";
+    fn keep(m: i64) -> u8 = "kh_llama_keep";
+    fn go_back(m: i64) -> u8 = "kh_llama_go_back";
+    fn draft_begin(m: i64, tokens: [i32]) -> i64 = "kh_llama_draft_begin";
+    fn draft(m: i64, position: i32, last: i32, held: [i32]) -> i64 = "kh_llama_draft";
+    fn draft_accept(m: i64, n: i32) -> i64 = "kh_llama_draft_accept";
+    fn best(m: i64, index: i32) -> i32 = "kh_llama_best";
+    fn best_of(m: i64, index: i32, mask: [u8]) -> i32 = "kh_llama_best_of";
+    fn sampler(last: i32, repeat: f32, frequency: f32, presence: f32, temperature: f32, top_k: i32, top_p: f32, min_p: f32, seed: i64, m: i64) -> i64 = "kh_llama_sampler";
+    fn sampler_free(s: i64) -> () = "kh_llama_sampler_free";
+    fn sampler_accept(s: i64, tokens: [i32]) -> () = "kh_llama_sampler_accept";
+    fn sample(m: i64, s: i64, index: i32, mask: [u8]) -> i32 = "kh_llama_sample";
+    fn render(source: std.ffi.CStr, vars: std.ffi.CStr) -> i64 = "kh_llama_render";
+    fn cores() -> i32 = "kh_cores";
+}
+
+/// Loads llama.cpp's libraries, once for the life of the process.
+pub fn llama_open(llama: str, common: str, mtmd: str) needs { Llama, C } fails { Failed } {
+    provide { std.mem.Arena } { answered(Llama.open(c_text(llama), c_text(common), c_text(mtmd)))? }
+}
+
+/// A device ggml has, by its place in the list.
+pub struct GgmlDevice { pub name: str, pub description: str, pub kind: u32, pub free: i64, pub total: i64 }
+pub fn ggml_devices() -> Vec<GgmlDevice> needs { Llama, C } fails { Failed } {
+    let r = taken(Llama.devices())?
+    let out: Vec<GgmlDevice> = []
+    while r.more() { out.push(GgmlDevice { name: r.text(), description: r.text(), kind: r.u32(), free: r.i64(), total: r.i64() }) }
+    out
+}
+pub fn free_memory(device: i32) -> i64 needs { Llama } { Llama.free_memory(device) }
+/// The CPU's cores, not counting the threads that share one.
+pub fn cores() -> i32 needs { Llama } { Llama.cores() }
+
+/// A chat template rendered with the JSON object `vars`.
+pub fn rendered(template: str, vars: str) -> str needs { Llama, C } fails { Failed } {
+    let res = provide { std.mem.Arena } { Llama.render(c_text(template), c_text(vars)) }
+    std.text.from_utf8_lossy(taken(res)?.bytes)
+}
+
+@derive(Copy) pub struct Gguf { priv handle: i64 }
+/// What a model's file says of it.
+pub struct GgufFacts { pub recurrent: bool, pub window: u32, pub adds_bos: bool, pub bos: str, pub eos: str, pub template: str }
+
+/// Loads the model at `path` onto `device`, fitted to leave `margin` bytes free there, and the context fit found room for.
+pub fn gguf_load(path: str, device: i32, margin: i64, least: i32, batch: i32, ubatch: i32, threads: i32) -> (Gguf, i64) needs { Llama, C } fails { Failed } {
+    let res = provide { std.mem.Arena } { Llama.load(c_text(path), device, margin, least, batch, ubatch, threads) }
+    let r = taken(res)?
+    let handle = r.i64()
+    (Gguf { handle }, r.i64())
+}
+pub fn Gguf.close(m: Gguf) needs { Llama } { Llama.close(m.handle) }
+pub fn Gguf.facts(m: Gguf) -> GgufFacts needs { Llama, C } fails { Failed } {
+    let r = taken(Llama.facts(m.handle))?
+    GgufFacts { recurrent: r.u8() == 1, window: r.u32(), adds_bos: r.u8() == 1, bos: r.text(), eos: r.text(), template: r.text() }
+}
+/// Whether the file at `path` holds the layers the model declares for drafting.
+pub fn Gguf.drafts(m: Gguf, path: str) -> bool needs { Llama } { provide { std.mem.Arena } { Llama.drafts(m.handle, c_text(path)) == 1 } }
+/// Loads its eyes; whether they decode an image without a causal mask.
+pub fn Gguf.projector(m: Gguf, path: str) -> bool needs { Llama, C } fails { Failed } {
+    let res = provide { std.mem.Arena } { Llama.projector(m.handle, c_text(path)) }
+    let r = taken(res)?
+    r.u8() == 1
+}
+/// Makes its context, in place of one it had.
+pub fn Gguf.context(m: Gguf, context: i32, batch: i32, ubatch: i32, drafts: bool) needs { Llama, C } fails { Failed } {
+    answered(Llama.context(m.handle, context, batch, ubatch, if drafts { 1 } else { 0 }))?
+}
+pub fn Gguf.drafting(m: Gguf) -> bool needs { Llama } { Llama.drafting(m.handle) == 1 }
+pub fn Gguf.ubatch(m: Gguf) -> i32 needs { Llama } { Llama.ubatch(m.handle) }
+
+priv fn tokens_of(res: i64) -> Vec<i32> needs { C } fails { Failed } {
+    let r = taken(res)?
+    [r.i32() for _ in 0..r.bytes.len() / 4]
+}
+pub fn Gguf.tokens(m: Gguf, text: str) -> Vec<i32> needs { Llama, C } fails { Failed } { tokens_of(Llama.tokens(m.handle, text))? }
+/// A token's text, a special one's too.
+pub fn Gguf.piece(m: Gguf, token: i32) -> Vec<u8> needs { Llama, C } fails { Failed } {
+    let r = taken(Llama.piece(m.handle, token))?
+    r.blob()
+}
+/// Whether a token ends a reply.
+pub fn Gguf.ends(m: Gguf, token: i32) -> bool needs { Llama } { Llama.ends(m.handle, token) == 1 }
+/// Every token's text on end, a special one's empty; where each starts and the last ends; and whether each ends a reply.
+pub fn Gguf.pieces(m: Gguf) -> (Vec<u8>, Vec<u32>, Vec<bool>) needs { Llama, C } fails { Failed } {
+    let r = taken(Llama.pieces(m.handle))?
+    let (texts, starts, ends): (Vec<u8>, Vec<u32>, Vec<bool>) = ([], [0], [])
+    while r.more() {
+        texts.append_copy(r.blob())
+        starts.push(texts.len().to_u32())
+        ends.push(r.u8() == 1)
+    }
+    (texts, starts, ends)
+}
+/// Reads `text`, a prompt from its first image on; the tokens it takes, and its texts'.
+pub fn Gguf.images(m: Gguf, text: str, images: Vec<Vec<u8>>) -> (i64, Vec<i32>) needs { Llama, C } fails { Failed } {
+    let packed: Vec<u8> = []
+    for image in images {
+        packed.push_u32_le(image.len().to_u32())
+        packed.append_copy(image)
+    }
+    let r = taken(Llama.images(m.handle, text, packed))?
+    let total = r.i64()
+    (total, [r.i32() for _ in 0..(r.bytes.len() - 8) / 4])
+}
+/// Decodes what `images` read, from `position` on; the position after it.
+pub fn Gguf.look(m: Gguf, position: i32, batch: i32) -> i32 needs { Llama, C } fails { Failed } {
+    let r = taken(Llama.look(m.handle, position, batch))?
+    r.i64().to_i32()
+}
+
+/// Which of a batch's tokens the model answers.
+@derive(Copy, Eq) pub enum Logits { None, Last, Each }
+/// Decodes `tokens` from `position` on; the drafter follows with `follow`.
+pub fn Gguf.decode(m: Gguf, tokens: [i32], position: i32, logits: Logits, follow: bool) needs { Llama, C } fails { Failed } {
+    answered(Llama.decode(m.handle, tokens, position, match logits { .None => 0, .Last => 1, .Each => 2 }, if follow { 1 } else { 0 }))?
+}
+/// Cuts what it holds back to `from` positions, whether it could be; in the drafter's cache alone without `both`.
+pub fn Gguf.cut(m: Gguf, from: i32, both: bool) -> bool needs { Llama } { Llama.cut(m.handle, from, if both { 1 } else { 0 }) == 1 }
+/// The first position it holds; -1 when it holds none.
+pub fn Gguf.first_held(m: Gguf) -> i32 needs { Llama } { Llama.first_held(m.handle) }
+/// Keeps the recurrent state and sliding window as they are now, for `go_back`.
+pub fn Gguf.keep(m: Gguf) -> bool needs { Llama } { Llama.keep(m.handle) == 1 }
+pub fn Gguf.go_back(m: Gguf) -> bool needs { Llama } { Llama.go_back(m.handle) == 1 }
+
+pub fn Gguf.draft_begin(m: Gguf, tokens: Vec<i32>) needs { Llama, C } fails { Failed } { answered(Llama.draft_begin(m.handle, tokens))? }
+/// What the drafter guesses follows `last`, which goes at `position` after `held`.
+pub fn Gguf.draft(m: Gguf, position: i32, last: i32, held: Vec<i32>) -> Vec<i32> needs { Llama, C } fails { Failed } { tokens_of(Llama.draft(m.handle, position, last, held))? }
+pub fn Gguf.draft_accept(m: Gguf, n: i32) needs { Llama, C } fails { Failed } { answered(Llama.draft_accept(m.handle, n))? }
+
+/// The likeliest token at the batch's answer `index`; of those `mask` has set, unless it's empty.
+pub fn Gguf.best(m: Gguf, index: i32, mask: Vec<u8>) -> i32 needs { Llama } { if mask.len() == 0 { Llama.best(m.handle, index) } else { Llama.best_of(m.handle, index, mask) } }
+
+/// llama.cpp's samplers in their order, and what they remember.
+@derive(Copy) pub struct Sampler { priv handle: i64 }
+/// The settings of a sampler: one below 0 leaves its own out, and a temperature of 0 takes the likeliest token.
+@derive(Copy) pub struct SamplerSettings { pub last: i32, pub repeat: f32, pub frequency: f32, pub presence: f32, pub temperature: f32, pub top_k: i32, pub top_p: f32, pub min_p: f32, pub seed: i64 }
+pub fn Gguf.sampler(m: Gguf, s: SamplerSettings) -> Sampler needs { Llama } {
+    Sampler { handle: Llama.sampler(s.last, s.repeat, s.frequency, s.presence, s.temperature, s.top_k, s.top_p, s.min_p, s.seed, m.handle) }
+}
+pub fn Sampler.close(s: Sampler) needs { Llama } { Llama.sampler_free(s.handle) }
+pub fn Sampler.accept(s: Sampler, tokens: Vec<i32>) needs { Llama } { Llama.sampler_accept(s.handle, tokens) }
+/// Picks a token at the batch's answer `index`, of those `mask` has set unless it's empty, and remembers it.
+pub fn Gguf.sample(m: Gguf, s: Sampler, index: i32, mask: Vec<u8>) -> i32 needs { Llama } { Llama.sample(m.handle, s.handle, index, mask) }

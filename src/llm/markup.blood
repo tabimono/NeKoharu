@@ -1,0 +1,64 @@
+/// What each model family writes around its answers, and what its chat template asks for that others don't.
+namespace llm
+
+/// `Gemma4Untooled` is for Gemma 4 templates that render a tool result as a `tool` turn, an outdated form.
+@derive(Copy, Eq, Show) pub enum Markup { Plain, Gemma4, Gemma4Untooled, Tags, Inkling, Sakura, Muse }
+
+/// How much a model reasons before it answers.
+@derive(Copy, Eq, Show, std.Json) @std.Json(rename_all: "lowercase") pub enum Reasoning { Off, Minimal, Low, Medium, High, Xhigh, Max }
+/// The one of low, medium, high, and xhigh nearest to it.
+fn Reasoning.level(r: Reasoning) -> str { match r { .Off | .Minimal | .Low => "low", .Medium => "medium", .High => "high", .Xhigh | .Max => "xhigh" } }
+pub fn Reasoning.word(r: Reasoning) -> str { match r { .Off => "none", .Minimal => "minimal", .Low => "low", .Medium => "medium", .High => "high", .Xhigh => "xhigh", .Max => "max" } }
+
+/// What opens and closes a part of a reply.
+@derive(Eq) pub struct Markers { pub open: str, pub close: str }
+
+/// Its reasoning, for a model that reasons. Muse Glimmer's and Inkling's close where the message to the user opens, whatever
+/// the model writes before that.
+pub fn Markup.reasoning(m: Markup) -> Option<Markers> {
+    match m {
+        .Gemma4 | .Gemma4Untooled => .Some(Markers { open: "<|channel>thought", close: "<channel|>" }),
+        .Tags => .Some(Markers { open: "<think>", close: "</think>" }),
+        .Inkling => .Some(Markers { open: "<|message_model|><|content_thinking|>", close: "<|end_message|><|message_model|><|content_text|>" }),
+        .Muse => .Some(Markers { open: "to=self<|message|>", close: "<|eom|><|start|>assistant to=user<|message|>" }),
+        .Plain | .Sakura => .None,
+    }
+}
+/// The headings of a message to itself and of one to the user, of a template whose replies are a run of messages.
+fn Markup.headings(m: Markup) -> Option<(str, str)> {
+    match m {
+        .Inkling => .Some(("<|message_model|><|content_thinking|>", "<|message_model|><|content_text|>")),
+        .Muse => .Some((" to=self<|message|>", " to=user<|message|>")),
+        _ => .None,
+    }
+}
+/// What the template gets as `reasoning_effort` for a request that reasons as much as `r`, which is none when it doesn't; no
+/// value leaves it undefined. Muse Glimmer's has no level for none and reads an undefined effort as xhigh, so without
+/// reasoning it gets the lowest (ggml-org/llama.cpp#35191). Qwen 3.8's reads high as xhigh, and Qwen 4's refuses medium.
+fn Markup.effort(m: Markup, r: Option<Reasoning>) -> Option<str> {
+    match m {
+        .Tags => if r is .Some(own) { .Some(own.level()) } else { .None },
+        .Inkling => .Some(if r is .Some(own) { own.word() } else { "none" }),
+        .Muse => .Some(if r is .Some(own) { own.level() } else { "low" }),
+        _ => .None,
+    }
+}
+/// What the template writes for an image, for one that gives each image a message of its own.
+fn Markup.image(m: Markup) -> str { if m == .Inkling { "<|content_image|><|unused_200054|>" } else { "" } }
+
+/// The template in place of the file's; empty to use that. Sakura takes no system prompt and opens each message with its one
+/// instruction, "translate the Japanese text below into Chinese", as its card writes it; its file keeps Qwen 3's template,
+/// which can't.
+fn Markup.template(m: Markup) -> str {
+    if m != .Sakura { return "" }
+    "{%- for message in messages -%}{%- if message.role == 'user' -%}{{- '<|im_start|>user\\n将下面的日文文本翻译成中文：' ~ message.content ~ '<|im_end|>\\n' -}}{%- elif message.role == 'assistant' -%}{{- '<|im_start|>assistant\\n' ~ message.content ~ '<|im_end|>\\n' -}}{%- endif -%}{%- endfor -%}{{- '<|im_start|>assistant\\n' -}}"
+}
+
+/// Whether `prompt` ends in what its template opened with `open`, so the reply starts in it.
+fn opened(open: str, prompt: str) -> bool { prompt.trim_end().ends_with(open) }
+
+/// Whether a reply that starts with `start` opens reasoning with `open`: `None` while `start` could still begin `open`.
+fn opens(open: str, start: [u8]) -> Option<bool> {
+    let own: [u8] = open
+    if std.bytes.starts_with(start, own) { .Some(true) } else if std.bytes.starts_with(own, start) { .None } else { .Some(false) }
+}

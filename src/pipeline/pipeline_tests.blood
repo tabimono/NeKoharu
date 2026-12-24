@@ -162,3 +162,42 @@ test "parts nest in reading order" {
     let t = tree_of(found, [])
     assert shown_tree(t, t.top) == "P0 P1(L0 B0(L1)) L2 P2 B1"
 }
+
+priv fn turn_of(move texts: Vec<str>, move history: Vec<Exchange>) -> Turn needs { native.C } fails { native.Failed } {
+    Turn { blocks: [], texts, image: .None, history, config: TranslatorConfig {}, named: native.named("en")? }
+}
+fn replied(text: str, end: llm.End) -> Reply { Reply.Answer(llm.Answer { text: text.clone(), reasoning: "", end, prompt_tokens: 100, output_tokens: 10 }) }
+
+test "a local answer cut off, or with a blank text, is asked for again sampled" {
+    provide { native.C } {
+        let warmth: Vec<Option<f64>> = []
+        let got = turn_of(["君の傘を", "見つけたんだ"], [])?.take(mut Conversation {}, Talker { local: true, images: false, limit: .Some(4096) }, { q => {
+            warmth.push(q.temperature)
+            if warmth.len() == 1 { replied("{\"01\": \"Aaaa", .CutOff) } else if warmth.len() == 2 { replied("{\"01\": \"I found your umbrella.\", \"02\": \"\"}", .Done) } else { replied("{\"01\": \"Your umbrella?\", \"02\": \" I found it.\"}", .Done) }
+        } })?
+        assert got == ["Your umbrella?", "I found it."]
+        assert warmth == [.None, .Some(0.4), .Some(0.8)]
+    }
+}
+
+test "an answer echoing the page before's is asked again without the history, and one too long for the window with its newer half" {
+    provide { native.C } {
+        let history: Vec<Exchange> = []
+        for i in 0..4u64 { history.push(Exchange { page: scene.Id.none(), texts: ["a$i", "b"], translations: ["A", "B"], asked: "asked $i", answered: "answered $i", tokens: 10 }) }
+        let sent: Vec<u64> = []
+        let model = Talker { local: false, images: false, limit: .None }
+        let got = turn_of(["c", "d"], history)?.take(mut Conversation {}, model, { q => {
+            sent.push(q.messages.len())
+            if sent.len() == 1 { Reply.TooLong("too long") } else if sent.len() == 2 { replied("{\"01\": \"A\", \"02\": \"B\"}", .Done) } else { replied("```json\n{\"01\": \"C\", \"02\": \"D\"}\n```", .Done) }
+        } })?
+        assert got == ["C", "D"]
+        assert sent == [10, 6, 2]
+    }
+}
+
+test "a page's keys sort in reading order and none reads as a whole number" {
+    assert keys(12)[0] == "001"
+    assert keys(12)[11] == "012"
+    assert numbered(["a\n\"b\"", "/"]) == "{\n  \"01\": \"a\\n\\\"b\\\"\",\n  \"02\": \"/\"\n}"
+    assert answer(["One", "Two"]) == "{\"01\": \"One\", \"02\": \"Two\"}"
+}

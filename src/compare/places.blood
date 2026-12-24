@@ -36,4 +36,4 @@ pub fn places_match(path: str, saved: str, golden: str, store: str, only: str) n
         e => std.sys.Stdio.eprintln("$e")
     }
 }
-priv fn worded_as(v: std.json.Value) -> str { v.encode().replace(":", ",").replace("{", ",").replace("}", ",").replace("M", "M,").replace("L", "L,").replace("C", "C,").replace("Q", "Q,").replace(" ", ",") }
+fn worded_as(v: std.json.Value) -> str { v.encode().replace(":", ",").replace("{", ",").replace("}", ",").replace("M", "M,").replace("L", "L,").replace("C", "C,").replace("Q", "Q,").replace(" ", ",") }

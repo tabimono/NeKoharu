@@ -1,16 +1,19 @@
 /* Unicode properties from ICU, the installed fonts from Fontconfig, and faces shaped, measured and
    outlined by HarfBuzz, all in font units. */
 #include "result.h"
+#include <ctype.h>
 #include <fontconfig/fontconfig.h>
 #include <hb-ot.h>
 #include <hb-raster.h>
 #include <hb.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unicode/ubidi.h>
 #include <unicode/ubrk.h>
 #include <unicode/uchar.h>
+#include <unicode/uldnames.h>
 #include <unicode/uloc.h>
 #include <unicode/uregex.h>
 #include <unicode/unorm2.h>
@@ -545,3 +548,42 @@ int64_t kh_font_outline(int64_t font, uint32_t glyph) {
 
 /* Whether Unicode has the character as a letter or a number. */
 uint8_t kh_text_letter_or_number(uint32_t c) { return (U_MASK(u_charType((UChar32)c)) & (U_GC_L_MASK | U_GC_N_MASK)) != 0; }
+/* The language of `s` as a translation names it: Chinese by its script, which its region implies, and another without a region
+ * its language implies, as ja-JP is Japanese. Its tag, that without a region in
+ * lower case, and its English name, empty when CLDR has none. */
+int64_t kh_text_named(const uint8_t *s, size_t n) {
+  kh_result *r = kh_result_new();
+  UErrorCode e = U_ZERO_ERROR;
+  char *tag = terminated(s, n), id[64] = "", full[64] = "", part[16] = "", script[16] = "", own[64] = "", text[128] = "";
+  UChar name[128];
+  int32_t used = 0;
+  uloc_forLanguageTag(tag, id, sizeof id, &used, &e);
+  free(tag);
+  uloc_getLanguage(id, part, sizeof part, &e);
+  if ((size_t)used == n && !part[0]) {
+    for (const char *t = "und\0und\0Unknown language\0"; *t; t += strlen(t) + 1) kh_put_text(r, t, strlen(t));
+    return kh_done(r);
+  }
+  if (!strcmp(part, "zh")) {
+    uloc_addLikelySubtags(id, full, sizeof full, &e);
+    uloc_getScript(full, script, sizeof script, &e);
+    snprintf(own, sizeof own, "zh_%s", script);
+  } else uloc_minimizeSubtags(id, own, sizeof own, &e);
+  uloc_getScript(own, script, sizeof script, &e);
+  int32_t len = uloc_toLanguageTag(own, text, sizeof text, false, &e);
+  kh_put_text(r, text, U_SUCCESS(e) && part[0] ? (size_t)len : 0);
+  snprintf(text, sizeof text, script[0] ? "%s-%s" : "%s", part, script);
+  for (char *c = text; *c; c++) *c = (char)tolower((unsigned char)*c);
+  kh_put_text(r, text, strlen(text));
+  /* A language CLDR doesn't name comes back as its code. */
+  UErrorCode missing = U_ZERO_ERROR;
+  len = uloc_getDisplayLanguage(own, "en", name, 128, &missing);
+  ULocaleDisplayNames *names = uldn_open("en", ULDN_DIALECT_NAMES, &e);
+  if (missing != U_USING_DEFAULT_WARNING && U_SUCCESS(missing)) len = uldn_localeDisplayName(names, own, name, 128, &e);
+  else len = 0;
+  uldn_close(names);
+  int32_t bytes = 0;
+  if (U_SUCCESS(e)) u_strToUTF8(text, sizeof text, &bytes, name, len, &e);
+  kh_put_text(r, text, U_SUCCESS(e) ? (size_t)bytes : 0);
+  return kh_done(r);
+}

@@ -23,6 +23,7 @@ pub shareable extern service C {
     fn text_letter_or_number(c: u32) -> u8 = "kh_text_letter_or_number";
     fn text_nfkd(c: u32) -> i64 = "kh_text_nfkd";
     fn text_language(tag: [u8]) -> i64 = "kh_text_language";
+    fn text_named(tag: [u8]) -> i64 = "kh_text_named";
     fn fonts_installed() -> i64 = "kh_fonts_installed";
     fn fonts_sorted(family: [u8], trim: u8) -> i64 = "kh_fonts_sorted";
     fn fonts_fallback(language: [u8], sample: [u8]) -> i64 = "kh_fonts_fallback";

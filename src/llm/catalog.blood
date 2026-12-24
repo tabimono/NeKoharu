@@ -1,0 +1,160 @@
+/// The GGUF models Koharu offers, each pinned to a Hugging Face revision.
+namespace llm
+
+/// How a model picks its tokens; an unset setting leaves its sampler out.
+@derive(Default, Eq, Show) pub struct Sampling {
+    pub temperature: Option<f64> = .None
+    pub max_tokens: Option<i64> = .None
+    pub top_k: Option<i32> = .None
+    pub top_p: Option<f64> = .None
+    pub min_p: Option<f32> = .None
+    pub seed: Option<i64> = .None
+    pub repeat_penalty: Option<f32> = .None
+    /// How many of the last tokens the penalties look at; -1 for all.
+    pub repeat_last: Option<i32> = .None
+    pub frequency_penalty: Option<f32> = .None
+    pub presence_penalty: Option<f32> = .None
+}
+
+/// What a model is for: any text, only translation, or only reading the text in an image.
+@derive(Copy, Eq, Show) pub enum Kind { General, Translation, Reading }
+
+/// A size a model comes in: the files it needs, the one llama.cpp opens first, which reads a split model's others from beside it.
+pub struct Quantization { pub id: str, pub name: str, pub files: Vec<str> }
+
+pub struct Entry {
+    pub id: str
+    pub name: str
+    pub kind: Kind
+    pub repository: str
+    pub commit: str
+    /// The first is the default.
+    pub quantizations: Vec<Quantization>
+    /// The file its eyes are in; empty for a model that reads no images.
+    pub projector: str
+    pub markup: Markup
+    pub sampling: Sampling
+    /// The languages it translates into, as BCP 47 tags; none for any.
+    pub languages: Vec<str>
+}
+
+pub fn Entry.quantization(e: Entry, id: str) -> Option<Quantization> {
+    for q in e.quantizations { if id == "" || q.id == id { return .Some(q.clone()) } }
+    .None
+}
+
+/// A min-p of 0.05 and no repeat penalty, which would fall on the quote that opens each text of a JSON answer, and leave
+/// texts blank.
+priv fn sampling(temperature: f64, top_k: i32, top_p: f64) -> Sampling { Sampling { temperature: .Some(temperature), top_k: .Some(top_k), top_p: .Some(top_p), min_p: .Some(0.05) } }
+/// As the translation models' cards decode.
+priv fn greedy() -> Sampling { Sampling { temperature: .Some(0.0) } }
+
+/// `shape` is its files' names with a `*` for the size's id, or for what the id is written as after a `=` in `sizes`.
+priv fn entry(id: str, name: str, kind: Kind, repository: str, commit: str, shape: str, sizes: str, projector: str, markup: Markup, sampling: Sampling, languages: Vec<str>) -> Entry {
+    let quantizations: Vec<Quantization> = []
+    for size in sizes.split(" ") {
+        let (own, written) = if (try size.split_once("=")) is .Ok(both) { (both.before.clone(), both.after.clone()) } else { (size.clone(), size.clone()) }
+        let name = if kind == .General { spaced(own) } else { own.clone() }
+        quantizations.push(Quantization { id: own, name, files: [file.replace("*", written) for file in shape.split(" ")] })
+    }
+    Entry { id: id.clone(), name: name.clone(), kind, repository: repository.clone(), commit: commit.clone(), quantizations, projector: projector.clone(), markup, sampling: sampling.clone(), languages: languages.clone() }
+}
+/// `Q4_K_XL` as `Q4_K XL`, and `IQ2_M` as `IQ2 M`.
+priv fn spaced(id: str) -> str {
+    let at: u64 = if id.starts_with("IQ") { 3 } else if id.len() > 4 && id[2..5] == "_K_" { 4 } else { return id.clone() }
+    "${id[0..at]} ${id[at + 1..id.len()]}"
+}
+
+pub fn entry_of(id: str) -> Option<Entry> {
+    for e in models() { if e.id == id { return .Some(e.clone()) } }
+    .None
+}
+
+pub fn models() -> Vec<Entry> {
+    [
+        entry("gemma4-e2b-it", "Gemma 4 E2B Instruct", .General, "unsloth/gemma-4-E2B-it-qat-GGUF", "66a399f68ddd113b06dff02fca9523e55465d11d",
+            "gemma-4-E2B-it-qat-UD-*.gguf", "Q4_K_XL Q2_K_XL", "mmproj-F16.gguf", .Gemma4, sampling(0.2, 64, 0.9), []),
+        entry("gemma4-e4b-it", "Gemma 4 E4B Instruct", .General, "unsloth/gemma-4-E4B-it-qat-GGUF", "8c5a9e4fd5482e2be20fe0bf013b4c262a8f4265",
+            "gemma-4-E4B-it-qat-UD-*.gguf", "Q4_K_XL Q2_K_XL", "mmproj-F16.gguf", .Gemma4, sampling(0.2, 64, 0.9), []),
+        entry("gemma4-12b-it", "Gemma 4 12B Instruct", .General, "unsloth/gemma-4-12B-it-qat-GGUF", "980b060c40a8539ac159e0501a3e0f66a6365af3",
+            "gemma-4-12B-it-qat-UD-*.gguf", "Q4_K_XL", "mmproj-F16.gguf", .Gemma4, sampling(0.2, 64, 0.9), []),
+        entry("gemma4-26b-a4b-it", "Gemma 4 26B A4B Instruct", .General, "unsloth/gemma-4-26B-A4B-it-qat-GGUF", "7b92b5b28818151e8669af2e45e88d6086f490dd",
+            "gemma-4-26B-A4B-it-qat-UD-*.gguf", "Q4_K_XL", "mmproj-F16.gguf", .Gemma4, sampling(0.2, 64, 0.9), []),
+        entry("gemma4-31b-it", "Gemma 4 31B Instruct", .General, "unsloth/gemma-4-31B-it-qat-GGUF", "43cc1aeb31adf47ec06a854507ce552cd9862e6f",
+            "gemma-4-31B-it-qat-UD-*.gguf", "Q4_K_XL", "mmproj-F16.gguf", .Gemma4, sampling(0.2, 64, 0.9), []),
+        entry("gemma4-e2b-uncensored", "Gemma 4 E2B Uncensored", .General, "HauhauCS/Gemma-4-E2B-Uncensored-HauhauCS-Aggressive", "da8593c3e407afcd3e7da94ff2d69d77e2a28a48",
+            "Gemma-4-E2B-Uncensored-HauhauCS-Aggressive-*.gguf", "Q4_K_P IQ3_M Q2_K_P Q3_K_P Q5_K_P Q6_K_P Q8_K_P", "mmproj-Gemma-4-E2B-Uncensored-HauhauCS-Aggressive-f16.gguf", .Gemma4Untooled, sampling(0.2, 64, 0.9), []),
+        entry("gemma4-e4b-uncensored", "Gemma 4 E4B Uncensored", .General, "HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive", "45b6a334b4bcd1d7f37179df58b3b1d66a184e5d",
+            "Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-*.gguf", "Q4_K_P IQ3_M IQ4_XS Q2_K_P Q3_K_P Q5_K_P Q6_K_P Q8_K_P", "mmproj-Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-f16.gguf", .Gemma4Untooled, sampling(0.2, 64, 0.9), []),
+        entry("gemma4-12b-uncensored", "Gemma 4 12B Uncensored", .General, "HauhauCS/Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced", "ae8045ac2bd216293ca49a3065da2c942dde4b68",
+            "Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-*.gguf", "Q4_K_M", "mmproj-Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-BF16.gguf", .Gemma4, sampling(0.2, 64, 0.9), []),
+        entry("gemma4-26b-a4b-uncensored", "Gemma 4 26B A4B Uncensored", .General, "HauhauCS/Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-MTP", "f9093662a2e7ae0503f637088bc96f77a1a70c83",
+            "Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-*.gguf", "Q4_K_M", "mmproj-Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-BF16.gguf", .Gemma4, sampling(0.2, 64, 0.9), []),
+        entry("gemma4-31b-uncensored", "Gemma 4 31B Uncensored", .General, "HauhauCS/Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-MTP", "9654466e82d83f5ebfe1518a369bc5900873abb1",
+            "Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-*.gguf", "Q4_K_M", "mmproj-Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-BF16.gguf", .Gemma4, sampling(0.2, 64, 0.9), []),
+        entry("qwen3.5-0.8b", "Qwen 3.5 0.8B", .General, "unsloth/Qwen3.5-0.8B-GGUF", "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0",
+            "Qwen3.5-0.8B-UD-*.gguf", "Q4_K_XL IQ2_M IQ2_XXS IQ3_XXS Q2_K_XL Q3_K_XL Q5_K_XL Q6_K_XL Q8_K_XL", "mmproj-F16.gguf", .Tags, sampling(0.2, 20, 0.9), []),
+        entry("qwen3.5-2b", "Qwen 3.5 2B", .General, "unsloth/Qwen3.5-2B-GGUF", "f6d5376be1edb4d416d56da11e5397a961aca8ae",
+            "Qwen3.5-2B-UD-*.gguf", "Q4_K_XL IQ2_M IQ2_XXS IQ3_XXS Q2_K_XL Q3_K_XL Q5_K_XL Q6_K_XL Q8_K_XL", "mmproj-F16.gguf", .Tags, sampling(0.2, 20, 0.9), []),
+        entry("qwen3.5-4b", "Qwen 3.5 4B", .General, "unsloth/Qwen3.5-4B-GGUF", "e87f176479d0855a907a41277aca2f8ee7a09523",
+            "Qwen3.5-4B-UD-*.gguf", "Q4_K_XL IQ2_M IQ2_XXS IQ3_XXS Q2_K_XL Q3_K_XL Q5_K_XL Q6_K_XL Q8_K_XL", "mmproj-F16.gguf", .Tags, sampling(0.2, 20, 0.9), []),
+        entry("qwen3.5-9b", "Qwen 3.5 9B", .General, "unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5",
+            "Qwen3.5-9B-UD-*.gguf", "Q4_K_XL IQ2_M IQ2_XXS IQ3_XXS Q2_K_XL Q3_K_XL Q5_K_XL Q6_K_XL Q8_K_XL", "mmproj-F16.gguf", .Tags, sampling(0.2, 20, 0.9), []),
+        entry("qwen3.5-27b", "Qwen 3.5 27B", .General, "unsloth/Qwen3.5-27B-GGUF", "3221f178a6b842d04f1fb42f1c413534adcc0a6a",
+            "Qwen3.5-27B-UD-*.gguf", "Q4_K_XL IQ2_M IQ2_XXS IQ3_XXS Q2_K_XL Q3_K_XL Q5_K_XL Q6_K_XL Q8_K_XL", "mmproj-F16.gguf", .Tags, sampling(0.2, 20, 0.9), []),
+        entry("qwen3.5-35b-a3b", "Qwen 3.5 35B A3B", .General, "unsloth/Qwen3.5-35B-A3B-GGUF", "bc014a17be43adabd7066b7a86075ff935c6a4e2",
+            "Qwen3.5-35B-A3B-UD-*.gguf", "Q4_K_XL IQ2_M IQ2_XXS IQ3_XXS Q2_K_XL Q3_K_XL Q5_K_XL Q6_K_XL Q8_K_XL", "mmproj-F16.gguf", .Tags, sampling(0.2, 20, 0.9), []),
+        entry("qwen3.6-27b", "Qwen 3.6 27B", .General, "unsloth/Qwen3.6-27B-GGUF", "82d411acf4a06cfb8d9b073a5211bf410bfc29bf",
+            "Qwen3.6-27B-UD-*.gguf", "Q4_K_XL IQ2_M IQ2_XXS IQ3_XXS Q2_K_XL Q3_K_XL Q5_K_XL Q6_K_XL Q8_K_XL", "mmproj-F16.gguf", .Tags, sampling(0.2, 20, 0.8), []),
+        entry("qwen3.6-35b-a3b", "Qwen 3.6 35B A3B", .General, "unsloth/Qwen3.6-35B-A3B-GGUF", "a483e9e6cbd595906af30beda3187c2663a1118c",
+            "Qwen3.6-35B-A3B-UD-*.gguf", "Q4_K_XL IQ1_M IQ2_M IQ2_XXS IQ3_S IQ3_XXS IQ4_NL IQ4_XS Q2_K_XL Q3_K_M Q3_K_S Q3_K_XL Q4_K_M Q4_K_S Q5_K_M Q5_K_S Q5_K_XL Q6_K Q6_K_XL Q8_K_XL", "mmproj-F16.gguf", .Tags, sampling(0.2, 20, 0.8), []),
+        entry("qwen3.8-27b", "Qwen 3.8 27B", .General, "unsloth/Qwen3.8-27B-GGUF", "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+            "Qwen3.8-27B-UD-*.gguf", "Q4_K_XL IQ2_XXS IQ3_XXS Q2_K_XL Q3_K_XL Q5_K_XL Q6_K_XL Q8_K_XL", "mmproj-F16.gguf", .Tags, sampling(0.2, 20, 0.8), []),
+        entry("qwen4-35b-a3b", "Qwen 4 35B A3B", .General, "unsloth/Qwen4-35B-A3B-GGUF", "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+            "UD-*/Qwen4-35B-A3B-UD-*-00001-of-00002.gguf UD-*/Qwen4-35B-A3B-UD-*-00002-of-00002.gguf", "Q4_K_XL IQ1_M IQ1_S IQ2_M IQ2_S IQ2_XS IQ2_XXS IQ3_S IQ3_XXS IQ4_NL IQ4_XS Q2_K_XL Q3_K_XL Q4_K_M Q4_K_S Q5_K_M Q5_K_S Q5_K_XL Q6_K Q6_K_XL Q8_K_XL", "mmproj-F16.gguf", .Tags, sampling(0.2, 20, 0.8), []),
+        entry("muse-glimmer-1.5-30b", "Muse Glimmer 1.5 30B", .General, "unsloth/Muse-Glimmer-1.5-30B-GGUF", "1491ead86f7115fd71108463163dbe4382e749d1",
+            "Muse-Glimmer-1.5-30B-*.gguf", "Q4_K_XL=UD-Q4_K_XL IQ2_M=UD-IQ2_M IQ2_XS=UD-IQ2_XS IQ2_XXS=UD-IQ2_XXS IQ3_M=UD-IQ3_M IQ3_XXS=UD-IQ3_XXS IQ4_XS=UD-IQ4_XS NVFP4 Q2_K_XL=UD-Q2_K_XL Q3_K_XL=UD-Q3_K_XL Q5_K_L=UD-Q5_K_L Q5_K_M=UD-Q5_K_M Q5_K_XL=UD-Q5_K_XL Q6_K_XL=UD-Q6_K_XL Q8_0", "mmproj-Muse-Glimmer-1.5-30B-BF16.gguf", .Muse, sampling(0.2, 64, 0.95), []),
+        entry("inkling-2-mini", "Inkling 2 Mini", .General, "unsloth/Inkling-2-Mini-GGUF", "8078d149286eec7193795413b9e0643da6d11fa1",
+            "Inkling-2-Mini-UD-*.gguf", "Q4_K_XL IQ1_M IQ1_S IQ2_XXS IQ3_XXS IQ4_XS Q2_K_XL Q3_K_XL Q4_K_M Q8_K_XL", "mmproj-F16.gguf", .Inkling, Sampling { temperature: .Some(0.2), min_p: .Some(0.05) }, []),
+        entry("qwen3.5-2b-uncensored", "Qwen 3.5 2B Uncensored", .General, "HauhauCS/Qwen3.5-2B-Uncensored-HauhauCS-Aggressive", "2bcf35c1ebf62c837c12c1aa90b578ff4717e831",
+            "Qwen3.5-2B-Uncensored-HauhauCS-Aggressive-*.gguf", "Q4_K_M BF16 Q6_K Q8_0", "mmproj-Qwen3.5-2B-Uncensored-HauhauCS-Aggressive-f16.gguf", .Tags, sampling(0.2, 20, 0.9), []),
+        entry("qwen3.5-4b-uncensored", "Qwen 3.5 4B Uncensored", .General, "HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive", "c09cdbcdb1fefad6d335809d445621b5f5ba0c6e",
+            "Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-*.gguf", "Q4_K_M BF16 Q6_K Q8_0", "mmproj-Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-BF16.gguf", .Tags, sampling(0.2, 20, 0.9), []),
+        entry("qwen3.5-9b-uncensored", "Qwen 3.5 9B Uncensored", .General, "HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive", "0a41c68809d375475f954be12ba7c40efa56c2a9",
+            "Qwen3.5-9B-Uncensored-HauhauCS-Aggressive-*.gguf", "Q4_K_M BF16 Q6_K Q8_0", "mmproj-Qwen3.5-9B-Uncensored-HauhauCS-Aggressive-BF16.gguf", .Tags, sampling(0.2, 20, 0.9), []),
+        entry("qwen3.6-27b-uncensored", "Qwen 3.6 27B Uncensored", .General, "HauhauCS/Qwen3.6-27B-Uncensored-HauhauCS-Balanced", "9a28c2fbd15f21fb8ed204074c6f58d5bc889941",
+            "Qwen3.6-27B-Uncensored-HauhauCS-Balanced-*.gguf", "Q4_K_P IQ2_M IQ3_M IQ3_XS IQ4_XS Q2_K_P Q3_K_P Q5_K_P Q6_K_P Q8_K_P", "mmproj-Qwen3.6-27B-Uncensored-HauhauCS-Balanced-f16.gguf", .Tags, sampling(0.2, 20, 0.8), []),
+        entry("qwen3.6-35b-a3b-uncensored", "Qwen 3.6 35B A3B Uncensored", .General, "HauhauCS/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive", "f12a584fecbeb5f20001130d8ecd66c9327ae685",
+            "Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-*.gguf", "Q4_K_P IQ2_M IQ3_M IQ4_XS Q2_K_P Q3_K_P Q5_K_P Q6_K_P Q8_K_P", "mmproj-Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-f16.gguf", .Tags, sampling(0.2, 20, 0.8), []),
+        entry("qwen3.8-27b-uncensored", "Qwen 3.8 27B Uncensored", .General, "HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF", "993a5971fda8f30dd1b7eb2654792ba4415c7460",
+            "Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-*.gguf", "Q4_K_P IQ2_M IQ3_M IQ3_XS IQ4_XS Q2_K_P Q3_K_P Q5_K_P Q6_K_P Q8_K_P", "mmproj-Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-BF16.gguf", .Tags, sampling(0.2, 20, 0.8), []),
+        entry("qwen4-35b-a3b-uncensored", "Qwen 4 35B A3B Uncensored", .General, "HauhauCS/Qwen4-35B-A3B-Uncensored-HauhauCS-Balanced", "0750406588815b19857082c9c05c7ba4ba05ce21",
+            "Qwen4-35B-A3B-Uncensored-HauhauCS-Balanced-*.gguf", "Q4_K_P IQ2_M IQ3_M IQ3_XS IQ4_XS Q2_K_P Q3_K_P Q5_K_P Q6_K_P Q8_K_P", "mmproj-Qwen4-35B-A3B-Uncensored-HauhauCS-Balanced-f16.gguf", .Tags, sampling(0.2, 20, 0.8), []),
+        entry("muse-glimmer-1.5-30b-uncensored", "Muse Glimmer 1.5 30B Uncensored", .General, "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF", "be02fed9b4b2145d47068a2589e4cfcfef374b56",
+            "Muse-Glimmer-1.5-30B-Uncensored-*.gguf", "Q4_K_M IQ2_M IQ2_S IQ2_XS IQ2_XXS IQ3_S IQ3_XXS IQ4_XS Q2_K Q3_K_M Q5_K_M Q6_K Q8_0", "mmproj-Muse-Glimmer-1.5-30B-Uncensored-F16.gguf", .Muse, sampling(0.2, 64, 0.95), []),
+        entry("index-translate-2b", "Index-Translate 2B", .Translation, "IndexTeam/Index-Translate-2B-GGUF", "3a0eca6ce931d88d00614d427ab3ed8ff0743902",
+            "Index-Translate-2B.*.gguf", "Q4_K_M Q2_K Q3_K_S Q3_K_M Q3_K_L IQ4_XS Q4_K_S Q5_K_S Q5_K_M Q6_K Q8_0 F16=f16", "Index-Translate-2B.mmproj-Q8_0.gguf", .Tags, greedy(), []),
+        entry("index-translate-9b", "Index-Translate 9B", .Translation, "IndexTeam/Index-Translate-9B-GGUF", "645939fbab839a656f1bc39975a872bc8ad749f8",
+            "Index-Translate-9B.*.gguf", "Q4_K_M Q2_K Q3_K_S Q3_K_M Q3_K_L IQ4_XS Q4_K_S Q5_K_S Q5_K_M Q6_K Q8_0 F16=f16", "Index-Translate-9B.mmproj-Q8_0.gguf", .Tags, greedy(), []),
+        entry("index-translate-35b-a3b-preview", "Index-Translate 35B A3B Preview", .Translation, "IndexTeam/Index-Translate-35B-A3B-preview-GGUF", "3319ce338363a181c6c20c06b7379063d9baf484",
+            "Index-Translate-35B-A3B-preview.*.gguf", "Q4_K_M Q2_K Q3_K_S Q3_K_M Q3_K_L IQ4_XS Q4_K_S Q5_K_S Q5_K_M Q6_K Q8_0", "Index-Translate-35B-A3B-preview.mmproj-Q8_0.gguf", .Tags, greedy(), []),
+        entry("hy-mt3-1.8b", "Hy-MT3 1.8B", .Translation, "tencent/Hy-MT3-1.8B-GGUF", "02969629feae5b30a9c084179517a5de188f8862",
+            "Hy-MT3-1.8B-*.gguf", "Q4_K_M Q8_0", "", .Plain, Sampling { temperature: .Some(0.7), top_p: .Some(0.6), top_k: .Some(20), repeat_penalty: .Some(1.05) }, []),
+        entry("hy-mt3-7b", "Hy-MT3 7B", .Translation, "tencent/Hy-MT3-7B-GGUF", "4447cb3fa166b0a9b7219fe942a7fa979ac46423",
+            "Hy-MT3-7B-*.gguf", "Q4_K_M IQ2 Q8_0", "", .Plain, Sampling { temperature: .Some(0.7), top_p: .Some(0.6), top_k: .Some(20), repeat_penalty: .Some(1.05) }, []),
+        entry("hy-mt3-30b-a3b", "Hy-MT3 30B A3B", .Translation, "tencent/Hy-MT3-30B-A3B-GGUF", "f42e8581c94e4d1b2259d6171fa199a7fae56edd",
+            "Hy-MT3-30B-A3B-*.gguf", "Q4_K_M IQ2 Q8_0", "", .Plain, Sampling { temperature: .Some(0.7) }, []),
+        entry("plamo-3-translate-0.8b", "PLaMo 3 Translate 0.8B", .Translation, "pfnet/plamo-3-translate-0.8b-GGUF", "7de4409f84a9d70e3a5e87b81e84883d49f77b58",
+            "plamo-3-translate-0.8b-*.gguf", "Q4_K_M Q2_K Q3_K_M Q4_0", "", .Plain, greedy(), []),
+        entry("plamo-3-translate-2b", "PLaMo 3 Translate 2B", .Translation, "pfnet/plamo-3-translate-2b-GGUF", "caf0267797e8a4ae418e7d8c480746be2ea6040c",
+            "plamo-3-translate-2b-*.gguf", "Q4_K_M Q2_K Q3_K_M Q4_0", "", .Plain, greedy(), []),
+        entry("plamo-3-translate-8b", "PLaMo 3 Translate 8B", .Translation, "pfnet/plamo-3-translate-8b-GGUF", "724c63780fbdbd821c86d7b3378a630b10176246",
+            "plamo-3-translate-8b-*.gguf", "Q4_K_M Q2_K Q3_K_M", "", .Plain, greedy(), []),
+        entry("plamo-3-translate-31b", "PLaMo 3 Translate 31B", .Translation, "pfnet/plamo-3-translate-31b-GGUF", "7d170d025221a9301f2eec5e38cb3d2361814339",
+            "plamo-3-translate-31b-*.gguf", "Q4_K_M Q2_K Q3_K_M", "", .Plain, greedy(), []),
+        entry("sakura-14b-v2.0-beta1", "Sakura 14B v2.0 Beta 1", .Translation, "SakuraLLM/Sakura-14B-Qwen3-v2.0beta1-GGUF", "9f7a7de1a1d6a7cba69c8cbc9b8c781b3fe49a7b",
+            "sakura-14b-qwen3-v2.0beta1-*.gguf", "Q4_K_M=q4km IQ4_XS=iq4xs Q6_K=q6k", "", .Sakura, Sampling { temperature: .Some(0.1), top_p: .Some(0.3) }, ["zh-CN"]),
+        entry("paddleocr-vl-1.8-manga", "PaddleOCR-VL 1.8 Manga", .Reading, "mayocream/PaddleOCR-VL-1.8-manga-GGUF", "38104d2df756eb4b6c5846be831dc70ae2322416",
+            "PaddleOCR-VL-1.8-manga-*.gguf", "BF16", "mmproj-PaddleOCR-VL-1.8-manga-BF16.gguf", .Plain, greedy(), []),
+    ]
+}

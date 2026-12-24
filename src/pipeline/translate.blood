@@ -1,0 +1,323 @@
+/// Translation: a turn per page in page order, after a history of the project's earlier pages as they are now, so a fix the
+/// user made to a name is what the model reads next, and closing the project loses nothing. A page is its texts as a JSON
+/// object numbered in reading order, and its answer must keep the keys; one echoing the page before's is asked again without
+/// the history it copied. A text given back unchanged, such as a copyright line or a "!?", is in the target's script already,
+/// so it keeps its own lettering.
+namespace pipeline
+
+@derive(Eq, Show, std.Json) pub struct TranslatorConfig {
+    /// A `vendor/model` reference.
+    pub model: str = "koharu/index-translate-9b"
+    /// A language CLDR names in English, as a BCP 47 tag.
+    pub target: str = "en"
+    /// The user's own instructions to the model, which follow the system prompt as written and can't replace it.
+    pub instructions: str = ""
+    /// Whether the model sees each page beside its texts; one that reads no images goes without it.
+    pub vision: bool = false
+    /// How much the model reasons before it answers; its own default when unset.
+    pub reasoning: Option<llm.Reasoning> = .None
+}
+
+/// The room a language model of this machine gets, in tokens.
+pub const ROOM: i64 = 32768
+
+/// What a translation needs to know of its model. A hosted one that doesn't say its `limit` has none, and nor has one that
+/// may be told what it reads.
+@derive(Copy) pub struct Talker { pub local: bool, pub images: bool, pub limit: Option<i64> }
+
+/// What came of one request to the model.
+pub enum Reply {
+    Answer(llm.Answer)
+    /// The prompt doesn't fit the model's window.
+    TooLong(str)
+    /// The provider blocked the page, or its answer, for its content.
+    Blocked(str)
+    /// The answer doesn't fit what was asked for, though the model was told so.
+    Misfit(str)
+    /// The request failed as it would for any page.
+    Failed(str)
+}
+
+/// A page that got no translations, and whether that's the page's alone.
+@derive(Eq, Show) pub struct Missed { pub alone: bool, pub message: str }
+
+/// An earlier page's texts that have a translation, and those translations as the project has them now.
+struct Exchange { page: scene.Id, texts: Vec<str>, translations: Vec<str>, asked: str, answered: str, tokens: i64 }
+
+/// What a project's translation keeps from one page to the next.
+pub struct Conversation {
+    /// The earliest page the history sends, which moves on only when the model's window fills, so a local model reuses what
+    /// it read last time.
+    from: Option<scene.Id> = .None
+    /// The tokens the model counted for the last request, and the estimate of them, which undercounts Japanese and Chinese.
+    counted: Option<(i64, i64)> = .None
+}
+
+/// A page to translate: each block with its source's language, their texts, the page itself when the model sees it, and the
+/// pages before it.
+pub struct Turn { blocks: Vec<(scene.Id, str)>, texts: Vec<str>, image: Option<Vec<u8>>, history: Vec<Exchange>, config: TranslatorConfig, named: native.Named }
+
+/// The texts of page `id` to translate, or those of its blocks in `only`; `None` when it has none.
+pub fn turn(s: scene.Session, id: scene.Id, only: Option<Vec<scene.Id>>, config: TranslatorConfig, eyes: bool) -> Option<Turn> needs { native.C } fails { scene.Error, native.Failed } {
+    let named = native.named(config.target)?
+    if named.name == "" { fail native.Failed { code: 1, message: "CLDR has no English name for ${named.tag}" } }
+    let .Some(p) = s.project.page(id) else { return .None }
+    let held: Vec<(scene.Id, str)> = []
+    let texts: Vec<str> = []
+    for (block, b) in blocks(p, only) {
+        let t = b.source.content.text()
+        if native.trimmed(t) == "" { continue }
+        held.push((block, b.source.language.clone()))
+        texts.push(t)
+    }
+    if texts.len() == 0 { return .None }
+    let image: Option<Vec<u8>> = .None
+    // A page with no scan, such as a blank one with typed text, goes without its image.
+    if config.vision && eyes && scan(s, id)? is .Some(picture) { image = .Some(sight(picture)) }
+    .Some(Turn { blocks: held, texts, image, history: history(s.project, id, config.target), config: config.clone(), named })
+}
+
+/// The page a model sees: 1280 pixels at most a side, about 1,120 image tokens to Index-Translate, above the 1,024 llama.cpp
+/// asks of Qwen-VL models, where the whole scan took 4,050 and read no better.
+pub fn sight(picture: pix.Grid<pix.Rgb>) -> Vec<u8> { pix.jpeg_of(pix.thumbnail(picture, 1280), 75) }
+
+/// An exchange for each page before `id`, in page order, with a translation into `target`.
+fn history(project: scene.Project, id: scene.Id, target: str) -> Vec<Exchange> needs { native.C } {
+    let out: Vec<Exchange> = []
+    for before in project.order {
+        if before == id { break }
+        let .Some(p) = project.page(before) else { continue }
+        let (texts, translations): (Vec<str>, Vec<str>) = ([], [])
+        for (_, b) in p.blocks() {
+            let .Some(t) = b.translation.get() else { continue }
+            // One typed where the model gave none is undetermined, and the user's own.
+            if t.language != target && t.language != "und" { continue }
+            let (text, translated) = (b.source.content.text(), t.content.text())
+            if native.trimmed(text) == "" || native.trimmed(translated) == "" { continue }
+            texts.push(text)
+            translations.push(translated)
+        }
+        if texts.len() == 0 { continue }
+        let (asked, answered) = (numbered(texts), answer(translations))
+        out.push(Exchange { page: before, texts, translations, asked, answered, tokens: tokens(asked) + tokens(answered) })
+    }
+    out
+}
+
+/// A key for each of `count` texts, numbered from 1 and padded to one width, so they sort in reading order wherever an
+/// object's keys are sorted. The width has a digit to spare, so every key opens with a 0: JavaScript puts a key that reads as
+/// a whole number at the front of an object, and LM Studio would ask for the answer's texts in that order.
+fn keys(count: u64) -> Vec<str> {
+    let width = "$count".len() + 1
+    let out: Vec<str> = []
+    for i in 1..count + 1 {
+        let key = "$i"
+        while key.len() < width { key = "0$key" }
+        out.push(key)
+    }
+    out
+}
+/// A page as a JSON object, a text a line.
+fn numbered(texts: Vec<str>) -> str { "{\n${listed(texts, ",\n", "  ")}\n}" }
+/// An answer as a local model writes one, on one line with the separators its grammar holds it to, so the history never shows
+/// the model an answer laid out as it can't write one.
+fn answer(translations: Vec<str>) -> str { "{${listed(translations, ", ", "")}}" }
+priv fn listed(texts: Vec<str>, between: str, before: str) -> str {
+    let named = keys(texts.len())
+    let out = ""
+    for i in 0..texts.len() {
+        if i > 0 { out.push(between) }
+        out.push("$before${std.json.encode(named[i])}: ${std.json.encode(texts[i])}")
+    }
+    out
+}
+
+/// rig's estimate of a text's tokens, and of an image's.
+priv fn tokens(text: str) -> i64 { (text.len().to_i64() + 3) / 4 }
+priv const IMAGE_TOKENS: i64 = 1200
+
+/// An estimate as the model counts, by how the last request's count compares with the estimate of it.
+priv fn Conversation.scaled(c: Conversation, estimate: i64) -> i64 { if c.counted is .Some((counted, estimated)) { estimate * counted / estimated } else { estimate } }
+
+/// The first of `history` to send beside what's estimated at `asked` tokens: where it started last time, while that leaves the
+/// model's reserve free; otherwise, or before anything was counted, as many exchanges as a compaction keeps of a conversation.
+fn Conversation.window(c: Conversation, history: Vec<Exchange>, asked: i64, limit: Option<i64>) -> u64 {
+    let start: u64 = 0
+    if c.from is .Some(from) { for i in 0..history.len() { if history[i].page == from { start = i } } }
+    let .Some(limit) = limit else { return start }
+    if c.counted is .Some(_) && c.scaled(weight(history, start) + asked) <= limit - std.num.min(16384i64, limit / 4) { return start }
+    while start < history.len() && c.scaled(weight(history, start)) > std.num.min(20000i64, limit / 4) { start += 1 }
+    start
+}
+priv fn weight(history: Vec<Exchange>, from: u64) -> i64 {
+    let sum: i64 = 0
+    for i in from..history.len() { sum += history[i].tokens }
+    sum
+}
+
+/// An answer to a page: its translations, what the model counted for the request, and where the history it sent starts.
+priv struct Got { translations: Vec<str>, counted: i64, from: u64 }
+/// Why a page got no answer it can take.
+@derive(Copy, Eq) priv enum Refusal { Blocked, TooLong, CutOff, Misfit, Blank, Other }
+priv struct Refused { why: Refusal, message: str }
+
+/// The page's translations, asked after as much of its history as `c` finds room for.
+pub fn Turn.take(t: Turn, mut c: Conversation, model: Talker, ask: llm.Request -> Reply) -> Vec<str> needs { native.C } fails { Missed } {
+    let asked = tokens(t.system()) + tokens(numbered(t.texts)) + (if t.image is .Some(_) { IMAGE_TOKENS } else { 0 })
+    let from = c.window(t.history, asked, model.limit)
+    let got = t.asked(model, from, ask)?
+    // A small model can answer a page with its answer to the page before, word for word, as Index-Translate 2B did on one of
+    // 16 Blue Archive pages; without that answer to copy, it reads the page.
+    if t.echoes(got.translations) { got = t.asked(model, t.history.len(), ask)? }
+    // A window halved for room moves on; one left out for what it holds doesn't.
+    let first = if got.from < t.history.len() { got.from } else { from }
+    c.from = if first < t.history.len() { .Some(t.history[first].page) } else { .None }
+    if got.counted > 0 { c.counted = .Some((got.counted, std.num.max(asked + weight(t.history, got.from), 1i64))) }
+    got.translations
+}
+
+/// Index-Translate's structured-data template in English, as bilibili/Index-Translate's `docs/prompts.md` gives it
+/// (93ac63774d1c6939aec05e6f0f191bf90f225365, Apache-2.0), then the user's instructions as they wrote them.
+fn Turn.system(t: Turn) -> str needs { native.C } {
+    let own = native.trimmed(t.config.instructions)
+    let out = "Translate the manga text in each message into ${t.named.name}. Each message is a page's texts as a JSON object, numbered in reading order: translate only the values, and never alter the structure or the keys. Output only the translated JSON, without any explanation."
+    if own != "" { out.push("\n\n$own") }
+    out
+}
+
+/// The answer after the history from `from` on, asked again in each way that may help when it got none.
+priv fn Turn.asked(t: Turn, model: Talker, from: u64, ask: llm.Request -> Reply) -> Got needs { native.C } fails { Missed } {
+    let missed = try { return t.request(from, .None, ask)? } catch { e => e }
+    for (from, temperature) in remedies(missed.why, model, from, t.history.len()) {
+        missed = try { return t.request(from, temperature, ask)? } catch { e => e }
+    }
+    fail Missed { alone: missed.why != .Other, message: missed.message }
+}
+
+/// How a page that got no answer after `n` exchanges less the first `from`, for `why`, is asked again, in turn.
+priv fn remedies(why: Refusal, model: Talker, from: u64, n: u64) -> Vec<(u64, Option<f64>)> {
+    // A local model decodes greedily or close to it, and would answer the same way, such as one that kept repeating itself.
+    // OpenAI's Whisper falls back so (`decode_with_fallback`, whisper/transcribe.py at 86098128).
+    if model.local && (why == .CutOff || why == .Blank) { return [(from, .Some(0.4)), (from, .Some(0.8))] }
+    // A hosted model samples, so it can fill every text the next time.
+    if why == .Blank { return [(from, .None)] }
+    if from == n { return [] }
+    // The history may be what's blocked.
+    if why == .Blocked { return [(n, .None)] }
+    // A model that doesn't say its window cuts an answer off at its end.
+    if why == .TooLong || why == .CutOff && model.limit is .None { return [(from + (n - from + 1) / 2, .None)] }
+    []
+}
+
+priv fn Turn.request(t: Turn, from: u64, temperature: Option<f64>, ask: llm.Request -> Reply) -> Got needs { native.C } fails { Refused } {
+    let messages: Vec<llm.Message> = [llm.Message { role: .System, text: t.system() }]
+    for i in from..t.history.len() {
+        messages.push(llm.Message { role: .User, text: t.history[i].asked.clone() })
+        messages.push(llm.Message { role: .Model, text: t.history[i].answered.clone() })
+    }
+    let page = numbered(t.texts)
+    let images: Vec<Vec<u8>> = []
+    if t.image is .Some(own) { images.push(own.clone()) }
+    messages.push(llm.Message { role: .User, text: if images.len() > 0 { "${llm.image_mark()}$page" } else { page } })
+    let own = keys(t.texts.len())
+    let request = llm.Request { messages, images, temperature, reasoning: t.config.reasoning, keys: own.clone(), target: t.named.bare.clone() }
+    match ask(request) {
+        .Answer(a) => {
+            let read = if json_in(a.text) is .Some(v) { v } else {
+                if a.end is .CutOff { fail Refused { why: .CutOff, message: "the model's answer ran on too long and was cut off" } }
+                fail Refused { why: .Blank, message: "the answer isn't a JSON object" }
+            }
+            Got { translations: answers(read, own)?, counted: a.prompt_tokens, from }
+        }
+        .TooLong(m) => fail Refused { why: .TooLong, message: m.clone() }
+        .Blocked(m) => fail Refused { why: .Blocked, message: m.clone() }
+        .Misfit(m) => fail Refused { why: .Misfit, message: m.clone() }
+        .Failed(m) => fail Refused { why: .Other, message: m.clone() }
+    }
+}
+
+/// The JSON a text holds: all of it, or the value at its first `{` or `[`, which prose or a code fence can go around.
+fn json_in(text: str) -> Option<std.json.Value> {
+    let bytes: [u8] = text
+    if (try std.json.decode_value_bytes(bytes, 64)) is .Ok(v) { return .Some(v) }
+    let (depth, quoted, start): (i64, bool, Option<u64>) = (0, false, .None)
+    let at: u64 = 0
+    while at < bytes.len {
+        let c = bytes[at]
+        at += 1
+        if quoted {
+            if c == 0x5c { at += 1 } else if c == 0x22 { quoted = false }
+            continue
+        }
+        if c == '{' || c == '[' {
+            if start is .None { start = .Some(at - 1) }
+            depth += 1
+        } else if start is .Some(from) {
+            if c == 0x22 { quoted = true }
+            if c == '}' || c == ']' { depth -= 1 }
+            if depth == 0 { return (try std.json.decode_value_bytes(bytes[from..at], 64)).ok() }
+        }
+    }
+    .None
+}
+
+/// The translation for each of `keys` in `read`, which must hold exactly those, each a text that isn't blank. A sentence split
+/// over balloons can end in fewer of them in the target, and leave the last with nothing.
+fn answers(read: std.json.Value, keys: Vec<str>) -> Vec<str> needs { native.C } fails { Refused } {
+    let .Object { .. } = read else { fail unfit("the answer isn't a JSON object") }
+    let out: Vec<str> = []
+    for key in keys {
+        let .Ok(value) = try read.get(key) else { fail unfit("the answer leaves text $key out") }
+        let .Str(text) = value else { fail unfit("the answer for text $key isn't text") }
+        let text = native.trimmed(text)
+        if text == "" { fail unfit("the answer leaves text $key blank") }
+        out.push(text)
+    }
+    if read.len() != keys.len() { fail unfit("the answer has texts the page doesn't") }
+    out
+}
+priv fn unfit(message: str) -> Refused { Refused { why: .Blank, message: message.clone() } }
+
+/// Whether `translations` repeat the last page's, in order, for at least two texts and half of them, though the texts differ.
+priv fn Turn.echoes(t: Turn, translations: Vec<str>) -> bool {
+    if t.history.len() == 0 { return false }
+    let last = t.history[t.history.len() - 1]
+    let same: u64 = 0
+    for i in 0..std.num.min(translations.len(), last.translations.len()) { if translations[i] == last.translations[i] { same += 1 } }
+    last.texts != t.texts && same >= 2 && 2 * same >= translations.len()
+}
+
+/// Whether `text` is a block's source given back: its clean-up would erase the lettering for the translation to redraw it in
+/// another hand.
+priv fn unchanged(b: scene.Block, text: str) -> bool needs { native.C } { native.trimmed(text) == native.trimmed(b.source.content.text()) }
+
+/// The ops writing `translations`, one for each of the turn's texts, placed on page `id` as it is now.
+pub fn Turn.ops(t: Turn, mut lib: page.Library, project: scene.Project, id: scene.Id, translations: Vec<str>) -> Vec<scene.Op> needs { native.C } fails { scene.Error, native.Failed } {
+    let .Some(p) = project.page(id) else { return [] }
+    let ops: Vec<scene.Op> = []
+    let texts: Vec<(scene.Id, str)> = []
+    for i in 0..t.blocks.len() {
+        if writable(p, t.blocks[i].0) is .Some(b) && !unchanged(b, translations[i]) { texts.push((t.blocks[i].0, translations[i].clone())) }
+    }
+    let placed = place(mut lib, project, id, texts, t.config.target)?
+    for i in 0..t.blocks.len() {
+        let (block, source) = t.blocks[i]
+        let .Some(b) = writable(p, block) else { continue }
+        let layer = block.text()
+        if unchanged(b, translations[i]) {
+            ops.push(scene.Op.UpdateLayer { layer: layer.clone(), patch: scene.value_of("{\"translation\":null,\"cleanup\":{\"visible\":false}}") })
+            continue
+        }
+        for (own, patch) in placed {
+            if own != block { continue }
+            ops.push(scene.Op.SetText { layer: layer.clone(), text: translations[i].clone() })
+            ops.push(scene.Op.UpdateLayer { layer: layer.clone(), patch: patch.clone() })
+            ops.push(scene.Op.UpdateLayer { layer: layer.clone(), patch: scene.value_of("{\"translation\":{\"language\":${std.json.encode(t.config.target)}},\"cleanup\":{\"visible\":true}}") })
+            let parameters = std.json.object()
+            parameters.push("sourceLanguage", text(source))
+            parameters.push("targetLanguage", text(t.config.target))
+            ops.push(scene.Op.SetAttribute { layer: layer.clone(), space: "c2pa", key: "translation", value: action("c2pa.translated", t.config.model, .Some(parameters.finish())) })
+        }
+    }
+    ops
+}

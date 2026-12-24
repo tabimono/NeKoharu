@@ -1,0 +1,34 @@
+namespace llm
+
+priv fn fits(f: Form, text: str) -> bool { if f.after_all(Spot {}, text) is .Some(s) { f.done(s) } else { false } }
+
+test "an answer is its keys in order, each with a text" {
+    let f = Form.of(["01", "02"])
+    assert fits(f, "{\"01\": \"One\", \"02\": \"猫 🐈\\n\\\"\\u001f\"}")
+    assert !fits(f, "{\"01\": \"One\"}")
+    assert !fits(f, "{\"01\":\"One\", \"02\": \"\"}")
+    assert !fits(f, "{\"02\": \"One\", \"01\": \"\"}")
+    assert !fits(f, "{\"01\": \"One\n\", \"02\": \"\"}")
+    assert !fits(f, "{\"01\": \"\\u0041\", \"02\": \"\"}")
+}
+
+test "the bytes of a character can come in several tokens" {
+    let all: [u8] = "aé猫🐈"
+    assert whole(all) is .Some(10)
+    assert whole(all[0..8]) is .Some(6)
+    let wrong: [u8; 2] = [0xc3, 0x28]
+    assert whole(wrong) is .None
+}
+
+test "a pattern that keeps coming ends a reply" {
+    assert repeats([i % 3 for i in 0..200i32])
+    assert !repeats([i for i in 0..200i32])
+    assert !repeats([7 for _ in 0..127i32])
+}
+
+test "sizes name their files" {
+    let .Some(e) = entry_of("qwen4-35b-a3b") else { fail std.NotFound {} }
+    let .Some(q) = e.quantization("IQ1_M") else { fail std.NotFound {} }
+    assert q.name == "IQ1 M" && q.files[1] == "UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-00002-of-00002.gguf"
+    assert models().len() == 42
+}

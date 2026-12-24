@@ -34,7 +34,8 @@ pub fn Request.error(q: Request) -> str needs { C } { std.text.from_utf8_lossy(b
 pub fn Request.header(q: Request, name: str) -> Option<str> needs { C } {
     let found: Option<str> = .None
     for line in std.text.from_utf8_lossy(bytes_of(C.net_headers(q.handle))).split("\n") {
-        if (try line.split_once(":")).ok() is .Some((own, value)) && own.trim().lower() == name.lower() { found = .Some(value.trim().to_owned()) }
+        let .Ok(parts) = (try line.split_once(":")) else { continue }
+        if parts.before.trim().lower() == name.lower() { found = .Some(parts.after.trim()) }
     }
     found
 }

@@ -1,0 +1,410 @@
+/// A model of Koharu's own: its file loaded to fit the device's free memory, and one conversation at a time in it. It keeps
+/// what it decoded after a reply, and the next prompt reuses the prefix they share, as llama-server's slots do. A recurrent
+/// or hybrid model's state can't be cut back to that prefix, nor a sliding window to one it has moved past, so a checkpoint
+/// of that state is kept just short of each prompt's end to go back to.
+namespace llm
+
+/// A model's files on disk, and its device by ggml's own list.
+pub struct Files { pub model: str, pub projector: str, pub device: i32 }
+
+/// The free device memory a load leaves, and the least context it's fitted down to: llama.cpp's defaults for `--fit`.
+const MARGIN: i64 = 1073741824
+const MIN_CONTEXT: i64 = 4096
+/// Only instructions and history are worth sharing; a shorter common prefix is the chat template's header.
+const MIN_SHARED: u64 = 64
+/// How far short of a prompt's end a checkpoint is taken at least: past the chat template's generation prompt, which the next
+/// turn renders otherwise, as Qwen3.5's empty think block that history leaves out.
+const CHECKPOINT_BACK: u64 = 16
+
+pub struct Local {
+    entry: Entry
+    m: native.Gguf
+    template: Template
+    /// The most tokens a request can hold, prompt and answer together.
+    pub context: i64
+    pub images: bool
+    batch: u64
+    recurrent: bool
+    window: u64
+    /// What it holds from position 0: its tokens up to its first image, which they stop being a record of.
+    held: Vec<i32> = []
+    /// How many of them the checkpoint is after; 0 without one.
+    checkpoint: u64 = 0
+    words: Option<Words> = .None
+}
+
+/// A prompt longer than the model's context.
+@derive(Eq, Show) pub struct TooLong { pub message: str }
+
+/// One request: what was said so far, and how it's answered.
+pub struct Request {
+    pub messages: Vec<Message>
+    /// Each image, a JPEG or PNG file, in the order of their places in the messages.
+    pub images: Vec<Vec<u8>> = []
+    /// Settings in place of the model's own.
+    pub temperature: Option<f64> = .None
+    pub reasoning: Option<Reasoning> = .None
+    /// The keys of the JSON object the answer is held to; none for any answer.
+    pub keys: Vec<str> = []
+    /// The language it's asked for, as a translation model's template reads `target_lang`.
+    pub target: str = ""
+}
+
+@derive(Copy, Eq, Show) pub enum End { Done, CutOff, Stopped }
+@derive(Show) pub struct Answer { pub text: str, pub reasoning: str, pub end: End, pub prompt_tokens: i64, pub output_tokens: i64 }
+
+/// What marks an image's place in a message.
+pub fn image_mark() -> str { MARKER }
+
+/// Loads the model with room for up to `context` tokens. Fit measures from the model's trained context, reduces that, then
+/// moves layers to system memory. It counts the model and a plain context, not the projector, the drafter's context, or an
+/// uncausal projector's larger micro-batch, so a context that leaves less than the margin free is made again with fewer
+/// tokens, the shortfall's share of what it took. The CPU's share runs on a thread per core up to 8: each token of a reply
+/// reads every weight, so more of them only compete for the same memory.
+pub fn load(entry: Entry, files: Files, context: i64) -> Local needs { native.Llama, native.C, std.sys.Fs } fails { native.Failed, std.sys.IoError } {
+    let batch = std.num.min(context, 2048i64)
+    let eyes: i64 = if files.projector == "" { 0 } else { std.sys.Fs.stat(files.projector)?.len.to_i64() }
+    let least = std.num.min(MIN_CONTEXT, context)
+    let (m, fitted) = native.gguf_load(files.model, files.device, MARGIN + eyes, least.to_i32(), batch.to_i32(), std.num.min(batch, 512i64).to_i32(), std.num.min(native.cores(), 8i32))?
+    try { settled(entry, files, m, std.num.min(fitted, context))? } catch {
+        native.Failed { code, message } => {
+            m.close()
+            fail native.Failed { code, message }
+        }
+    }
+}
+priv fn settled(entry: Entry, files: Files, m: native.Gguf, context: i64) -> Local needs { native.Llama, native.C } fails { native.Failed } {
+    if context <= 0 { fail native.Failed { code: 1, message: "the model got no context" } }
+    let facts = m.facts()?
+    let source = if entry.markup.template() == "" { facts.template.clone() } else { entry.markup.template() }
+    if source == "" { fail native.Failed { code: 1, message: "the GGUF has no chat template" } }
+    // An image decoded with non-causal attention must fit in one micro-batch.
+    let uncausal = files.projector != "" && m.projector(files.projector)?
+    let drafts = m.drafts(files.model)
+    let least = std.num.min(MIN_CONTEXT, context)
+    let before = native.free_memory(files.device)
+    let own = context
+    while true {
+        let batch = std.num.min(own, 2048i64)
+        m.context(own.to_i32(), batch.to_i32(), (if uncausal { batch } else { std.num.min(batch, 512i64) }).to_i32(), drafts)?
+        let free = native.free_memory(files.device)
+        let short = std.num.max(MARGIN - free, 0i64)
+        if short == 0 || own <= least { break }
+        let took = std.num.max(before - free, 1i64)
+        own = std.num.max(own * std.num.max(took - short, 0i64) / took, least)
+    }
+    Local {
+        entry: entry.clone(), m, template: Template.of(source, facts), context: own, images: files.projector != "",
+        batch: std.num.min(own, 2048i64).to_u64(), recurrent: facts.recurrent, window: facts.window.to_u64()
+    }
+}
+pub fn Local.close(move l: Local) needs { native.Llama } { l.m.close() }
+
+/// The prompt a request makes, and the reasoning its answer comes after when its form holds only past that.
+priv fn Local.prompt(l: Local, q: Request) -> (str, Option<Markers>) needs { native.Llama, native.C } fails { native.Failed } {
+    let markup = l.entry.markup
+    let thinks = if q.reasoning is .Some(r) { r != .Off } else { false }
+    if thinks && markup.reasoning() is .None { fail native.Failed { code: 1, message: "this local model doesn't reason" } }
+    let held = q.keys.len() > 0
+    let text = l.template.write(Asked { messages: q.messages.clone(), thinking: thinks, effort: markup.effort(if thinks { q.reasoning } else { .None }), target: q.target.clone(), image: markup.image() })?
+    // A form holds no heading, so the prompt says whom the reply is to.
+    if markup.headings() is .Some(headings) { text.push(if thinks && held { headings.0 } else if thinks { "" } else { headings.1 }) }
+    (text, if thinks { markup.reasoning() } else { .None })
+}
+/// The prompt a request makes.
+pub fn Local.written(l: Local, q: Request) -> str needs { native.Llama, native.C } fails { native.Failed } { l.prompt(q)?.0 }
+
+/// How a reply picks its tokens. Greedy and held to a form, the likeliest token goes when the form allows it, and the whole
+/// vocabulary is looked through only when it doesn't, which picks the same.
+struct Picker { sampler: Option<native.Sampler>, form: Option<Form>, spot: Spot = Spot {} }
+priv fn Local.picker(l: Local, s: Sampling, form: Option<Form>, history: Vec<i32>) -> Picker needs { native.Llama } {
+    let (repeat, frequency, presence) = (s.repeat_penalty ?? 1.0, s.frequency_penalty ?? 0.0, s.presence_penalty ?? 0.0)
+    let temperature = s.temperature ?? 1.0
+    if form is .Some(_) && temperature == 0.0 && repeat == 1.0 && frequency == 0.0 && presence == 0.0 { return Picker { sampler: .None, form: form.clone() } }
+    // llama.cpp's own window for the penalties.
+    let sampler = l.m.sampler(native.SamplerSettings {
+        last: s.repeat_last ?? 64, repeat, frequency, presence, temperature: temperature.to_f32(), top_k: s.top_k ?? -1,
+        top_p: (s.top_p ?? -1.0).to_f32(), min_p: s.min_p ?? -1.0, seed: s.seed ?? -1
+    })
+    sampler.accept(history)
+    Picker { sampler: .Some(sampler), form: form.clone() }
+}
+priv fn Picker.close(p: Picker) needs { native.Llama } { if p.sampler is .Some(s) { s.close() } }
+priv fn Local.pick(l: Local, mut p: Picker, index: i32) -> i32 needs { native.Llama } fails { native.Failed } {
+    let .Some(form) = p.form.clone() else {
+        let .Some(sampler) = p.sampler else { return l.m.best(index, []) }
+        return l.m.sample(sampler, index, [])
+    }
+    let .Some(words) = l.words else { fail native.Failed { code: 1, message: "the vocabulary isn't read" } }
+    let token: i32 = -1
+    if p.sampler is .Some(sampler) { token = l.m.sample(sampler, index, words.mask(form, p.spot)) } else {
+        token = l.m.best(index, [])
+        if words.after(form, p.spot, token.to_u64()) is .None { token = l.m.best(index, words.mask(form, p.spot)) }
+    }
+    if token < 0 { fail native.Failed { code: 1, message: "no token fits the answer's form" } }
+    if words.after(form, p.spot, token.to_u64()) is .Some(next) { p.spot = next }
+    token
+}
+
+/// A reply on its way: its picks, the reasoning still open, and what it said.
+struct Reply {
+    /// Its answer's picks, and until its reasoning ends, that's.
+    pickers: Vec<Picker>
+    /// What its reasoning opens with until it has, and what closes it; the reply's last bytes, to find them across tokens.
+    open: str
+    close: str
+    tail: Vec<u8>
+    /// The token picked last, decoded at `position` next.
+    next: i32 = 0
+    position: i32
+    tokens: Vec<i32> = []
+    /// The bytes of a character whose last token hasn't come yet.
+    pending: Vec<u8> = []
+    text: str = ""
+    limit: u64
+    prompt_tokens: u64
+    /// Whether `held` records its tokens: not past an image.
+    tracked: bool
+}
+
+/// The next token: until the reasoning closes, by its picks. Reasoning the prompt didn't open comes only at the reply's start,
+/// so a reply whose first text past whitespace can't open it is answer from that token on.
+priv fn Local.next(l: Local, mut r: Reply, index: i32) -> i32 needs { native.Llama, native.C } fails { native.Failed } {
+    if r.pickers.len() == 1 { return l.pick(mut r.pickers[0], index)? }
+    let token = l.pick(mut r.pickers[1], index)?
+    r.tail.append_copy(l.m.piece(token)?)
+    if r.open != "" {
+        let space: u64 = 0
+        while space < r.tail.len() && (r.tail[space] == 0x20 || (r.tail[space] >= 9 && r.tail[space] <= 13 && r.tail[space] != 11)) { space += 1 }
+        r.tail = r.tail[space..r.tail.len()].to_vec()
+        let .Some(open) = opens(r.open, r.tail) else { return token }
+        if !open {
+            r.answer()
+            return l.pick(mut r.pickers[0], index)?
+        }
+        r.open = ""
+    }
+    let done = std.bytes.ends_with(r.tail, r.close)
+    if r.tail.len() > 2 * r.close.len() { r.tail = r.tail[r.tail.len() - r.close.len()..r.tail.len()].to_vec() }
+    if done { r.answer() }
+    token
+}
+priv fn Reply.answer(mut r: Reply) needs { native.Llama } {
+    r.pickers[1].close()
+    r.pickers.truncate(1)
+}
+
+/// Asks the model. `on` gets each piece of the reply as it comes, and between steps an empty one, and says whether to go on.
+pub fn Local.ask(mut l: Local, q: Request, on: str -> bool) -> Answer needs { native.Llama, native.C } fails { native.Failed, TooLong } {
+    let (prompt, after) = l.prompt(q)?
+    let split: u64 = if q.images.len() == 0 { prompt.len() } else { (try prompt.find(MARKER)).ok() ?? prompt.len() }
+    if q.images.len() > 0 && split == prompt.len() { fail native.Failed { code: 1, message: "the model's chat template left out the request's image" } }
+    let head = l.m.tokens(prompt[0..split].clone())?
+    let (seen, seen_text): (i64, Vec<i32>) = if q.images.len() > 0 { l.m.images(prompt[split..prompt.len()].clone(), q.images)? } else { (0, []) }
+    // Each token takes a cell of the cache, and an image's tokens outnumber the positions M-RoPE gives it, so a prompt is held
+    // to its tokens, as llama-server holds it.
+    let total = head.len().to_i64() + seen
+    if total == 0 { fail native.Failed { code: 1, message: "the prompt is empty" } }
+    if total >= l.context { fail TooLong { message: "the prompt is too long: it takes $total tokens, and the model has ${l.context} for each request" } }
+    try { l.replied(q, prompt, after, head, q.images.len() > 0, seen_text, total, on)? } catch {
+        native.Failed { code, message } => {
+            l.forget()
+            fail native.Failed { code, message }
+        }
+    }
+}
+
+priv fn Local.replied(mut l: Local, q: Request, prompt: str, after: Option<Markers>, head: Vec<i32>, images: bool, seen: Vec<i32>, total: i64, on: str -> bool) -> Answer needs { native.Llama, native.C } fails { native.Failed } {
+    let stopped = Answer { text: "", reasoning: "", end: .Stopped, prompt_tokens: total, output_tokens: 0 }
+    let from = l.place(head, !images)?
+    // On a micro-batch boundary from position 0, so every token decodes in the micro-batch it would with the whole prompt
+    // decoded at once, and a recurrent model's logits come out the same.
+    let ubatch = l.m.ubatch().to_u64()
+    let mark = (if head.len() > CHECKPOINT_BACK { head.len() - CHECKPOINT_BACK } else { 0 }) / ubatch * ubatch
+    if (l.recurrent || l.window > 0) && mark > from && mark >= MIN_SHARED {
+        if !l.feed(head, from, mark, false, on)? { return stopped }
+        if !l.m.keep() { fail native.Failed { code: 1, message: "couldn't save a checkpoint" } }
+        l.checkpoint = mark
+        from = mark
+    }
+    if !l.feed(head, from, head.len(), !images, on)? { return stopped }
+    let position = head.len().to_i32()
+    if images {
+        if !on("") { return stopped }
+        position = l.m.look(position, l.batch.to_i32())?
+    }
+    let history = head.clone()
+    history.append_copy(seen)
+    // A prompt with images, decoded as embeddings the drafter doesn't take, isn't drafted for.
+    if l.m.drafting() && !images { l.m.draft_begin(history)? }
+    let settings = l.entry.sampling.clone()
+    if q.temperature is .Some(t) { settings.temperature = .Some(t) }
+    let form: Option<Form> = if q.keys.len() > 0 { .Some(Form.of(q.keys)) } else { .None }
+    if q.keys.len() > 0 && l.words is .None {
+        let (texts, starts, ends) = l.m.pieces()?
+        l.words = .Some(Words.of(texts, starts, ends))
+    }
+    let r = Reply {
+        pickers: [l.picker(settings, form, history)], open: "", close: "", tail: [], position,
+        limit: (settings.max_tokens ?? l.context / 4).to_u64(), prompt_tokens: total.to_u64(), tracked: !images
+    }
+    if form is .Some(_) && after is .Some(own) {
+        r.pickers.push(l.picker(settings, .None, history))
+        r.close = own.close.clone()
+        if !opened(own.open, prompt) { r.open = own.open.clone() }
+    }
+    let end = try { l.run(mut r, on)? } catch {
+        native.Failed { code, message } => {
+            for p in r.pickers { p.close() }
+            fail native.Failed { code, message }
+        }
+    }
+    for p in r.pickers { p.close() }
+    let (reasoning, text) = if after is .Some(own) { parted(own, r.text, opened(own.open, prompt), form is .Some(_)) } else { ("", r.text.clone()) }
+    Answer { text, reasoning, end, prompt_tokens: total, output_tokens: r.tokens.len().to_i64() }
+}
+/// A reply's reasoning and its answer, without the white space a marker leaves, or before an answer held to keys.
+priv fn parted(m: Markers, text: str, open: bool, held: bool) -> (str, str) needs { native.C } {
+    let from: u64 = 0
+    if !open {
+        if !text.trim_start().starts_with(m.open) { return ("", if held { native.trimmed_start(text) } else { text.clone() }) }
+        from = text.len() - text.trim_start().len() + m.open.len()
+    }
+    let rest = text[from..text.len()].clone()
+    if (try rest.split_once(m.close)) is .Ok(both) { (native.trimmed_start(both.before.clone()), native.trimmed_start(both.after.clone())) } else { (native.trimmed_start(rest), "") }
+}
+
+priv fn Local.run(mut l: Local, mut r: Reply, on: str -> bool) -> End needs { native.Llama, native.C } fails { native.Failed } {
+    let first = l.next(mut r, -1)?
+    let end = l.take(mut r, first, on)?
+    while end is .None {
+        if !on("") { return .Stopped }
+        if l.m.drafting() && r.tracked {
+            end = l.drafted(mut r, on)?
+            continue
+        }
+        // Past an image, which the drafter didn't take, it skips the steps.
+        l.m.decode([r.next], r.position, .Each, false)?
+        if r.tracked { l.held.push(r.next) }
+        r.position += 1
+        let token = l.next(mut r, 0)?
+        end = l.take(mut r, token, on)?
+    }
+    end ?? .Done
+}
+
+/// Adds `token` to the reply, whose end it can be.
+priv fn Local.take(l: Local, mut r: Reply, token: i32, on: str -> bool) -> Option<End> needs { native.Llama, native.C } fails { native.Failed } {
+    if l.m.ends(token) {
+        if r.pending.len() > 0 { fail native.Failed { code: 1, message: "the answer ends inside a UTF-8 character" } }
+        return .Some(.Done)
+    }
+    r.tokens.push(token)
+    r.pending.append_copy(l.m.piece(token)?)
+    let .Some(n) = whole(r.pending) else { fail native.Failed { code: 1, message: "the model wrote bytes that aren't UTF-8" } }
+    if n > 0 {
+        let text = std.text.from_utf8_lossy(r.pending[0..n])
+        r.pending = r.pending[n..r.pending.len()].to_vec()
+        r.text.push(text)
+        if !on(text) { return .Some(.Stopped) }
+    }
+    r.next = token
+    if r.tokens.len() >= r.limit || r.prompt_tokens + r.tokens.len() > l.context.to_u64() || repeats(r.tokens) { .Some(.CutOff) } else { .None }
+}
+
+/// Decodes the reply's next token with what the drafter guesses follows it, and keeps the guesses its own picks agree with,
+/// then its pick after them, so the reply is the one decoding a token at a time picks.
+priv fn Local.drafted(mut l: Local, mut r: Reply, on: str -> bool) -> Option<End> needs { native.Llama, native.C } fails { native.Failed } {
+    let draft = l.m.draft(r.position, r.next, l.held)?
+    let guessed = draft.len() > 0
+    // The guesses leave its cache, where drafting decoded them, before the target's batch comes in at their positions.
+    if !l.m.cut(r.position, false) { fail native.Failed { code: 1, message: "couldn't take the draft out of the drafter's cache" } }
+    draft.truncate(std.num.max(l.context - r.position.to_i64() - 1, 0i64).to_u64())
+    let batch: Vec<i32> = [r.next]
+    batch.append_copy(draft)
+    l.m.decode(batch, r.position, .Each, true)?
+    let picked: Vec<i32> = []
+    for i in 0..batch.len() {
+        let token = l.next(mut r, i.to_i32())?
+        picked.push(token)
+        if i == draft.len() || draft[i] != token { break }
+    }
+    let accepted = picked.len() - 1
+    if guessed { l.m.draft_accept(accepted.to_i32())? }
+    if accepted < draft.len() && !l.m.cut(r.position + 1 + accepted.to_i32(), true) { fail native.Failed { code: 1, message: "couldn't take back the rejected draft tokens" } }
+    l.held.push(r.next)
+    for i in 0..accepted { l.held.push(draft[i]) }
+    let start = r.position
+    for i in 0..picked.len() {
+        r.position = start + 1 + i.to_i32()
+        if l.take(mut r, picked[i], on)? is .Some(end) { return .Some(end) }
+    }
+    .None
+}
+
+/// Decodes the prompt's tokens `from` up to `to`, in batches, with logits for its last when `logits` is set; whether the
+/// request goes on.
+priv fn Local.feed(mut l: Local, head: Vec<i32>, from: u64, to: u64, logits: bool, on: str -> bool) -> bool needs { native.Llama, native.C } fails { native.Failed } {
+    let at = from
+    while at < to {
+        if !on("") { return false }
+        let end = std.num.min(at + l.batch, to)
+        l.m.decode(head[at..end], at.to_i32(), if logits && end == head.len() { native.Logits.Last } else { native.Logits.None }, true)?
+        for i in at..end { l.held.push(head[i]) }
+        at = end
+    }
+    true
+}
+
+/// Cuts what's held back to the prefix `head` shares with it, or to the checkpoint before that, or to nothing; how many tokens
+/// are left. With `logits` the head's last token is left to decode again, as they come from it.
+priv fn Local.place(mut l: Local, head: Vec<i32>, logits: bool) -> u64 needs { native.Llama, native.C } fails { native.Failed } {
+    let common: u64 = 0
+    while common < head.len() && common < l.held.len() && l.held[common] == head[common] { common += 1 }
+    if logits { common = std.num.min(common, head.len() - 1) }
+    if common < MIN_SHARED {
+        l.forget()
+        return 0
+    }
+    let kept = common
+    // Cutting back doesn't say whether the sliding window the tokens end in is still there: a cache drops positions as its
+    // window passes them.
+    if !(l.m.cut(common.to_i32(), true) && (l.window == 0 || l.holds_window(common))) {
+        let at = l.checkpoint
+        if at < MIN_SHARED || at > common || !l.m.go_back() || !l.m.cut(at.to_i32(), true) {
+            l.forget()
+            return 0
+        }
+        kept = at
+    }
+    l.held.truncate(kept)
+    if l.checkpoint > kept { l.checkpoint = 0 }
+    kept
+}
+priv fn Local.holds_window(l: Local, common: u64) -> bool needs { native.Llama } {
+    let start: i32 = if common > l.window { (common - l.window).to_i32() } else { 0 }
+    let first = l.m.first_held()
+    first >= 0 && first <= start
+}
+priv fn Local.forget(mut l: Local) needs { native.Llama } {
+    let _ = l.m.cut(-1, true)
+    l.held.clear()
+    l.checkpoint = 0
+}
+
+/// Whether `reply` ends in one pattern over and over, as vLLM finds one (`check_sequence_repetition`,
+/// vllm/v1/core/sched/utils.py at 85a084c). A scream or a row of dots repeats too, but not for 128 tokens.
+fn repeats(reply: Vec<i32>) -> bool {
+    for pattern in 1..129u64 {
+        let length = std.num.max(4 * pattern, 128u64)
+        if reply.len() < length { continue }
+        let start = reply.len() - length
+        let same = true
+        for i in start..reply.len() - pattern { if reply[i + pattern] != reply[i] {
+            same = false
+            break
+        } }
+        if same { return true }
+    }
+    false
+}

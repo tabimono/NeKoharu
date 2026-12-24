@@ -1,0 +1,253 @@
+/// A page shrunk and written as a JPEG, to the byte as the `image` crate 0.25.10 does it, which the reference shows models its
+/// pages with and exports by. https://github.com/image-rs/image/tree/v0.25.10/src
+namespace pix
+
+/// `g` within `side` pixels a side, each pixel the mean of those under it (`thumbnail`, imageops/sample.rs). It grows a
+/// smaller one too, as that does.
+pub fn thumbnail(g: Grid<Rgb>, side: u64) -> Grid<Rgb> {
+    let ratio = std.num.min(side.to_f64() / g.w.to_f64(), side.to_f64() / g.h.to_f64())
+    let w = std.num.max((g.w.to_f64() * ratio + 0.5).floor().to_u64(), 1u64)
+    let h = std.num.max((g.h.to_f64() * ratio + 0.5).floor().to_u64(), 1u64)
+    let (across, down) = (spans(g.w, w), spans(g.h, h))
+    let data: Vec<Rgb> = Vec.with_capacity(w * h)
+    for y in down { for x in across { data.push(mean(g, x, y)) } }
+    Grid { w, h, data }
+}
+/// The source pixels under one: from `from` up to `to`, or when it's between two, how far it's past the one before `to`.
+@derive(Copy) priv struct Span { from: u64, to: u64, part: f32 }
+priv fn spans(n: u64, out: u64) -> Vec<Span> {
+    let ratio = n.to_f32() / out.to_f32()
+    let all: Vec<Span> = []
+    for i in 0..out {
+        let start = i.to_f32() * ratio
+        let end = start + ratio
+        let from = std.num.min(start.ceil().to_u64(), n - 1)
+        let to = std.num.min(std.num.max(end.ceil().to_u64(), from), n)
+        all.push(Span { from, to, part: (start - start.floor() + (end - end.floor())) / 2.0 })
+    }
+    all
+}
+priv fn mean(g: Grid<Rgb>, x: Span, y: Span) -> Rgb {
+    let sum: [u32; 3] = [0, 0, 0]
+    let (wide, tall) = (x.to > x.from, y.to > y.from)
+    if wide && tall {
+        for row in y.from..y.to { for column in x.from..x.to {
+            let c = g.at(column, row)
+            sum[0] += c.r.to_u32()
+            sum[1] += c.g.to_u32()
+            sum[2] += c.b.to_u32()
+        } }
+        let n = ((x.to - x.from) * (y.to - y.from)).to_u32()
+        return Rgb { r: ((sum[0] + n / 2) / n).to_u8(), g: ((sum[1] + n / 2) / n).to_u8(), b: ((sum[2] + n / 2) / n).to_u8() }
+    }
+    let out: [u8; 3] = [0, 0, 0]
+    for channel in 0..3u64 {
+        if tall {
+            let (left, right) = (0.0f32, 0.0f32)
+            for row in y.from..y.to {
+                left += g.at(x.to - 1, row).channel(channel).to_f32()
+                right += g.at(x.to, row).channel(channel).to_f32()
+            }
+            let n = (y.to - y.from).to_f32()
+            out[channel] = ((1.0 - x.part) / n * left + x.part / n * right).to_u8()
+        } else if wide {
+            let (above, below) = (0.0f32, 0.0f32)
+            for column in x.from..x.to {
+                above += g.at(column, y.to - 1).channel(channel).to_f32()
+                below += g.at(column, y.to).channel(channel).to_f32()
+            }
+            let n = (x.to - x.from).to_f32()
+            out[channel] = ((1.0 - y.part) / n * above + y.part / n * below).to_u8()
+        } else {
+            // The crate names the shares the other way round here, the one across weighing the rows.
+            let (v, h) = (y.part, x.part)
+            let (bl, br) = (g.at(x.to - 1, y.to - 1).channel(channel).to_f32(), g.at(x.to, y.to - 1).channel(channel).to_f32())
+            let (tl, tr) = (g.at(x.to - 1, y.to).channel(channel).to_f32(), g.at(x.to, y.to).channel(channel).to_f32())
+            out[channel] = ((1.0 - v) * h * br + v * h * tr + (1.0 - v) * (1.0 - h) * bl + v * (1.0 - h) * tl).to_u8()
+        }
+    }
+    Rgb { r: out[0], g: out[1], b: out[2] }
+}
+
+priv const LUMA: [u8; 64] = [
+    16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62
+    18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99
+]
+priv const CHROMA: [u8; 64] = [
+    17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99
+    99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99
+]
+/// A Huffman table as a file holds it: how many codes have each length, then what they stand for.
+priv const LUMA_DC: [u8; 28] = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+priv const CHROMA_DC: [u8; 28] = [0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+priv const LUMA_AC: [u8; 178] = [
+    0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125, 1, 2, 3, 0, 4, 17, 5, 18, 33, 49, 65, 6, 19, 81, 97, 7
+    34, 113, 20, 50, 129, 145, 161, 8, 35, 66, 177, 193, 21, 82, 209, 240, 36, 51, 98, 114, 130, 9, 10, 22, 23, 24, 25, 26, 37, 38, 39, 40
+    41, 42, 52, 53, 54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101, 102, 103, 104, 105
+    106, 115, 116, 117, 118, 119, 120, 121, 122, 131, 132, 133, 134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163, 164, 165, 166, 167
+    168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196, 197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 225, 226
+    227, 228, 229, 230, 231, 232, 233, 234, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250
+]
+priv const CHROMA_AC: [u8; 178] = [
+    0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119, 0, 1, 2, 3, 17, 4, 5, 33, 49, 6, 18, 65, 81, 7, 97, 113
+    19, 34, 50, 129, 8, 20, 66, 145, 161, 177, 193, 9, 35, 51, 82, 240, 21, 98, 114, 209, 10, 22, 36, 52, 225, 37, 241, 23, 24, 25, 26, 38
+    39, 40, 41, 42, 53, 54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101, 102, 103, 104
+    105, 106, 115, 116, 117, 118, 119, 120, 121, 122, 130, 131, 132, 133, 134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163, 164, 165
+    166, 167, 168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196, 197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218
+    226, 227, 228, 229, 230, 231, 232, 233, 234, 242, 243, 244, 245, 246, 247, 248, 249, 250
+]
+
+priv struct Codes { size: Vec<u8>, code: Vec<u16> }
+priv fn Codes.of(table: [u8]) -> Codes {
+    let c = Codes { size: Vec.filled(256, 0), code: Vec.filled(256, 0) }
+    let (code, at): (u32, u64) = (0, 16)
+    for size in 1..17u64 {
+        for _ in 0..table[size - 1] {
+            c.size[table[at].to_u64()] = size.to_u8()
+            c.code[table[at].to_u64()] = code.to_u16()
+            code += 1
+            at += 1
+        }
+        code <<= 1
+    }
+    c
+}
+
+/// A file written a few bits at a time.
+priv struct Writer { out: Vec<u8> = [], held: u32 = 0, count: u32 = 0 }
+priv fn Writer.bits(mut w: Writer, bits: u16, size: u8) {
+    if size == 0 { return }
+    w.count += size.to_u32()
+    w.held |= bits.to_u32() << (32 - w.count)
+    while w.count >= 8 {
+        let byte = (w.held >> 24).to_u8()
+        w.out.push(byte)
+        if byte == 0xff { w.out.push(0) }
+        w.count -= 8
+        w.held <<= 8
+    }
+}
+priv fn Writer.segment(mut w: Writer, marker: u8, data: [u8]) {
+    let n = data.len + 2
+    w.out.append_copy([0xffu8, marker, (n >> 8).to_u8(), (n & 255).to_u8()])
+    w.out.append_copy(data.to_vec())
+}
+priv fn Writer.block(mut w: Writer, block: [i32; 64], before: i32, dc: Codes, ac: Codes) {
+    let (size, value) = magnitude(block[0] - before)
+    w.bits(dc.code[size.to_u64()], dc.size[size.to_u64()])
+    w.bits(value, size)
+    let zeros: u64 = 0
+    for i in 1..64u64 {
+        let v = block[JPEG_ORDER[i].to_u64()]
+        if v == 0 {
+            zeros += 1
+            continue
+        }
+        while zeros > 15 {
+            w.bits(ac.code[0xf0], ac.size[0xf0])
+            zeros -= 16
+        }
+        let (size, value) = magnitude(v)
+        let symbol = zeros << 4 | size.to_u64()
+        w.bits(ac.code[symbol], ac.size[symbol])
+        w.bits(value, size)
+        zeros = 0
+    }
+    if zeros > 0 { w.bits(ac.code[0], ac.size[0]) }
+}
+/// How many bits a coefficient takes, and them.
+priv fn magnitude(v: i32) -> (u8, u16) {
+    let left = v.abs()
+    let size: u8 = 0
+    while left > 0 {
+        left >>= 1
+        size += 1
+    }
+    let mask = (1i32 << size.to_i32()) - 1
+    (size, ((if v < 0 { v - 1 } else { v }) & mask).to_u16())
+}
+
+/// `g` as a baseline JPEG of `quality`, 1 to 100, its colours at full resolution.
+pub fn jpeg_of(g: Grid<Rgb>, quality: u32) -> Vec<u8> {
+    let q = std.num.min(std.num.max(quality, 1), 100)
+    let scale = if q < 50 { 5000 / q } else { 200 - q * 2 }
+    let luma: [u8] = LUMA
+    let chroma: [u8] = CHROMA
+    let tables: Vec<Vec<i32>> = [[std.num.min(std.num.max((v.to_u32() * scale + 50) / 100, 1), 255).to_i32() for v in t] for t in [luma, chroma]]
+    let w = Writer { out: [0xff, 0xd8] }
+    w.segment(0xe0, [0x4a, 0x46, 0x49, 0x46, 0, 1, 2, 0, 0, 1, 0, 1, 0, 0])
+    w.segment(0xc0, [8, (g.h >> 8).to_u8(), (g.h & 255).to_u8(), (g.w >> 8).to_u8(), (g.w & 255).to_u8(), 3, 1, 0x11, 0, 2, 0x11, 1, 3, 0x11, 1])
+    for i in 0..2u64 {
+        let segment: Vec<u8> = [i.to_u8()]
+        for at in JPEG_ORDER { segment.push(tables[i][at.to_u64()].to_u8()) }
+        w.segment(0xdb, segment)
+    }
+    let codes: Vec<Codes> = []
+    for (id, table) in [(0x00u8, LUMA_DC.to_vec()), (0x10u8, LUMA_AC.to_vec()), (0x01u8, CHROMA_DC.to_vec()), (0x11u8, CHROMA_AC.to_vec())] {
+        let segment: Vec<u8> = [id]
+        segment.append_copy(table)
+        w.segment(0xc4, segment)
+        codes.push(Codes.of(table))
+    }
+    w.segment(0xda, [3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0])
+    let before: [i32; 3] = [0, 0, 0]
+    let samples: [[i32; 64]; 3] = [[0; 64]; 3]
+    for row in 0..(g.h + 7) / 8 {
+        for column in 0..(g.w + 7) / 8 {
+            let (x, y) = (column * 8, row * 8)
+            for i in 0..64u64 {
+                let c = g.at(std.num.min(x + i % 8, g.w - 1), std.num.min(y + i / 8, g.h - 1))
+                let (red, green, blue) = (c.r.to_i32(), c.g.to_i32(), c.b.to_i32())
+                samples[0][i] = 19595 * red + 38469 * green + 7471 * blue + 32767 >> 16
+                samples[1][i] = 32768 * blue - 11059 * red - 21709 * green + 8421375 >> 16
+                samples[2][i] = 32768 * red - 27439 * green - 5329 * blue + 8421375 >> 16
+            }
+            for part in 0..3u64 {
+                let kind: u64 = if part == 0 { 0 } else { 1 }
+                let block = transform(samples[part])
+                for i in 0..64u64 {
+                    let (v, by) = (block[i] / 8, tables[kind][i])
+                    // To the nearest, halves away from zero.
+                    block[i] = if v < 0 { -((2 * -v + by) / (2 * by)) } else { (2 * v + by) / (2 * by) }
+                }
+                w.block(block, before[part], codes[kind * 2], codes[kind * 2 + 1])
+                before[part] = block[0]
+            }
+        }
+    }
+    w.bits(0x7f, 7)
+    w.out.append_copy([0xffu8, 0xd9])
+    w.out
+}
+
+/// The forward transform, jfdctint.c's of the Independent JPEG Group's libjpeg 9a (`fdct`, codecs/jpeg/transform.rs), scaled
+/// by 8. The columns' odd part rounds by the rows' half, as the crate does.
+priv fn transform(samples: [i32; 64]) -> [i32; 64] {
+    let c = samples
+    for y in 0..8u64 {
+        let at = y * 8
+        let v = butterfly([c[at], c[at + 1], c[at + 2], c[at + 3], c[at + 4], c[at + 5], c[at + 6], c[at + 7]], 1024, 1024)
+        c[at] = v[0] - 1024 << 2
+        c[at + 4] = v[4] << 2
+        for i in [1u64, 2, 3, 5, 6, 7] { c[at + i] = v[i] >> 11 }
+    }
+    for x in 0..8u64 {
+        let v = butterfly([c[x], c[x + 8], c[x + 16], c[x + 24], c[x + 32], c[x + 40], c[x + 48], c[x + 56]], 16384, 1024)
+        c[x] = v[0] + 2 >> 2
+        c[x + 32] = v[4] + 2 >> 2
+        for i in [1u64, 2, 3, 5, 6, 7] { c[x + i * 8] = v[i] >> 15 }
+    }
+    c
+}
+/// One row's or column's sums: the first and the fifth as they are, the others times 8192 with their rounding added.
+priv fn butterfly(s: [i32; 8], even: i32, odd: i32) -> [i32; 8] {
+    let (t0, t1, t2, t3) = (s[0] + s[7], s[1] + s[6], s[2] + s[5], s[3] + s[4])
+    let (t10, t11, t12, t13) = (t0 + t3, t1 + t2, t0 - t3, t1 - t2)
+    let z = (t12 + t13) * 4433 + even
+    let (two, six) = (z + t12 * 6270, z - t13 * 15137)
+    let (d0, d1, d2, d3) = (s[0] - s[7], s[1] - s[6], s[2] - s[5], s[3] - s[4])
+    let z = (d0 + d2 + d1 + d3) * 9633 + odd
+    let (a, b) = ((d0 + d2) * -3196 + z, (d1 + d3) * -16069 + z)
+    let (p, q) = ((d0 + d3) * -7373, (d1 + d2) * -20995)
+    [t10 + t11, d0 * 12299 + p + a, two, d1 * 25172 + q + b, t10 - t11, d2 * 16819 + q + a, six, d3 * 2446 + p + b]
+}

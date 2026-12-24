@@ -1,0 +1,81 @@
+/// A prompt as a model's chat template writes it, rendered by llama.cpp's own Jinja.
+namespace llm
+
+/// What each side of a conversation said.
+@derive(Copy, Eq, Show) pub enum Role { System, User, Model }
+@derive(Eq, Show) pub struct Message { pub role: Role, pub text: str }
+
+/// Where an image goes in a prompt: `mtmd_default_marker`.
+const MARKER: str = "<__media__>"
+
+struct Template {
+    source: str
+    bos: str
+    eos: str
+    /// Whether tokenizing the prompt adds the BOS token itself.
+    adds_bos: bool
+    /// Whether it reads a message's content only as a list of typed parts.
+    typed: bool = false
+}
+
+/// What a prompt is written from.
+struct Asked {
+    messages: Vec<Message>
+    thinking: bool = false
+    /// What the template gets as `reasoning_effort` and `target_lang`, which only some read.
+    effort: Option<str> = .None
+    target: str = ""
+    /// For a template that writes an image as a message of its own: what it writes for one, which the marker replaces.
+    image: str = ""
+}
+
+/// The template `source`. It's `typed`, as llama.cpp finds it (`caps_get`, common/jinja/caps.cpp), when a message's text
+/// given as a string is missing from the prompt and one given as a part isn't: nothing else says so.
+fn Template.of(source: str, facts: native.GgufFacts) -> Template needs { native.Llama, native.C } {
+    let t = Template { source: source.clone(), bos: facts.bos.clone(), eos: facts.eos.clone(), adds_bos: facts.adds_bos }
+    let asked = Asked { messages: [Message { role: .User, text: "CONTENT" }] }
+    if !t.shows(asked) {
+        t.typed = true
+        t.typed = t.shows(asked)
+    }
+    t
+}
+priv fn Template.shows(t: Template, asked: Asked) -> bool needs { native.Llama, native.C } { match (try t.write(asked)) { .Ok(prompt) => prompt.contains("CONTENT"), .Err(_) => false } }
+
+/// The prompt, ready for the model's answer.
+fn Template.write(t: Template, asked: Asked) -> str needs { native.Llama, native.C } fails { native.Failed } {
+    // One system message at most: Qwen's templates refuse a second. Two of the user's in a row merge the same way.
+    let merged: Vec<Message> = []
+    for m in asked.messages {
+        let n = merged.len()
+        if n > 0 && m.role != .Model && merged[n - 1].role == m.role { merged[n - 1].text = "${merged[n - 1].text}\n\n${m.text}" } else { merged.push(m.clone()) }
+    }
+    let messages = std.text.join([t.message(m, asked.image != "") for m in merged], ",")
+    let vars = "{\"messages\":[$messages],\"tools\":[],\"bos_token\":${quoted(t.bos)},\"eos_token\":${quoted(t.eos)},\"add_generation_prompt\":true,\"enable_thinking\":${asked.thinking}"
+    if asked.effort is .Some(effort) { vars.push(",\"reasoning_effort\":${quoted(effort)}") }
+    if asked.target != "" { vars.push(",\"target_lang\":${quoted(asked.target)}") }
+    vars.push("}")
+    let prompt = native.rendered(t.source, vars)?
+    if asked.image != "" { prompt = prompt.replace(asked.image, MARKER) }
+    // Tokenizing adds the BOS token, so a template's own is dropped, as llama.cpp's common_chat_templates_apply drops it.
+    if t.adds_bos && t.bos != "" && prompt.starts_with(t.bos) { prompt[t.bos.len()..prompt.len()].clone() } else { prompt }
+}
+
+/// A message as templates read one, its text in typed parts for one that takes only those: an image in each marker's place,
+/// for one that writes an image of its own, and the texts around them.
+priv fn Template.message(t: Template, m: Message, images: bool) -> str {
+    let content = quoted(m.text)
+    if t.typed || images {
+        let parts: Vec<str> = []
+        let texts: Vec<str> = if images { m.text.split(MARKER) } else { [m.text.clone()] }
+        for i in 0..texts.len() {
+            if i > 0 { parts.push("{\"type\":\"image\"}") }
+            if texts[i] != "" { parts.push("{\"type\":\"text\",\"text\":${quoted(texts[i])}}") }
+        }
+        content = "[${std.text.join(parts, ",")}]"
+    }
+    let role = match m.role { .System => "system", .User => "user", .Model => "assistant" }
+    "{\"role\":\"$role\",\"content\":$content}"
+}
+/// `text` as a JSON string.
+priv fn quoted(text: str) -> str { std.json.encode(text) }

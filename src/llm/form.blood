@@ -1,0 +1,132 @@
+/// An answer held to its form, a JSON object with a text for each key: which tokens can come next. It's what llguidance 1.9.1
+/// makes of the answer's schema with `, ` and `: ` between its parts, and no other space.
+namespace llm
+
+/// The keys' answer: what's written before each text, and after the last.
+pub struct Form { fixed: Vec<Vec<u8>> }
+
+pub fn Form.of(keys: Vec<str>) -> Form {
+    let fixed: Vec<Vec<u8>> = []
+    for i in 0..keys.len() {
+        let piece = if i == 0 { "{\"${keys[i]}\": \"" } else { "\", \"${keys[i]}\": \"" }
+        fixed.push(bytes_of(piece))
+    }
+    fixed.push(if keys.len() == 0 { bytes_of("{}") } else { bytes_of("\"}") })
+    Form { fixed }
+}
+
+/// How far an answer came: `at` bytes into the fixed piece `piece`, or, with `at` past it, in the text after it.
+@derive(Copy, Eq) struct Spot { piece: u64 = 0, at: u64 = 0, text: Letter = .Whole }
+/// Where in a text's letter it is: between two, in a UTF-8 sequence, or in an escape.
+@derive(Copy, Eq) enum Letter { Whole, One, Two, Three, AfterE0, AfterEd, AfterF0, AfterF4, Escape, Hex1, Hex2, Hex3, Hex4, Hex4F }
+
+priv fn bytes_of(text: str) -> Vec<u8> {
+    let own: [u8] = text
+    own.to_vec()
+}
+
+fn Form.done(f: Form, s: Spot) -> bool { s.piece + 1 == f.fixed.len() && s.at == f.fixed[s.piece].len() }
+fn Form.in_text(f: Form, s: Spot) -> bool { s.piece + 1 < f.fixed.len() && s.at == f.fixed[s.piece].len() }
+
+/// The spot after `b`; `None` when it can't come.
+fn Form.after(f: Form, s: Spot, b: u8) -> Option<Spot> {
+    if s.at < f.fixed[s.piece].len() { return if f.fixed[s.piece][s.at] == b { .Some(Spot { piece: s.piece, at: s.at + 1 }) } else { .None } }
+    if s.piece + 1 == f.fixed.len() { return .None }
+    if s.text == .Whole && b == 0x22 { return .Some(Spot { piece: s.piece + 1, at: 1 }) }
+    let .Some(text) = after(s.text, b) else { return .None }
+    .Some(Spot { piece: s.piece, at: s.at, text })
+}
+fn Form.after_all(f: Form, s: Spot, bytes: [u8]) -> Option<Spot> {
+    let at = s
+    for b in bytes {
+        let .Some(next) = f.after(at, b) else { return .None }
+        at = next
+    }
+    .Some(at)
+}
+
+/// `l` after `b`, in a text but for its closing quote. Only control characters come as `\u` escapes.
+fn after(l: Letter, b: u8) -> Option<Letter> {
+    let follows = b >= 0x80 && b < 0xc0
+    let hex = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+    match l {
+        .Whole => if b == 0x5c { .Some(.Escape) } else if b < 0x20 || b == 0x22 || b == 0x7f { .None } else { utf8_lead(b) },
+        .One => if follows { .Some(.Whole) } else { .None },
+        .Two => if follows { .Some(.One) } else { .None },
+        .Three => if follows { .Some(.Two) } else { .None },
+        .AfterE0 => if b >= 0xa0 && b < 0xc0 { .Some(.One) } else { .None },
+        .AfterEd => if b >= 0x80 && b < 0xa0 { .Some(.One) } else { .None },
+        .AfterF0 => if b >= 0x90 && b < 0xc0 { .Some(.Two) } else { .None },
+        .AfterF4 => if b >= 0x80 && b < 0x90 { .Some(.Two) } else { .None },
+        .Escape => match b { 0x22 | 0x5c | 'b' | 'f' | 'n' | 'r' | 't' => .Some(.Whole), 'u' => .Some(.Hex1), _ => .None },
+        .Hex1 => if b == '0' { .Some(.Hex2) } else { .None },
+        .Hex2 => if b == '0' { .Some(.Hex3) } else { .None },
+        .Hex3 => if b == '0' || b == '1' { .Some(.Hex4) } else if b == '7' { .Some(.Hex4F) } else { .None },
+        .Hex4 => if hex { .Some(.Whole) } else { .None },
+        .Hex4F => if b == 'f' || b == 'F' { .Some(.Whole) } else { .None },
+    }
+}
+priv fn utf8_lead(b: u8) -> Option<Letter> {
+    if b < 0x80 { return .Some(.Whole) }
+    match b {
+        0xe0 => .Some(.AfterE0),
+        0xed => .Some(.AfterEd),
+        0xf0 => .Some(.AfterF0),
+        0xf4 => .Some(.AfterF4),
+        _ => if b >= 0xc2 && b < 0xe0 { .Some(.One) } else if b >= 0xe1 && b < 0xf0 { .Some(.Two) } else if b >= 0xf1 && b < 0xf4 { .Some(.Three) } else { .None },
+    }
+}
+
+/// How many of `bytes` are whole characters; `None` when they can't go on as UTF-8.
+fn whole(bytes: [u8]) -> Option<u64> {
+    let (l, n): (Letter, u64) = (.Whole, 0)
+    for i in 0..bytes.len() {
+        let next: Option<Letter> = if l == .Whole { utf8_lead(bytes[i]) } else { after(l, bytes[i]) }
+        let .Some(own) = next else { return .None }
+        l = own
+        if l == .Whole { n = i + 1 }
+    }
+    .Some(n)
+}
+
+/// The vocabulary's texts, and which of them can come inside a text whatever its key.
+struct Words {
+    texts: Vec<u8>
+    /// Where each token's text starts, and the last one's ends.
+    starts: Vec<u32>
+    ends: Vec<bool>
+    plain: Vec<u8>
+    /// Those that hold a quote, which can close a text.
+    quoted: Vec<u64>
+}
+fn Words.of(texts: Vec<u8>, starts: Vec<u32>, ends: Vec<bool>) -> Words {
+    let w = Words { texts: texts.clone(), starts: starts.clone(), ends: ends.clone(), plain: Vec.filled(ends.len(), 0), quoted: [] }
+    for i in 0..ends.len() {
+        let (l, fits): (Letter, bool) = (.Whole, w.len(i) > 0 && !ends[i])
+        if !fits { continue }
+        let quote = false
+        for at in w.starts[i]..w.starts[i + 1] {
+            let b = w.texts[at.to_u64()]
+            quote = quote || b == 0x22
+            if after(l, b) is .Some(next) { l = next } else { fits = false }
+        }
+        if quote { w.quoted.push(i) } else if fits { w.plain[i] = 1 }
+    }
+    w
+}
+priv fn Words.len(w: Words, i: u64) -> u32 { w.starts[i + 1] - w.starts[i] }
+/// The spot token `i` leads to; `None` when it can't come at `s`.
+fn Words.after(w: Words, f: Form, s: Spot, i: u64) -> Option<Spot> {
+    if w.len(i) == 0 || w.ends[i] { return .None }
+    f.after_all(s, w.texts[w.starts[i].to_u64()..w.starts[i + 1].to_u64()])
+}
+/// Which tokens can come at `s`, 1 for one that can: only those that end the reply once the answer is whole.
+fn Words.mask(w: Words, f: Form, s: Spot) -> Vec<u8> {
+    if f.done(s) { return [if end { 1u8 } else { 0u8 } for end in w.ends] }
+    if f.in_text(s) && s.text == .Whole {
+        let mask = w.plain.clone()
+        for i in w.quoted { if w.after(f, s, i) is .Some(_) { mask[i] = 1 } }
+        return mask
+    }
+    [if w.after(f, s, i) is .Some(_) { 1u8 } else { 0u8 } for i in 0..w.ends.len()]
+}

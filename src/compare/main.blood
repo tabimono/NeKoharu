@@ -2,7 +2,19 @@ namespace compare
 
 pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random } {
     let args = std.os.args()
-    provide { native.C, native.Torch } {
+    provide { native.C, native.Torch, native.Llama } {
+    if args[0] == "ask" {
+        asks_match(args[1], args[2], args[3] == "1", args[4], args[5], args[6])
+        return
+    }
+    if args[0] == "told" {
+        told_match(args[1], args[2])
+        return
+    }
+    if args[0] == "translate" {
+        translation_matches(args[1], args[2], args[3], args[4], args[5] == "1", if args[6] == "-" { "" } else { args[6].clone() }, args[7])
+        return
+    }
     if args[0] == "layout" {
         layouts_match(args[1], args[2])
         return

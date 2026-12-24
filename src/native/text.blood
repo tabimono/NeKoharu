@@ -238,3 +238,25 @@ pub fn Font.outline(f: Font, glyph: u32) -> geom.Path needs { C } fails { Failed
 }
 /// Whether Unicode has the character as a letter or a number.
 pub fn is_letter_or_number(c: u32) -> bool needs { C } { C.text_letter_or_number(c) == 1 }
+
+/// A language as a translation names it: Chinese by its script, which its region implies, and another without a region its
+/// language implies, as ja-JP is Japanese. `bare` is the tag without a region, in lower case, and `name` its
+/// English name from CLDR, empty when it has none.
+@derive(Eq, Show) pub struct Named { pub tag: str, pub bare: str, pub name: str }
+
+pub fn named(tag: str) -> Named needs { C } fails { Failed } {
+    let r = taken(C.text_named(tag))?
+    Named { tag: r.text(), bare: r.text(), name: r.text() }
+}
+
+/// Without the white space Unicode has at its ends; `trim` takes off only ASCII's.
+pub fn trimmed(text: str) -> str needs { C } {
+    let end: u64 = 0
+    for c in chars(text) { if !c.is_white() { end = c.at + c.len() } }
+    trimmed_start(text[0..end].clone())
+}
+pub fn trimmed_start(text: str) -> str needs { C } {
+    let all = chars(text)
+    for c in all { if !c.is_white() { return text[c.at..text.len()].clone() } }
+    ""
+}

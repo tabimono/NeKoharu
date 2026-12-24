@@ -1,0 +1,73 @@
+/// Answers of Koharu's own models against the reference's: `compare ask MODEL CONTEXT EYES STORE REQUESTS ANSWERS`, with
+/// REQUESTS what its `ask` example read and ANSWERS what that wrote, a line each.
+namespace compare
+
+@derive(std.Json) priv struct Asking {
+    system: str = ""
+    history: Vec<Vec<str>> = []
+    user: str = ""
+    image: str = ""
+    keys: Vec<str> = []
+    target: str = ""
+    temperature: Option<f64> = .None
+    reasoning: Option<llm.Reasoning> = .None
+}
+@derive(std.Json) priv struct Asked { text: str = "", error: str = "", prompt_tokens: i64 = 0, output_tokens: i64 = 0 }
+
+fn open_llama(store: str) needs { native.Llama, native.C } fails { native.Failed } {
+    let at = "$store/llama/b13569/x86_64-unknown-linux-gnu-vulkan"
+    native.llama_open("$at/libllama.so", "$at/libllama-common.so", "$at/libmtmd.so")?
+}
+fn llm_files(entry: llm.Entry, size: str, eyes: bool, store: str, device: i32) -> llm.Files fails { native.Failed } {
+    let .Some(q) = entry.quantization(size) else { fail native.Failed { code: 1, message: "no size $size" } }
+    let at = snapshot(store, entry.repository, entry.commit)
+    llm.Files { model: "$at/${q.files[0]}", projector: if eyes { "$at/${entry.projector}" } else { "" }, device }
+}
+
+pub fn asks_match(model: str, context: str, eyes: bool, store: str, requests: str, answers: str) needs { native.Llama, native.C, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    try {
+        open_llama(store)?
+        for d in native.ggml_devices()? { std.sys.Stdio.eprintln("${d.name}: ${d.description}, ${d.free / 1048576} of ${d.total / 1048576} MiB free") }
+        let .Some(entry) = llm.entry_of(model) else { fail native.Failed { code: 1, message: "no model $model" } }
+        let l = llm.load(entry, llm_files(entry, "", eyes, store, 0)?, context.parse_i64() ?? 4096)?
+        std.sys.Stdio.eprintln("context ${l.context}")
+        let wants: Vec<str> = [w.clone() for w in std.sys.Fs.read_text(answers)?.split("\n") if w != ""]
+        let (at, same): (u64, u64) = (0, 0)
+        for line in std.sys.Fs.read_text(requests)?.split("\n") {
+            if line == "" { continue }
+            let q = std.json.decode<Asking>(line)?
+            let messages: Vec<llm.Message> = []
+            if q.system != "" { messages.push(llm.Message { role: .System, text: q.system.clone() }) }
+            for turn in q.history {
+                messages.push(llm.Message { role: .User, text: turn[0].clone() })
+                messages.push(llm.Message { role: .Model, text: turn[1].clone() })
+            }
+            messages.push(llm.Message { role: .User, text: if q.image != "" { "${llm.image_mark()}${q.user}" } else { q.user.clone() } })
+            let images: Vec<Vec<u8>> = if q.image != "" { [std.sys.Fs.read(q.image)?] } else { [] }
+            let request = llm.Request { messages, images, temperature: q.temperature, reasoning: q.reasoning, keys: q.keys.clone(), target: q.target.clone() }
+            let start = std.sys.Clock.now()
+            let got = Asked {}
+            try {
+                let a = l.ask(request, { _ => true })?
+                got = Asked { text: a.text.clone(), error: if a.end is .CutOff { "cut off" } else { "" }, prompt_tokens: a.prompt_tokens, output_tokens: a.output_tokens }
+            } catch {
+                llm.TooLong { message } => { got.error = message.clone() }
+                native.Failed { message, .. } => { got.error = message.clone() }
+            }
+            let want = std.json.decode<Asked>(wants[at])?
+            let fits = if want.error != "" { got.error != "" } else { got.text == want.text && got.prompt_tokens == want.prompt_tokens && got.output_tokens == want.output_tokens }
+            if fits { same += 1 } else {
+                std.sys.Stdio.eprintln("request $at differs\n  prompt ${std.json.encode(l.written(request)?)}\n  want ${wants[at]}\n  got  ${std.json.encode(got.text)} ${got.error} ${got.prompt_tokens} ${got.output_tokens}")
+            }
+            std.sys.Stdio.eprintln("request $at in ${std.sys.Clock.now() - start}")
+            at += 1
+        }
+        l.close()
+        std.sys.Stdio.write_out("$same of $at answers match\n") ?? ()
+    } catch {
+        native.Failed { message, .. } => std.sys.Stdio.eprintln(message)
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("$kind")
+        std.json.Bad { at, expected, .. } => std.sys.Stdio.eprintln("bad JSON at $at: $expected")
+        std.Malformed { at } => std.sys.Stdio.eprintln("not UTF-8 at $at")
+    }
+}

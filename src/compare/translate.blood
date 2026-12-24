@@ -1,0 +1,95 @@
+/// The translation of a project against the reference: `compare translate FOLDER NAME MODEL TARGET VISION INSTRUCTIONS STORE`, with
+/// FOLDER holding `pages.khr`, NAME.khr and NAME.prompts, the project the reference's `translate` example made of it and the
+/// prompts it wrote for that, and `compare told FOLDER PAGES` for the languages' names and the pages as a model sees them.
+namespace compare
+
+pub fn told_match(folder: str, pages: str) needs { native.C, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let (same, all): (u64, u64) = (0, 0)
+        for line in read("$folder/names.jsonl")?.split("\n") {
+            if line == "" { continue }
+            let want = std.json.decode<Vec<str>>(line)?
+            let have = native.named(want[0])?
+            all += 1
+            if have.name == want[1] && (want[1] == "" || have.bare == want[2]) { same += 1 } else { std.sys.Stdio.eprintln("${want[0]}: want ${want[1]} ${want[2]}, have ${have.name} ${have.bare}") }
+        }
+        std.sys.Stdio.eprintln("$same of $all languages named alike")
+        let wants = read("$folder/sights.txt")?.split("\n")
+        let i: u64 = 0
+        for name in pages.split(",") {
+            let have = std.enc.base64_str(pipeline.sight(pipeline.pictured(std.sys.Fs.read(name)?)?), std.enc.Base64.Standard)
+            let off = first_apart(have, wants[i].clone())
+            std.sys.Stdio.eprintln(if off is .Some(at) { "$name differs at $at of ${have.len()}, ${wants[i].len()}" } else { "$name is seen alike" })
+            i += 1
+        }
+    } catch {
+        native.Failed { message, .. } => std.sys.Stdio.eprintln(message)
+        std.json.Bad { at, expected, .. } => std.sys.Stdio.eprintln("the golden file wants $expected at $at")
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("$kind")
+        e => std.sys.Stdio.eprintln("$e")
+    }
+}
+priv fn first_apart(a: str, b: str) -> Option<u64> {
+    if a == b { return .None }
+    let p: [u8] = a
+    let q: [u8] = b
+    let at: u64 = 0
+    while at < p.len && at < q.len && p[at] == q[at] { at += 1 }
+    .Some(at)
+}
+
+pub fn translation_matches(folder: str, name: str, model: str, target: str, eyes: bool, instructions: str, store: str) needs { native.Llama, native.C, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
+    try {
+        let want = scene.Session.open("$folder/$name.khr", scene.Meta {})?
+        std.sys.Fs.write("$folder/$name.have.khr", std.sys.Fs.read("$folder/pages.khr")?)?
+        let have = scene.Session.open("$folder/$name.have.khr", scene.Meta {})?
+        let lib = page.Library.open()?
+        let fonts = "$store/huggingface/datasets/${page.FONTS_REPOSITORY.replace("/", "--")}/snapshots/${page.FONTS_REVISION}"
+        open_llama(store)?
+        let .Some(entry) = llm.entry_of(model) else { fail native.Failed { code: 1, message: "no model $model" } }
+        let l = llm.load(entry, llm_files(entry, "", eyes, store, 0)?, pipeline.ROOM)?
+        let config = pipeline.TranslatorConfig { model: "koharu/$model", target: target.clone(), instructions: instructions.clone(), vision: eyes }
+        let talker = pipeline.Talker { local: true, images: eyes, limit: .Some(l.context) }
+        let prompts: Vec<str> = [std.json.decode<str>(p)? for p in read("$folder/$name.prompts")?.split("\n") if p != ""]
+        let c = pipeline.Conversation {}
+        let (asked, alike): (u64, u64) = (0, 0)
+        for id in have.project.order.clone() {
+            let .Some(turn) = pipeline.turn(have, id, .None, config, talker.images)? else { continue }
+            let got = try { turn.take(mut c, talker, { q => {
+                let prompt = (try l.written(q)).ok() ?? ""
+                if asked < prompts.len() && prompts[asked] == prompt { alike += 1 } else { std.sys.Stdio.eprintln("prompt $asked is\n$prompt") }
+                asked += 1
+                try { pipeline.Reply.Answer(l.ask(q, { _ => true })?) } catch {
+                    llm.TooLong { message } => pipeline.Reply.TooLong(message.clone())
+                    native.Failed { message, .. } => pipeline.Reply.Failed(message.clone())
+                }
+            } })? } catch { e => {
+                std.sys.Stdio.eprintln("$e")
+                continue
+            } }
+            let ops = turn.ops(mut lib, have.project, id, got)?
+            while lib.gather(fonts)? { ops = turn.ops(mut lib, have.project, id, got)? }
+            let _ = have.edit("translate", ops)?
+        }
+        std.sys.Stdio.eprintln("$alike of ${prompts.len()} prompts alike, $asked asked")
+        l.close()
+        let (same, all): (u64, u64) = (0, 0)
+        for id in want.project.order {
+            let (.Some(a), .Some(b)) = (want.project.page(id), have.project.page(id)) else { continue }
+            let (theirs, ours) = (flat_layers(a.layers), flat_layers(b.layers))
+            all += std.num.max(theirs.len(), ours.len())
+            for n in 0..std.num.min(theirs.len(), ours.len()) {
+                let (p, q) = (worded_as(scene.value_of(std.json.encode(theirs[n]))), worded_as(scene.value_of(std.json.encode(ours[n]))))
+                if lines_alike(p, q, 0.0001) { same += 1 } else { std.sys.Stdio.eprintln("layer $n\n  want $p\n  have $q") }
+            }
+        }
+        std.sys.Stdio.eprintln("$same of $all layers alike")
+        want.close()
+        have.close()
+    } catch {
+        native.Failed { message, .. } => std.sys.Stdio.eprintln(message)
+        std.json.Bad { at, expected, .. } => std.sys.Stdio.eprintln("the golden file wants $expected at $at")
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("$kind")
+        e => std.sys.Stdio.eprintln("$e")
+    }
+}
