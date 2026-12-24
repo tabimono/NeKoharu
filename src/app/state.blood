@@ -2,10 +2,10 @@
 namespace app
 
 @derive(Copy, Eq) enum Tool { Select, Text, Hand }
-@derive(Copy, Eq) enum Menu { File, Edit, View }
+@derive(Copy, Eq) enum Menu { File, Import, Edit, View }
 
 /// What a menu's entry, or its keys, does.
-@derive(Copy, Eq) enum Act { CloseProject, Undo, Redo, SelectAll, Deselect, ZoomIn, ZoomOut, Fit, ActualSize }
+@derive(Copy, Eq) enum Act { CloseProject, Paste, Undo, Redo, SelectAll, Deselect, ZoomIn, ZoomOut, Fit, ActualSize }
 
 @derive(Copy) struct Keys { shift: bool, ctrl: bool, alt: bool, logo: bool }
 
@@ -36,6 +36,12 @@ enum Msg {
     Run
     RunOn { pages: Vec<scene.Id>, stage: pipeline.Stage }
     Stop
+    /// The menu of what to import, at a point of the window.
+    ImportAt(Option<(f32, f32)>)
+    /// Pages from files, or a folder, that the user picks.
+    Import(bool)
+    /// Files are dropped on the window.
+    Dropped
     /// The lanes may have told something.
     Hear
     Fold
@@ -121,6 +127,12 @@ struct State {
     busy: u64 = 0
     copied: Option<str> = .None
     pasting: bool = false
+    /// The clipboard's image is pasted as a page, or files were dropped, which are read where the window is at hand.
+    pasting_page: bool = false
+    dropped: bool = false
+    /// The reads of pages under way, in order.
+    bringing: Vec<Bringing> = []
+    importing_at: Option<(f32, f32)> = .None
     title: str = ""
     /// None when the file can't be read, which is then left alone.
     settings: Vec<config.File> = []
@@ -266,7 +278,14 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
             s.start(lanes, .Pages(pages), [stage])?
         }
         .Stop => s.stop(lanes)
-        .Hear => s.hear(lanes, mut c)
+        .ImportAt(at) => s.importing_at = at
+        .Import(folder) => {
+            s.menu = .None
+            s.finish()?
+            s.pick(lanes, folder)
+        }
+        .Dropped => s.dropped = true
+        .Hear => s.hear(lanes, mut c)?
         .Fold => s.folded = !s.folded
         .Copy(text) => {
             s.copied = .Some(text.clone())
@@ -305,7 +324,7 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
 fn toggle(mut all: Vec<scene.Id>, id: scene.Id) { if all.contains(id) { all.retain { x => x != id } } else { all.push(id) } }
 
 /// Shows the page at `index` of the rail and picks it as its keys say.
-priv fn State.choose(mut s: State, index: u64, add: bool, range: bool) {
+fn State.choose(mut s: State, index: u64, add: bool, range: bool) {
     let order = s.open[0].session.project.order.clone()
     if index >= order.len() { return }
     let id = order[index]
@@ -347,6 +366,8 @@ priv fn State.leave(mut s: State, lanes: work.Lanes) needs { native.C } {
     s.runs.all.clear()
     s.choice = .None
     s.actions = .None
+    s.importing_at = .None
+    s.bringing = [Bringing.Unwanted for _ in s.bringing]
     s.close()
 }
 
@@ -364,6 +385,7 @@ priv fn State.act(mut s: State, lanes: work.Lanes, act: Act, mut c: ui.Cmds<Msg>
             s.leave(lanes)
             s.names = s.library.names()?
         }
+        .Paste => s.pasting_page = true
         .Undo => if s.open[0].session.undo()? { s.touched(mut c) }
         .Redo => if s.open[0].session.redo()? { s.touched(mut c) }
         .SelectAll => s.open[0].selection = [x.layer for x in s.open[0].controls if x.picks && !x.locked]

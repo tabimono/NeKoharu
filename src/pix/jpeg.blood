@@ -16,7 +16,9 @@ priv const JPEG_ORDER: [u8; 64] = [
 priv struct Part { id: u8, h: u64, v: u64, table: u64, w: u64, tall: u64, held: Vec<i16>, quant: Vec<i32> = [], before: i32 = 0 }
 
 /// The bits of a scan from `at`, zeros past its end.
-priv struct Bits { at: u64, held: u64 = 0, count: u64 = 0 }
+priv struct Bits { at: u64, held: u64 = 0, count: u64 = 0, past: u64 = 0 }
+/// Whether zeros past the end were taken, so the rest isn't there.
+priv fn Bits.spent(b: Bits) -> bool { b.past > b.count }
 
 priv fn Bits.need(mut b: Bits, data: [u8], n: u64) {
     while b.count < n {
@@ -28,8 +30,8 @@ priv fn Bits.need(mut b: Bits, data: [u8], n: u64) {
             } else if b.at + 1 < data.len && data[b.at + 1] == 0 {
                 next = 0xff
                 b.at += 2
-            }
-        }
+            } else { b.past += 8 }
+        } else { b.past += 8 }
         b.held = (b.held << 8 | next) & 0xffff_ffff_ffff
         b.count += 8
     }
@@ -168,9 +170,12 @@ pub fn jpeg(data: [u8]) -> Option<Grid<Rgb>> {
                     if bits.at + 1 < data.len && data[bits.at + 1] >= 0xd0 && data[bits.at + 1] <= 0xd7 { bits.at += 2 }
                     bits.held = 0
                     bits.count = 0
+                    bits.past = 0
                     scan.run = 0
                     for part in mut parts { part.before = 0 }
                 }
+                // What a file cut short, or damaged, doesn't hold stays grey.
+                if bits.spent() { continue }
                 for (k, dc, ac) in chosen {
                     let (ph, pv) = if n == 1 { (1u64, 1u64) } else { parts[k].clone_size() }
                     for y in 0..pv { for x in 0..ph {

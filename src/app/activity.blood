@@ -94,7 +94,7 @@ fn State.told(mut s: State) needs { native.C, std.sys.Clock } {
 fn State.activity_card(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
     let a: view Activity = s.activity
-    let busy = a.download != "" || a.stage != ""
+    let busy = a.download != "" || a.stage != "" || s.importing()
     if !busy && a.failures.len() == 0 { return }
     v.col("activity", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { left: 12.0, right: 12.0, top: 12.0, bottom: 8.0 }, style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
         let style = v.style(ui.Style { bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 16.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.15, clip_children: true })
@@ -111,6 +111,13 @@ fn State.activity_card(s: State, mut v: ui.View<Msg>) {
             if a.download != "" {
                 rule(mut v, t, "above-download", false)
                 s.going(mut v, "download", a.download, "", a.percent, a.done, (a.left.clone(), a.right.clone()), false)
+            }
+            if s.importing() {
+                rule(mut v, t, "above-import", false)
+                v.row("import", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                    icon(mut v, "icon", .FilePlus2, 14.0, t.primary)
+                    v.text_box("label", s.words.t("navigator.importing"), .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.fg, medium(11.0)))
+                }
             }
             for (why, where, what) in a.failures { s.failed(mut v, why, where, what) }
             if a.stage != "" {

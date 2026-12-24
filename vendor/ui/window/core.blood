@@ -567,6 +567,24 @@ pub fn Window.clipboard_read(sh: ui.Window) -> Option<str> needs { ui.WindowHost
     ui.engine.host_clipboard_read(sh.core.host_handle())
 }
 
+/// The hotkey files dropped on the window press.
+pub const DROPPED: u32 = 0xD0F
+/// The clipboard's image, as PNG.
+pub fn Window.clipboard_image(sh: ui.Window) -> Option<Vec<u8>> needs { ui.WindowHost } { sh.taken(0) }
+/// The addresses of the files dropped last, a line each.
+pub fn Window.dropped(sh: ui.Window) -> Option<str> needs { ui.WindowHost } {
+    let .Some(got) = sh.taken(1) else { return .None }
+    .Some(std.text.from_utf8_lossy(got))
+}
+priv fn Window.taken(sh: ui.Window, what: u32) -> Option<Vec<u8>> needs { ui.WindowHost } {
+    let none: Vec<u8> = []
+    let n = ui.WindowHost.taken(sh.core.host_handle(), what, mut none)
+    if n == 0 { return .None }
+    let out: Vec<u8> = Vec.filled(n, 0)
+    if ui.WindowHost.taken(sh.core.host_handle(), what, mut out) != n { return .None }
+    .Some(out)
+}
+
 /// Writes UTF-8 `text` to the native system pasteboard when supported; empty `text` clears it.
 pub fn Window.clipboard_write(sh: ui.Window, text: str) -> bool needs { ui.WindowHost } {
     ui.engine.host_clipboard_write(sh.core.host_handle(), text)

@@ -24,6 +24,8 @@ fn editor(s: State, mut v: ui.View<Msg>) {
     chord(mut v, 'z', ui.Mods { cmd: true, shift: true }, .Redo)
     chord(mut v, 'a', ctrl, .SelectAll)
     chord(mut v, 'd', ctrl, .Deselect)
+    if o.typing.len() == 0 { chord(mut v, 'v', ctrl, .Paste) }
+    v.key(.Hotkey { id: ui.DROPPED }, ui.Mods {}, .Dropped)
     chord(mut v, '0', ctrl, .Fit)
     chord(mut v, '1', ctrl, .ActualSize)
     chord(mut v, '=', ctrl, .ZoomIn)
@@ -48,6 +50,7 @@ fn editor(s: State, mut v: ui.View<Msg>) {
     }
     if s.menu is .Some(menu) { s.dropped(mut v, menu) }
     if s.choice is .Some(choice) { s.choices(mut v, choice) }
+    if s.importing_at is .Some((x, y)) { s.import_menu(mut v, x, y) }
     if s.actions is .Some((x, y, pages)) { s.page_menu(mut v, x, y, pages) }
     if s.doomed_pages.len() > 0 {
         let gone = s.doomed_pages.len()
@@ -68,7 +71,7 @@ priv fn State.title_bar(s: State, mut v: ui.View<Msg>) {
         }
         v.row("menus", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 2.0, pad: ui.Insets { left: 8.0 } }) { mut v =>
             for (menu, key) in MENUS {
-                let on = s.menu == .Some(menu)
+                let on = s.menu == .Some(menu) || s.menu == .Some(.Import) && menu == .File
                 let style = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(9.0, 0.0), bg: if on { .Some(t.hover()) } else { .None }, hover_bg: .Some(t.hover()) })
                 pressable(mut v, key, s.words.t(key), .Hug, 26.0, style, ink(mut v, t.fg, font(11.0)), .Menu(if on { .None } else { .Some(menu) }))
             }
@@ -87,13 +90,13 @@ priv fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
     let o: view Project = s.open[0]
     let left: f32 = 8.0
     for (other, key) in MENUS {
-        if other == menu { break }
+        if other == menu || menu == .Import { break }
         left += v.measure_text(s.words.t(key), font(11.0)) + 20.0
     }
     let (back, on) = (o.session.undo_label() is .Some(_), o.session.redo_label() is .Some(_))
     let entries: Vec<(str, str, Act, bool)> = match menu {
-        .File => [("menu.closeProject", "", .CloseProject, true)]
-        .Edit => [("menu.undo", "Ctrl+Z", .Undo, back), ("menu.redo", "Ctrl+Shift+Z", .Redo, on), ("menu.selectAllLayers", "Ctrl+A", .SelectAll, true)]
+        .File | .Import => [("menu.closeProject", "", .CloseProject, true)]
+        .Edit => [("menu.undo", "Ctrl+Z", .Undo, back), ("menu.redo", "Ctrl+Shift+Z", .Redo, on), ("menu.paste", "Ctrl+V", .Paste, !s.importing()), ("menu.selectAllLayers", "Ctrl+A", .SelectAll, true)]
         .View => [("menu.zoomIn", "Ctrl++", .ZoomIn, true), ("menu.zoomOut", "Ctrl+-", .ZoomOut, true), ("menu.fit", "Ctrl+0", .Fit, true), ("menu.actualSize", "Ctrl+1", .ActualSize, true)]
     }
     v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
@@ -104,6 +107,14 @@ priv fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
         v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top: s.room.top - 4.0 } }) { mut v =>
             let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 8.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets.all(4.0) })
             v.col("card", ui.Box { w: .Fixed { pt: 230.0 }, style: card }) { mut v =>
+                if menu == .File || menu == .Import {
+                    let busy = s.importing()
+                    v.row("import", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, bg: if menu == .Import { .Some(t.hover()) } else { .None }, hover_bg: if busy { .None } else { .Some(t.hover()) }, opacity: if busy { 0.45 } else { 1.0 } }) }) { mut v =>
+                        if !busy { v.on_click(.Menu(.Some(if menu == .Import { .File } else { .Import }))) }
+                        v.text_box("name", s.words.t(if busy { "navigator.importing" } else { "menu.import" }), .Fill, .Hug, ink(mut v, t.fg, font(12.0)))
+                        icon(mut v, "more", .ChevronRight, 14.0, t.muted)
+                    }
+                }
                 for (key, keys, act, enabled) in entries {
                     v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: if enabled { .Some(t.hover()) } else { .None }, opacity: if enabled { 1.0 } else { 0.45 } }) }) { mut v =>
                         if enabled { v.on_click(.Act(act)) }
@@ -113,6 +124,7 @@ priv fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
                 }
             }
         }
+        if menu == .Import { v.col("import-place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left + 228.0, top: s.room.top - 4.0 } }) { mut v => s.import_card(mut v) } }
     }
 }
 
@@ -132,7 +144,13 @@ priv fn State.rail(s: State, mut v: ui.View<Msg>) {
                 }
             }
             if p.order.len() == 0 {
-                v.col("none", ui.Box { w: .Fill, pad: ui.Insets.all(12.0) }) { mut v => v.text("title", s.words.t("navigator.emptyTitle"), ink(mut v, t.muted, font(11.0))) }
+                v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+                    v.text("title", s.words.t("navigator.emptyTitle"), ink(mut v, t.fg, medium(11.0)))
+                    v.spacer("a", .Fill, .Fixed { pt: 4.0 })
+                    paragraph(mut v, "about", s.words.t("navigator.emptyDescription"), 10.0, t.muted, s.room.rail - 33.0, .Center)
+                    v.spacer("b", .Fill, .Fixed { pt: 12.0 })
+                    s.import_button(mut v)
+                }
                 return
             }
             v.scroll("pages", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets.all(6.0) }) { mut v =>

@@ -1,0 +1,10 @@
+/// Pages from files: images, archives of them, and PDFs, in name order, in sRGB, a long strip cut at its gutters.
+Package {
+    name: "imports"
+    caps: [.Fs, .Clock, .Random]
+    deps: [
+        Dep { name: "native", allow_ffi: true },
+        Dep { name: "page", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "scene", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+    ]
+}

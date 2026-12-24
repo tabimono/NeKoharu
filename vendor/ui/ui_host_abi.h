@@ -59,6 +59,8 @@
 
 // HostEvent.kind values matching pkg/ui/shell_core.blood.
 #define UI_EV_HOTKEY      11u
+// The hotkey told of when files are dropped on the window, whose addresses `blood_ui_taken` gives.
+#define UI_HOTKEY_DROPPED 0xD0Fu
 #define UI_EV_BLUR        12u
 #define UI_EV_FOCUS       13u
 #define UI_EV_MODS        14u

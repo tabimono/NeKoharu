@@ -470,6 +470,9 @@ pub extern service WindowHost {
     fn font(host: u64, face: u64, spec: [u8], weight: u64) -> u64 = "blood_ui_font"
     fn field_offsets(host: u64, text: [u8], size_pt: f32, face: u64, bytes: [u64], mut out: [f32]) -> u64 = "blood_ui_field_offsets"
     fn clipboard_read(host: u64, mut out: [u8]) -> u64 = "blood_ui_clipboard_read"
+    /// What isn't text: with `what` 0 the clipboard's image as PNG, with 1 the addresses of the files dropped last, told of as
+    /// the hotkey `ui.DROPPED`. Without room it says how much there is, which the next call copies and lets go of.
+    fn taken(host: u64, what: u32, mut out: [u8]) -> u64 = "blood_ui_taken"
     fn clipboard_write(host: u64, text: [u8]) -> u64 = "blood_ui_clipboard_write"
     fn measure_text(host: u64, text: [u8], size_pt: f32, weight: u64, family: [u8]) -> f32 = "blood_ui_measure_text"
     /// Fills `out` with `ui.FONT_METRICS_LEN` points (ascent, descent, leading, cap height) of

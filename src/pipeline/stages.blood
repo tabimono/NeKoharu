@@ -28,7 +28,7 @@ pub fn scan(s: scene.Session, id: scene.Id) -> Option<pix.Grid<pix.Rgb>> needs {
     .Some(cut(whole, r))
 }
 /// An image file's pixels, its transparency dropped.
-pub fn pictured(bytes: Vec<u8>) -> pix.Grid<pix.Rgb> fails { scene.Error } {
+pub fn pictured(bytes: Vec<u8>) -> pix.Grid<pix.Rgb> needs { native.C } fails { scene.Error } {
     let (w, h, data) = page.decoded(bytes)?
     pix.Grid { w: w.to_u64(), h: h.to_u64(), data: [pix.Rgb { r: data[4 * i], g: data[4 * i + 1], b: data[4 * i + 2] } for i in 0..data.len() / 4] }
 }

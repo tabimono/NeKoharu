@@ -1,0 +1,140 @@
+namespace imports
+
+/// The page files the dialog offers.
+pub const EXTENSIONS: [str; 11] = ["png", "jpg", "jpeg", "webp", "avif", "jxl", "zip", "cbz", "rar", "cbr", "pdf"]
+/// PDF points to pixels at 300 DPI, for a page that isn't a scan, which keeps fine lettering and line art.
+const PDF_SCALE: f64 = 300.0 / 72.0
+
+/// Why the files can't come in.
+@derive(Eq, Show) pub struct Bad { pub message: str }
+
+/// An image as a file of the project, the name its pages take, and the regions of it they show when it's a long strip.
+pub struct Found { pub name: Option<str>, pub bytes: Vec<u8>, pub regions: Vec<scene.Rect> }
+
+@derive(Copy, Eq) enum Kind { Image, Archive, Pdf }
+
+priv fn file_of(path: str) -> str { path.split("/")[path.split("/").len() - 1].clone() }
+/// A file's name without its extension, and that in lower case; a dot at the start of a name begins none.
+priv fn parted(file: str) -> (str, str) {
+    let parts = file.split(".")
+    if parts.len() < 2 || parts.len() == 2 && parts[0].is_empty() { return (file.clone(), "") }
+    let ending = parts[parts.len() - 1]
+    (file[..file.len() - ending.len() - 1].clone(), ending.lower())
+}
+priv fn kind(file: str) -> Option<Kind> {
+    match parted(file).1 {
+        "png" | "apng" | "jpg" | "jpeg" | "jfif" | "webp" | "avif" | "jxl" => .Some(.Image)
+        "zip" | "cbz" | "rar" | "cbr" => .Some(.Archive)
+        "pdf" => .Some(.Pdf)
+        _ => .None
+    }
+}
+/// The files an OS leaves in a folder it archives, which aren't pages: macOS's resource forks and Finder settings, and
+/// Windows's thumbnail cache and folder settings.
+priv fn metadata(path: str) -> bool {
+    let parts = path.lower().split("/")
+    let last = parts[parts.len() - 1]
+    parts.contains("__macosx") || last.starts_with("._") || last == ".ds_store" || last == "thumbs.db" || last == "desktop.ini"
+}
+
+/// The pages of files and folders, in name order, numbers by value; an archive's or a PDF's own pages in theirs.
+pub fn read(picked: Vec<str>) -> Vec<Found> needs { native.C, std.sys.Fs } fails { Bad } {
+    let paths: Vec<str> = []
+    for path in picked {
+        let stat = try { std.sys.Fs.stat(path)? } catch { _ => fail Bad { message: "$path can't be read" } }
+        if stat.kind != .Dir {
+            paths.push(path.clone())
+            continue
+        }
+        let held = try { std.sys.Fs.list(path)? } catch { _ => fail Bad { message: "$path can't be read" } }
+        for entry in held { if kind(entry.name) is .Some(_) {
+            let own = "$path/${entry.name}"
+            if (try std.sys.Fs.stat(own)) is .Ok(s) && s.kind == .File { paths.push(own) }
+        } }
+    }
+    paths.retain { path => !metadata(file_of(path)) }
+    // By the whole path, so two folders' pages don't interleave.
+    paths.sort_by { a, b => natural(a, b) }
+    let out: Vec<Found> = []
+    for path in paths {
+        let (stem, _) = parted(file_of(path))
+        let .Some(kind) = kind(file_of(path)) else { fail Bad { message: "$path isn't an image, an archive, or a PDF" } }
+        match kind {
+            .Image => out.push(found(path, stem, bytes_of(path)?)?)
+            .Archive => for (name, bytes) in move images(path)? { out.push(found("$path: $name", parted(file_of(name.replace("\\", "/"))).0, move bytes)?) }
+            .Pdf => {
+                let bytes = bytes_of(path)?
+                let pdf = native.Pdf.open(bytes.view_of()) catch { native.Failed { message, .. } => fail Bad { message: "$path: $message" } }
+                defer pdf.close()
+                if pdf.pages == 0 { fail Bad { message: "$path has no pages" } }
+                let digits = std.num.max("${pdf.pages}".len(), 3)
+                let done: u32 = 0
+                while done < pdf.pages {
+                    let drawn = pdf.drawn(done, PDF_SCALE) catch { native.Failed { message, .. } => fail Bad { message: "$path: $message" } }
+                    for bytes in move drawn {
+                        done += 1
+                        let number = "$done"
+                        while number.len() < digits { number = "0$number" }
+                        out.push(found(path, "$stem-$number", move bytes)?)
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn bytes_of(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Bad } {
+    try { std.sys.Fs.read(path)? } catch { _ => fail Bad { message: "$path can't be read" } }
+}
+
+/// An archive's images by their paths in it, in name order.
+priv fn images(path: str) -> Vec<(str, Vec<u8>)> needs { native.C } fails { Bad } {
+    let out: Vec<(str, Vec<u8>)> = []
+    try {
+        let held = native.Archive.open(path)?
+        defer held.close()
+        while held.next()? is .Some(entry) {
+            if entry.link == "" && kind(file_of(entry.path)) == .Some(.Image) && !metadata(entry.path) { out.push((entry.path.clone(), held.read()?)) }
+        }
+    } catch { native.Failed { message, .. } => fail Bad { message: "$path: $message" } }
+    if out.len() == 0 { fail Bad { message: "$path holds no images" } }
+    out.sort_by { a, b => natural(a.0, b.0) }
+    out
+}
+
+/// The page of an image pasted, which has no name.
+pub fn pasted(move bytes: Vec<u8>) -> Vec<Found> needs { native.C } fails { Bad } { [Found { name: .None, ..found("clipboard", "", move bytes)? }] }
+
+/// An image at `path` as it goes into a project: in sRGB, as every page is drawn, read by the models, and exported.
+priv fn found(path: str, name: str, move bytes: Vec<u8>) -> Found needs { native.C } fails { Bad } {
+    try {
+        let .Some((w, h)) = scene.size_of(bytes) else { fail Bad { message: "$path isn't an image" } }
+        if native.image_profiled(bytes.view_of()) {
+            let (w, h, pixels) = page.decoded(bytes)?
+            if native.image_srgb(bytes.view_of(), w, h, pixels.view_of())? is .Some(own) { bytes = own.clone() }
+        }
+        let cut: Vec<scene.Rect> = if long(w, h) { regions(w, page.decoded(bytes)?.2) } else { [] }
+        return Found { name: .Some(name.clone()), bytes: move bytes, regions: cut }
+    } catch {
+        native.Failed { message, .. } => fail Bad { message: "$path: $message" }
+        Bad { message } => fail Bad { message: message.clone() }
+        e => fail Bad { message: "$path: $e" }
+    }
+}
+
+/// The ops that add each image as a file, and a page of it or of each region of it, from `index` on.
+pub fn adding(index: u64, move pages: Vec<Found>) -> Vec<scene.Op> {
+    let out: Vec<scene.Op> = []
+    let at = index
+    for own in pages {
+        let hash = scene.Hash.of(own.bytes.view_of())
+        out.push(.AddFile { bytes: own.bytes.clone() })
+        let shown: Vec<Option<scene.Rect>> = if own.regions.len() == 0 { [.None] } else { [.Some(r) for r in own.regions] }
+        for within in shown {
+            out.push(.AddPage { id: "", index: at, size: .None, background: .Some(hash), within, name: own.name.clone() })
+            at += 1
+        }
+    }
+    out
+}

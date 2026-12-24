@@ -114,7 +114,11 @@ fn assembled(session: scene.Session, picture: scene.Id, format: scene.PixelForma
 }
 
 /// An imported file's pixels, straight-alpha RGBA, its size checked before any is decoded.
-pub fn decoded(bytes: Vec<u8>) -> (u32, u32, Vec<u8>) fails { scene.Error } {
+pub fn decoded(bytes: Vec<u8>) -> (u32, u32, Vec<u8>) needs { native.C } fails { scene.Error } {
+    if native.image_size(bytes.view_of()) is .Some((w, h)) {
+        check_size(w, h)?
+        return (w, h, try { native.image_decode(bytes.view_of())? } catch { _ => fail scene.Error.Rejected("not a supported image") })
+    }
     let caps = image.Caps { max_pixels: 1 << 28 }
     let head = try { image.inspect(bytes, caps)? } catch { _ => fail scene.Error.Rejected("not a supported image") }
     check_size(head.w, head.h)?

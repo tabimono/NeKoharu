@@ -582,15 +582,19 @@ priv fn Draft.paint(mut d: Draft, s: Session, layer: str, rect: Rect, pixels: Ve
 }
 
 /// The size of what `b` shows of its file: the whole file, or its region, which must lie inside the file and not be empty.
+/// The size of an image file, by its header; `None` for one that isn't an image.
+pub fn size_of(bytes: Vec<u8>) -> Option<(u32, u32)> needs { native.C } {
+    if image.probe(bytes.view_of(), image.Caps {}) is .Some(info) { .Some((info.w, info.h)) } else { native.image_size(bytes.view_of()) }
+}
 priv fn shown_size(s: Session, d: Draft, b: Background) -> Size needs { native.C } fails { Error } {
     let bytes = try { read_blob(s.db, b.file)? } catch {
         Error.NotFound(_) => fail d.wrong("file ${b.file} was not added")
         e => fail e
     }
-    let .Some(info) = image.probe(bytes.view_of(), image.Caps {}) else { fail d.wrong("file ${b.file} isn't an image") }
-    let .Some(r) = b.r#region else { return Size { width: info.w, height: info.h } }
-    let inside = r.x >= 0 && r.y >= 0 && r.width > 0 && r.height > 0 && r.x.to_i64() + r.width.to_i64() <= info.w.to_i64() && r.y.to_i64() + r.height.to_i64() <= info.h.to_i64()
-    if !inside { fail d.wrong("region ${r.width}×${r.height} at ${r.x}, ${r.y} isn't inside file ${b.file}, which is ${info.w}×${info.h}") }
+    let .Some((w, h)) = size_of(bytes) else { fail d.wrong("file ${b.file} isn't an image") }
+    let .Some(r) = b.r#region else { return Size { width: w, height: h } }
+    let inside = r.x >= 0 && r.y >= 0 && r.width > 0 && r.height > 0 && r.x.to_i64() + r.width.to_i64() <= w.to_i64() && r.y.to_i64() + r.height.to_i64() <= h.to_i64()
+    if !inside { fail d.wrong("region ${r.width}×${r.height} at ${r.x}, ${r.y} isn't inside file ${b.file}, which is $w×$h") }
     Size { width: r.width, height: r.height }
 }
 

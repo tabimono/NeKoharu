@@ -7,6 +7,7 @@ Package {
     deps: [
         Dep { name: "geom" },
         Dep { name: "image", source: .Blood },
+        Dep { name: "imports", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "inpaint", allow_ffi: true },
         Dep { name: "layout", allow_ffi: true },
         Dep { name: "llm", allow_ffi: true, caps: [.Fs] },

@@ -1,0 +1,64 @@
+/// A webtoon's episode in one image, cut into pages at its gutters. Follows SmartStitch's pixel comparison:
+/// https://github.com/MechTechnology/SmartStitch/blob/8a80e75ceb22f97acb6e85533d2c2817f84add89/core/detectors/pixel_comparison.py
+namespace imports
+
+/// The height a page is cut under when it can be: the long side the layout model reads a page at.
+const HEIGHT: u64 = 1920
+/// How far down a cut looks, and so the tallest page it leaves.
+const REACH: u64 = 2 * HEIGHT
+/// SmartStitch's defaults: a row is flat when no two neighbours differ by more, leaving out so many pixels at each side.
+const STEP: u8 = 25
+const MARGIN: u64 = 5
+/// The fewest flat rows a gutter has: thinner runs turn up in soft shading, between lines of narration, and between the
+/// lines of a balloon wider than the strip.
+const GUTTER: u64 = 30
+
+/// Whether an image is a strip, not a page: taller than any page the cutter leaves, and over five times as tall as it's wide.
+fn long(width: u32, height: u32) -> bool { height.to_u64() > REACH && height / 5 > width }
+
+/// The regions of a strip of RGBA rows that its pages show, top to bottom.
+fn regions(width: u32, data: Vec<u8>) -> Vec<scene.Rect> {
+    let row = width.to_u64() * 4
+    let flat: Vec<bool> = [is_flat(data, y * row, width.to_u64()) for y in 0..data.len() / row]
+    let out: Vec<scene.Rect> = []
+    let top: u64 = 0
+    while top < flat.len() {
+        let height = next(flat, top)
+        out.push(scene.Rect { x: 0, y: top.to_i32(), width, height: height.to_u32() })
+        top += height
+    }
+    out
+}
+
+priv fn is_flat(data: Vec<u8>, at: u64, width: u64) -> bool {
+    if width < 2 * MARGIN + 2 { return true }
+    for i in (at + MARGIN * 4)..(at + (width - MARGIN - 1) * 4) {
+        let (a, b) = (data[i], data[i + 4])
+        if i % 4 != 3 && (if a > b { a - b } else { b - a }) > STEP { return false }
+    }
+    true
+}
+
+/// How many rows the next page takes from `top`: all that are left when they fit one, else up to the tallest gutter in reach
+/// of the height, then in reach at all.
+priv fn next(flat: Vec<bool>, top: u64) -> u64 {
+    if flat.len() - top <= HEIGHT { return flat.len() - top }
+    gutter(flat, top, HEIGHT / 2, HEIGHT) ?? gutter(flat, top, HEIGHT, REACH) ?? HEIGHT
+}
+
+/// Where in (`after`, `to`] to cut: the middle of the tallest stretch of a gutter there, the lower of two as tall.
+priv fn gutter(flat: Vec<bool>, from: u64, after: u64, to: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let (tallest, start): (u64, u64) = (0, from)
+    while start < flat.len() && start - from <= to {
+        let end = start + 1
+        while end < flat.len() && flat[end] == flat[start] { end += 1 }
+        let (top, bottom) = (std.num.max(start - from, after + 1), std.num.min(end - from, to + 1))
+        if flat[start] && end - start >= GUTTER && top < bottom && bottom - top >= tallest {
+            tallest = bottom - top
+            best = .Some((top + bottom) / 2)
+        }
+        start = end
+    }
+    best
+}

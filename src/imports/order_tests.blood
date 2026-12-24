@@ -1,0 +1,7 @@
+namespace imports
+
+test "names go in the order the alphanumeric-sort crate gives them" {
+    let names = ["shot-2", "shot-1", "shot-11", "001", "01", "1a", "01a", "1", "第1-2章", "第1章", "中", "10", "000", "0", "a", "", "1-1點", "1點"]
+    names.sort_by { a, b => natural(a, b) }
+    assert names == ["", "0", "000", "1", "01", "001", "1點", "1-1點", "1a", "01a", "10", "a", "shot-1", "shot-2", "shot-11", "中", "第1章", "第1-2章"]
+}

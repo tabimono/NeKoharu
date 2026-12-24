@@ -1,0 +1,24 @@
+/// Page files as they're imported: `compare imports OUT PATH...` writes each page's RGBA into OUT and says its name, size
+/// and regions, as a program around the reference's `import.rs` does.
+namespace compare
+
+fn imported(out: str, paths: Vec<str>) needs { native.C, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    for path in paths {
+        let from = std.sys.Clock.now()
+        try {
+            let i: u64 = 0
+            let parts = path.split("/")
+            for own in imports.read([path.clone()])? {
+                let (w, h, pixels) = page.decoded(own.bytes)?
+                let file = "${parts[parts.len() - 1]}-$i.rgba"
+                std.sys.Fs.write("$out/$file", pixels)?
+                std.sys.Stdio.eprintln("$file\t${own.name ?? ""}\t${w}x$h\t${std.text.join(["${r.y}+${r.height}" for r in own.regions], ",")}")
+                i += 1
+            }
+        } catch {
+            imports.Bad { message } => std.sys.Stdio.eprintln("$path\terror $message")
+            e => std.sys.Stdio.eprintln("$path\terror: its pixels")
+        }
+        std.sys.Stdio.eprintln("$path ${(std.sys.Clock.now() - from) / 1_000_000} ms")
+    }
+}

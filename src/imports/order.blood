@@ -1,0 +1,48 @@
+/// Names in the order the `alphanumeric-sort` crate gives them: numbers by value.
+namespace imports
+
+priv fn digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+/// The digits of `s` from `at`: how many zeros lead them, where the others start, and where they end.
+priv fn number(s: Vec<u32>, at: u64) -> (u64, u64) {
+    let from = at
+    while from < s.len() && s[from] == '0' { from += 1 }
+    let to = from
+    while to < s.len() && digit(s[to]) { to += 1 }
+    (from, to)
+}
+
+fn natural(a: str, b: str) -> Ordering { ordered(letters(a), letters(b)) }
+priv fn letters(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() {
+        let code: u32 = c
+        out.push(code)
+    }
+    out
+}
+priv fn ordered(a: Vec<u32>, b: Vec<u32>) -> Ordering {
+    let (i, j): (u64, u64) = (0, 0)
+    // `1話` goes before `1-1話`, though a dash is less than any letter past Latin.
+    let after_number = false
+    // Of two alike but for a number's leading zeros, the one with fewer goes first.
+    let zeros: Ordering = .Equal
+    while i < a.len() && j < b.len() {
+        if digit(a[i]) && digit(b[j]) {
+            let ((i0, i1), (j0, j1)) = (number(a, i), number(b, j))
+            if i1 - i0 != j1 - j0 { return (i1 - i0).cmp(j1 - j0) }
+            for k in 0..i1 - i0 { if a[i0 + k] != b[j0 + k] { return a[i0 + k].cmp(b[j0 + k]) } }
+            let by = (i0 - i).cmp(j0 - j)
+            if by == .Equal { after_number = true } else if zeros == .Equal { zeros = by }
+            i = i1
+            j = j1
+            continue
+        }
+        let by = a[i].cmp(b[j])
+        if by != .Equal { return if after_number && (a[i] > 255) != (b[j] > 255) { if by == .Less { .Greater } else { .Less } } else { by } }
+        after_number = false
+        i += 1
+        j += 1
+    }
+    if j < b.len() { .Less } else if i < a.len() { .Greater } else { zeros }
+}

@@ -2432,6 +2432,7 @@ void blood_ui_wait(uint64_t wait_ms) {
 #ifndef UI_LINUX_SHELL_UNITY
 UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap);
 UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len);
+UI_LINUX_INTERNAL uint64_t wayland_taken(LinuxShell *s, uint32_t what, uint8_t *out, uint64_t cap);
 UI_LINUX_INTERNAL uint64_t x11_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap);
 UI_LINUX_INTERNAL uint64_t x11_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len);
 #endif
@@ -2445,6 +2446,12 @@ uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
     if (s->kind == UI_SURFACE_WAYLAND) return wayland_clipboard_read(s, out, cap);
     if (s->kind == UI_SURFACE_XCB) return x11_clipboard_read(s, out, cap);
     return 0uLL;
+}
+
+uint64_t blood_ui_taken(uint64_t host, uint32_t what, uint8_t *out, uint64_t cap) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND) return 0uLL;
+    return wayland_taken(s, what, out, cap);
 }
 
 uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len) {
@@ -2746,6 +2753,7 @@ uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
     errno = ENOSYS;
     return 0uLL;
 }
+uint64_t blood_ui_taken(uint64_t host, uint32_t what, uint8_t *out, uint64_t cap) { (void)host; (void)what; (void)out; (void)cap; return 0uLL; }
 uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len) {
     (void)host; (void)text; (void)len;
     errno = ENOSYS;

@@ -27,7 +27,7 @@ priv fn State.new_project(s: State, mut v: ui.View<Msg>) {
         v.spacer("a", .Fill, .Fixed { pt: 20.0 })
         v.text("title", s.words.t("start.newProject"), ink(mut v, t.fg, semibold(15.0)))
         v.spacer("b", .Fill, .Fixed { pt: 4.0 })
-        paragraph(mut v, "about", s.words.t("start.newDescription"), 11.0, t.muted, 250.0)
+        paragraph(mut v, "about", s.words.t("start.newDescription"), 11.0, t.muted, 250.0, .Start)
         v.spacer("c", .Fill, .Fixed { pt: 24.0 })
         let label = s.words.t("start.projectName")
         v.text("label", label, ink(mut v, t.fg, medium(10.0)))
@@ -38,14 +38,14 @@ priv fn State.new_project(s: State, mut v: ui.View<Msg>) {
         v.spacer("e", .Fill, .Fixed { pt: 10.0 })
         button(mut v, t, "create", s.words.t("start.create"), is_file_name(s.name), false, .Fill, .Create)
         v.spacer("f", .Fill, .Fill)
-        paragraph(mut v, "hint", s.words.t("start.storageHint"), 10.0, t.muted, 250.0)
+        paragraph(mut v, "hint", s.words.t("start.storageHint"), 10.0, t.muted, 250.0, .Start)
     }
 }
 
 /// `text` over as many lines as it needs to be `width` points wide at most.
-fn paragraph(mut v: ui.View<Msg>, key: str, text: str, size: f32, color: ui.Color, width: f32) {
+fn paragraph(mut v: ui.View<Msg>, key: str, text: str, size: f32, color: ui.Color, width: f32, align: ui.Align) {
     let style = ink(mut v, color, font(size))
-    v.col(key, ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+    v.col(key, ui.Box { w: .Fill, gap: 3.0, align }) { mut v =>
         let line = ""
         let n: u64 = 0
         for word in text.split(" ") {
@@ -97,7 +97,7 @@ fn State.ask(s: State, mut v: ui.View<Msg>, title: str, about: str, sure: str, m
         let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 14.0, shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.3, pad: ui.Insets.all(24.0) })
         v.col("card", ui.Box { w: .Fixed { pt: 380.0 }, gap: 10.0, style: card }) { mut v =>
             v.text("title", title, ink(mut v, t.fg, semibold(15.0)))
-            paragraph(mut v, "about", about, 12.0, t.muted, 330.0)
+            paragraph(mut v, "about", about, 12.0, t.muted, 330.0, .Start)
             v.spacer("gap", .Fill, .Fixed { pt: 8.0 })
             v.row("buttons", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
                 plain_button(mut v, t, "cancel", s.words.t("common.cancel"), no)

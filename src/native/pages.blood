@@ -1,0 +1,41 @@
+/// The page files Blood's own decoders can't read, and the desktop's file dialog.
+namespace native
+
+/// The size of an AVIF or a JPEG XL; `None` for another file.
+pub fn image_size(bytes: [u8]) -> Option<(u32, u32)> needs { C } {
+    let r = (try taken(C.image_size(bytes))).ok() ?? return .None
+    if r.more() { .Some((r.u32(), r.u32())) } else { .None }
+}
+/// The first image of an AVIF or a JPEG XL as RGBA, in its own colours.
+pub fn image_decode(bytes: [u8]) -> Vec<u8> needs { C } fails { Failed } { taken(C.image_decode(bytes))?.bytes.clone() }
+/// Whether a file embeds a colour profile its pixels are converted from.
+pub fn image_profiled(bytes: [u8]) -> bool needs { C } { C.image_profiled(bytes) != 0 }
+/// The file `bytes`, whose RGBA `pixels` are, in sRGB as a PNG; `None` when that changes nothing one sees.
+pub fn image_srgb(bytes: [u8], width: u32, height: u32, pixels: [u8]) -> Option<Vec<u8>> needs { C } fails { Failed } {
+    let r = taken(C.image_srgb(bytes, width, height, pixels))?
+    if r.more() { .Some(r.bytes.clone()) } else { .None }
+}
+
+/// A PDF; one thread reads one at a time.
+@derive(Copy) pub struct Pdf { priv handle: i64, priv own: i64, pub pages: u32 }
+pub fn Pdf.open(bytes: [u8]) -> Pdf needs { C } fails { Failed } {
+    let r = taken(C.pdf_open(bytes))?
+    Pdf { handle: r.i64(), own: r.i64(), pages: r.u32() }
+}
+/// Up to 8 pages from `index` on as PNGs, `scale` pixels to a point, or as large as its image when one is a scan.
+pub fn Pdf.drawn(p: Pdf, index: u32, scale: f64) -> Vec<Vec<u8>> needs { C } fails { Failed } {
+    let r = taken(C.pdf_pages(p.handle, index, std.num.min(8, p.pages - index), scale))?
+    let out: Vec<Vec<u8>> = []
+    while r.more() { out.push(r.blob()) }
+    out
+}
+pub fn Pdf.close(p: Pdf) needs { C } { C.pdf_close(p.handle, p.own) }
+
+/// What the user picks in the desktop's dialog, which this waits for: files that match one of `globs`, or a folder without
+/// any. Nothing when they cancel.
+pub fn pick(name: str, globs: Vec<str>) -> Vec<str> needs { C } fails { Failed } {
+    let r = taken(C.pick(if globs.len() == 0 { 1 } else { 0 }, name, std.text.join(["$g\0" for g in globs], "")))?
+    let out: Vec<str> = []
+    while r.more() { out.push(r.text()) }
+    out
+}

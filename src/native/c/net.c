@@ -4,6 +4,7 @@
 #include <archive.h>
 #include <archive_entry.h>
 #include <curl/curl.h>
+#include <locale.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -173,17 +174,25 @@ int64_t kh_archive_next(int64_t h) {
   struct archive *a = (struct archive *)(intptr_t)h;
   kh_result *r = kh_result_new();
   struct archive_entry *e;
-  for (;;) {
-    int code = archive_read_next_header(a, &e);
-    if (code == ARCHIVE_EOF) return kh_done(r);
-    if (code < ARCHIVE_WARN) return kh_fail(r, 1, archive_error_string(a) ? archive_error_string(a) : "the archive is damaged");
-    const char *name = archive_entry_pathname_utf8(e), *link = archive_entry_symlink(e);
+  /* A name past ASCII is only read in a locale that has its letters. */
+  static _Atomic(locale_t) letters;
+  if (!letters) letters = newlocale(LC_CTYPE_MASK, "C.UTF-8", (locale_t)0);
+  locale_t had = letters ? uselocale(letters) : (locale_t)0;
+  int code;
+  const char *name = NULL, *link = NULL;
+  do {
+    code = archive_read_next_header(a, &e);
+    if (code == ARCHIVE_EOF || code < ARCHIVE_WARN) break;
+    name = archive_entry_pathname_utf8(e);
     if (!name) name = archive_entry_pathname(e);
-    if (!name || !(archive_entry_filetype(e) == AE_IFREG || link)) continue;
-    kh_put_text(r, name, strlen(name));
-    kh_put_text(r, link ? link : "", link ? strlen(link) : 0);
-    return kh_done(r);
-  }
+    link = archive_entry_symlink(e);
+  } while (!name || !(archive_entry_filetype(e) == AE_IFREG || link));
+  if (had) uselocale(had);
+  if (code < ARCHIVE_WARN) return kh_fail(r, 1, archive_error_string(a) ? archive_error_string(a) : "the archive is damaged");
+  if (code == ARCHIVE_EOF) return kh_done(r);
+  kh_put_text(r, name, strlen(name));
+  kh_put_text(r, link ? link : "", link ? strlen(link) : 0);
+  return kh_done(r);
 }
 /* The file `next` came to, whole, or written at `path`. */
 int64_t kh_archive_read(int64_t h, const uint8_t *path, size_t n) {

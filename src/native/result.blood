@@ -56,6 +56,14 @@ pub shareable extern service C {
     fn archive_next(archive: i64) -> i64 = "kh_archive_next";
     fn archive_read(archive: i64, path: [u8]) -> i64 = "kh_archive_read";
     fn archive_close(archive: i64) -> () = "kh_archive_close";
+    fn image_size(bytes: [u8]) -> i64 = "kh_image_size";
+    fn image_decode(bytes: [u8]) -> i64 = "kh_image_decode";
+    fn image_profiled(bytes: [u8]) -> u8 = "kh_image_profiled";
+    fn image_srgb(bytes: [u8], w: u32, h: u32, pixels: [u8]) -> i64 = "kh_image_srgb";
+    fn pdf_open(bytes: [u8]) -> i64 = "kh_pdf_open";
+    fn pdf_pages(pdf: i64, index: u32, n: u32, scale: f64) -> i64 = "kh_pdf_pages";
+    fn pdf_close(pdf: i64, own: i64) -> () = "kh_pdf_close";
+    fn pick(folder: u8, name: [u8], globs: [u8]) -> i64 = "kh_pick";
     fn res_code(res: i64) -> i32 = "kh_res_code";
     fn res_len(res: i64) -> i64 = "kh_res_len";
     fn res_copy(res: i64, mut out: [u8]) -> () = "kh_res_copy";

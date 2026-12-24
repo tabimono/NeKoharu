@@ -1,7 +1,7 @@
 /// Image files read against the reference: `compare pictures DIR FILES`, with DIR holding the reference's pixels of each of FILES.
 namespace compare
 
-pub fn pictures_match(dir: str, files: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+pub fn pictures_match(dir: str, files: str) needs { native.C, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     try {
         for entry in std.sys.Fs.list(files)? {
             let bytes = std.sys.Fs.read("$files/${entry.name}")?

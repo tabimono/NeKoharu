@@ -7,6 +7,10 @@ pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std
         asks_match(args[1], args[2], args[3] == "1", args[4], args[5], args[6])
         return
     }
+    if args[0] == "imports" {
+        imported(args[1], [args[i].clone() for i in 2..args.len()])
+        return
+    }
     if args[0] == "told" {
         told_match(args[1], args[2])
         return

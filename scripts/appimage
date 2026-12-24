@@ -25,7 +25,7 @@ ln -s usr/bin/koharu "$dir/AppRun"
 mkdir "$dir/usr/lib"
 ldd out/koharu | awk '$3 ~ /^\// { print $3 }' | while read -r lib; do
   case $(basename "$lib") in
-    libharfbuzz.* | libcurl.* | libnghttp2.* | libssl.* | libcrypto.* | libarchive.* | libnettle.* | libacl.* | liblzma.* | liblz4.* | libbz2.* | libxml2.* | libxxhash.* | libzstd.* | libicu* | libpng* | libsqlite3.* | libwgpu_native.* | libkhjinja.* | libxkbcommon.* | libxcb-randr.*) install -m644 "$lib" "$dir/usr/lib/" ;;
+    libharfbuzz.* | libcurl.* | libnghttp2.* | libssl.* | libcrypto.* | libarchive.* | libnettle.* | libacl.* | liblzma.* | liblz4.* | libbz2.* | libxml2.* | libxxhash.* | libzstd.* | libicu* | libpng* | libsqlite3.* | libwgpu_native.* | libkhjinja.* | libavif.* | libdav1d.* | libjxl* | libhwy.* | libbrotli* | liblcms2.* | libpdfium.* | libxkbcommon.* | libxcb-randr.*) install -m644 "$lib" "$dir/usr/lib/" ;;
   esac
 done
 patchelf --set-rpath '$ORIGIN/../lib' "$dir/usr/bin/koharu"

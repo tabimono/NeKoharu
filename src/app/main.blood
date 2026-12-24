@@ -47,6 +47,7 @@ priv fn run(mut state: State, lanes: work.Lanes, move first: Option<Msg>) -> u8 
         match move turn {
             .Done => break
             .Draw => {
+                state.bring(sh, lanes, mut w)
                 paint(mut state, mut sh, w.draft.vp())
                 draw(state, mut w.draft)
                 let (d, t) = ui.engine.RunDriver.after_draw(move driver, mut sh, mut w, 16)
@@ -69,10 +70,11 @@ priv fn run(mut state: State, lanes: work.Lanes, move first: Option<Msg>) -> u8 
 priv fn State.rest(mut s: State, lanes: work.Lanes) needs { std.sys.Clock, std.sys.Process } {
     lanes.close()
     let from = std.sys.Clock.now()
-    while s.idle.len() < 2 || s.fetching {
+    while s.idle.len() < 2 || s.fetching || s.bringing.len() > 0 {
         for news in lanes.heard() {
             if news is .Ended { job, .. } { s.idle.push(job.lane()) }
             if news is .Fonts { .. } { s.fetching = false }
+            if news is .Found { .. } { s.bringing.clear() }
         }
         if std.sys.Clock.now() - from > 2_000_000_000 { std.sys.Process.exit(0) }
         std.sys.Clock.sleep(HEARD)
@@ -102,10 +104,12 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Ra
             let a = fork { lanes.run(.Networks) }
             let b = fork { lanes.run(.Words) }
             let c = fork { lanes.run(.Files) }
+            let d = fork { lanes.run(.Pages) }
             code = run(mut state, lanes, asked(args))
             let _ = std.tasks.Task.join(move a)
             let _ = std.tasks.Task.join(move b)
             let _ = std.tasks.Task.join(move c)
+            let _ = std.tasks.Task.join(move d)
         }
         lanes.release()
         code
