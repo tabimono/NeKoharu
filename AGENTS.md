@@ -71,3 +71,12 @@ Koharu is a local-first manga translator: a Rust workspace with a TypeScript int
 - A human reviews the whole diff and can explain every change. Do not submit an unreviewed autonomous patch.
 - Keep pull-request text short: problem, change, and verification.
 - Never add an AI assistant as a commit co-author, for example through a `Co-Authored-By` trailer.
+
+## The Blood app (branch `blood`)
+
+- `src` and `vendor/ui` replace the Rust and TypeScript app stage by stage; the old code is the reference, and goes when the new code matches it. The `.khr` format stays as released.
+- `scripts/blood` runs the pinned toolchain in its image: `scripts/blood check src/app`, `scripts/blood test src/canvas`, `scripts/blood build app.main -o out/koharu`. `scripts/appimage` packs that build.
+- After a change to layout or drawing, compare with the reference: `src/compare/package.blood` says how.
+- HarfBuzz is built in the image with FreeType support, since the distribution's is older and sets text differently.
+- `vendor/ui` is a patched copy. Its loop is run by `src/app/main.blood` itself, because a closure that needs services can't pass through `Window.run_with`.
+- Test windows only in a headless compositor, never on the desktop someone is working at. A virtual pointer or keyboard has to stay plugged in for the whole test; one made per click is gone before the app sees it.
