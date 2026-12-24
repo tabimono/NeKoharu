@@ -1,0 +1,76 @@
+namespace scene
+
+/// A page as Koharu 0.x wrote it.
+const PAGE: str = r#"{"id":"01a2a7f2-9531-76b4-a432-08fdfd889113","size":{"width":800,"height":1360},"background":{"file":"72c1c756d56f7106b6ed5b4cc412d0fd533b7a1042a00bf9a483851d934cb899","visible":true},"name":"scan","layers":[{"id":"01a2a7f2-9531-76b4-a432-08fe4c22dee1","name":"","visible":true,"locked":false,"opacity":0.8,"blend":"normal","attributes":{},"kind":"raster","offset":{"x":30,"y":30},"children":[]},{"id":"01a2a7f2-9539-72c2-8e8a-7b39c99a04da","name":"","visible":true,"locked":false,"opacity":0.7,"blend":"multiply","attributes":{},"kind":"group","children":[{"id":"01a2a7f2-9539-72c2-8e8a-7b3a7bd1d34e","name":"","visible":true,"locked":false,"opacity":1.0,"blend":"normal","attributes":{},"kind":"shape","path":"M100 850 C200 750 300 950 400 850 L400 1000 L100 1000 Z M150 900 L250 900 L250 960 L150 960 Z","fill_rule":"even_odd","fill":[1.0,0.5,0.0,1.0],"stroke":{"color":[0.0,0.0,1.0,0.5],"width":12.0},"children":[]},{"id":"01a2a7f2-9539-72c2-8e8a-7b3b609f4ff4","name":"","visible":true,"locked":false,"opacity":1.0,"blend":"normal","attributes":{},"kind":"shape","path":"M300 900 L600 900 L600 1100 L300 1100 Z","fill_rule":"even_odd","fill":[0.0,0.8,0.3,0.6],"stroke":null,"children":[{"id":"01a2a7f2-9539-72c2-8e8a-7b3cba3d1a8f","name":"","visible":true,"locked":false,"opacity":1.0,"blend":"normal","attributes":{},"kind":"mask","mode":"add","offset":{"x":280,"y":880},"children":[]},{"id":"01a2a7f2-953a-707b-b6e8-be251471aba3","name":"","visible":true,"locked":false,"opacity":1.0,"blend":"normal","attributes":{},"kind":"mask","mode":"subtract","offset":{"x":370,"y":940},"children":[]}]}]},{"id":"01a2a7f2-953a-707b-b6e8-be26395846c3","name":"","visible":true,"locked":false,"opacity":1.0,"blend":"normal","attributes":{},"kind":"image","file":"72c1c756d56f7106b6ed5b4cc412d0fd533b7a1042a00bf9a483851d934cb899","transform":[[0.25,-0.05,560.0],[0.05,0.25,1000.0]],"children":[]},{"id":"01a2a7f2-953a-707b-b6e8-be270b9e933b","name":"","visible":true,"locked":false,"opacity":1.0,"blend":"pass_through","attributes":{},"kind":"block","role":"text","source":{"content":[{"insert":"原文"}],"style":{"chars":{"family":"Arial","weight":null,"italic":null,"size":30.0,"fill":null,"stroke":null,"stroke_width":null},"align":"center","line_height":null},"frame":{"box":{"bounds":{"x":40.0,"y":1120.0,"width":300.0,"height":160.0},"fit":"shrink","anchor":"center"}},"direction":"horizontal","language":"en","transform":[[1.0,0.0,0.0],[0.0,1.0,0.0]]},"translation":{"content":[{"insert":"Cleaned and lettered"}],"style":{"chars":{"family":"Arial","weight":null,"italic":null,"size":30.0,"fill":null,"stroke":null,"stroke_width":null},"align":"center","line_height":null},"frame":{"box":{"bounds":{"x":40.0,"y":1120.0,"width":300.0,"height":160.0},"fit":"shrink","anchor":"center"}},"direction":"horizontal","language":"en","transform":[[1.0,0.0,0.0],[0.0,1.0,0.0]]},"mask":{"id":"01a2a7f2-953a-707b-b6e8-be28ea257024","name":"","visible":true,"locked":false,"opacity":1.0,"blend":"normal","attributes":{},"mode":"add","offset":{"x":0,"y":0},"children":[]},"cleanup":{"id":"01a2a7f2-953a-707b-b6e8-be29b0bf918c","name":"","visible":true,"locked":false,"opacity":1.0,"blend":"normal","attributes":{},"offset":{"x":0,"y":0},"children":[]},"children":[]},{"id":"01a2a7f2-9472-75d4-9331-7004a3768bd2","name":"","visible":true,"locked":false,"opacity":1.0,"blend":"normal","attributes":{},"kind":"text","content":[{"insert":"漢字","ruby":"かんじ"},{"insert":"と"},{"insert":"強調","attributes":{"family":null,"weight":null,"italic":null,"size":null,"fill":null,"stroke":null,"stroke_width":null,"emphasis":"sesame"}},{"insert":"の"},{"insert":"例文","ruby":"れいぶん"}],"style":{"chars":{"family":null,"weight":null,"italic":null,"size":40.0,"fill":null,"stroke":null,"stroke_width":null},"align":"start","line_height":null},"frame":{"box":{"bounds":{"x":560.0,"y":40.0,"width":200.0,"height":300.0},"fit":"shrink","anchor":"start"}},"direction":"vertical","language":"ja","transform":[[1.0,0.0,0.0],[0.0,1.0,0.0]],"children":[]}]}"#
+
+test "a page Koharu wrote is written back byte for byte" {
+    let page = std.json.decode<Page>(PAGE)?
+    assert page.layers.len() == 5
+    assert std.json.encode(page) == PAGE
+}
+
+test "unknown values and bad outlines are refused" {
+    let page = PAGE.replace("\"mode\":\"add\"", "\"mode\":\"add\",\"extra\":1")
+    assert (try std.json.decode<Page>(page)) is .Err(_)
+    assert (try std.json.decode<Page>(PAGE.replace("M100 850", "Q100"))) is .Err(_)
+}
+
+priv fn spans() -> RichText {
+    let bold = CharStyle { weight: .Some(700) }
+    RichText { spans: [Span { insert: "One " }, Span { insert: "漢字", attributes: bold.clone(), ruby: .Some("かんじ") }, Span { insert: " two" }] }
+}
+
+test "new wording keeps the marks and the ruby of what stayed" {
+    let t = spans().replaced("Once 漢字 too")
+    assert t.text() == "Once 漢字 too"
+    assert t.ruby() == [Ruby { base: Range { from: 5, to: 11 }, text: "かんじ" }]
+    assert t.marks_at(8).weight == .Some(700)
+    assert t.marks_at(3).weight is .None
+    // Half of a base may change; a base that loses more loses its ruby.
+    assert spans().replaced("One 漢文 two").ruby().len() == 1
+    assert spans().replaced("One 文章 two").ruby().len() == 0
+}
+
+test "typing inside a base joins it, and at its edge does not" {
+    let marks = spans().marks_at(7)
+    assert spans().spliced(Range { from: 7, to: 7 }, "の", marks).ruby()[0].base == Range { from: 4, to: 13 }
+    assert spans().spliced(Range { from: 10, to: 10 }, "の", marks).ruby()[0].base == Range { from: 4, to: 10 }
+    let struck = spans().marked(Range { from: 2, to: 7 }, CharStyle { italic: .Some(true) })
+    assert struck.spans.len() == 5
+    assert struck.marks_at(7) == CharStyle { weight: .Some(700), italic: .Some(true) }
+}
+
+priv fn words(s: Session, layer: Id) -> str {
+    let .Some(page) = s.project.page(s.project.order[0]) else { return "" }
+    let .Some(held) = page.layer(layer) else { return "" }
+    let .Some(text) = held.lettering() else { return "" }
+    text.content.text()
+}
+
+test "an edit is kept in the file, and undo takes it back there" {
+    provide { std.sys.Host, native.C } {
+        let dir = std.test.TempDir.with_prefix("scene")?
+        let path = "${dir.path()}/a.khr"
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = Session.create(path, Meta {})?
+        let page = std.json.decode<Page>(PAGE)?
+        // Its files aren't in this project.
+        page.background = .None
+        page.layers.retain { l => !(l.content is .Image(_)) }
+        let text = page.layers[page.layers.len() - 1].head.id
+        s.apply("Add page", Patch { order: .Some([page.id]), pages: [(page.id, .Some(page.clone()))] })?
+        let was = words(s, text)
+        s.set_rich_text("Type", text, RichText.plain("new words"))?
+        s.undo()?
+        assert words(s, text) == was && s.redo_label() == .Some("Type")
+        s.close()
+        s = Session.open(path, Meta {})?
+        assert s.project.order.len() == 1 && words(s, text) == was
+        s.set_rich_text("Type", text, RichText.plain("new words"))?
+        assert (try Session.open(path, Meta {})) is .Err(_)
+        s.close()
+        s = Session.open(path, Meta {})?
+        assert words(s, text) == "new words"
+        s.close()
+    }
+}

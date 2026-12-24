@@ -1,0 +1,233 @@
+/// The project file: one SQLite database holding a project, page images included. A page is its id
+/// and its JSON, its layers inside it, and a tile is its place and the hash of its bytes. This is
+/// the only file that speaks SQL.
+namespace scene
+
+/// "KHRU" in SQLite's header, so opening refuses any other database before reading its rows.
+const APPLICATION: i64 = 0x4b48_5255
+/// The format version this build writes, which any 1.x reader up to it opens.
+const VERSION: str = "1.7.0"
+
+/// `pages` and `blobs` keep their rowids: without one, a row holds only a quarter of a page before
+/// spilling, which read tiles five times slower when tried. A page of 16 KiB keeps most compressed
+/// tiles out of overflow chains.
+const SCHEMA: str = """
+    PRAGMA page_size=16384;
+    PRAGMA auto_vacuum=INCREMENTAL;
+    PRAGMA journal_mode=WAL;
+    PRAGMA application_id=1263030869;
+    CREATE TABLE project(
+      id TEXT PRIMARY KEY,
+      version TEXT NOT NULL,
+      pages TEXT NOT NULL,
+      meta TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE pages(id TEXT PRIMARY KEY, page TEXT NOT NULL) STRICT;
+    CREATE TABLE tiles(
+      layer TEXT NOT NULL,
+      x INTEGER NOT NULL,
+      y INTEGER NOT NULL,
+      hash TEXT NOT NULL,
+      PRIMARY KEY(layer, x, y)
+    ) STRICT, WITHOUT ROWID;
+    CREATE TABLE blobs(hash TEXT PRIMARY KEY, bytes BLOB NOT NULL) STRICT;
+    """
+
+/// One writer holds a project for as long as it's open, and a second finds it locked at once.
+const CONFIGURE: str = "PRAGMA busy_timeout=0; PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=NORMAL;"
+
+/// SQLite's failure in this package's terms.
+priv fn failed(f: native.Failed) -> Error {
+    match f.code & 0xff {
+        5 | 6 => .Busy
+        26 => .Corrupt("this is not a Koharu project")
+        _ => .Io(f.message.clone())
+    }
+}
+
+priv fn run(db: native.Db, sql: str, params: Vec<native.Cell>) -> native.Rows needs { native.C } fails { Error } {
+    try { db.run(sql, params)? } catch { f => fail failed(f) }
+}
+priv fn script(db: native.Db, sql: str) needs { native.C } fails { Error } {
+    try { db.script(sql)? } catch { f => fail failed(f) }
+}
+priv fn connect(path: str, create: bool) -> native.Db needs { native.C } fails { Error } {
+    try { native.Db.open(path, create)? } catch { f => fail failed(f) }
+}
+
+priv fn read_id(text: str) -> Id fails { Error } {
+    try { Id.parse(text)? } catch { _ => fail Error.Corrupt("$text is not an id") }
+}
+priv fn read_hash(text: str) -> Hash fails { Error } {
+    try { Hash.parse(text)? } catch { _ => fail Error.Corrupt("$text is not a hash") }
+}
+priv fn read_json<T: std.Json>(text: str, what: str) -> T fails { Error } {
+    try { std.json.decode<T>(text)? } catch { bad => fail Error.Corrupt("$what: ${bad.format()}") }
+}
+
+/// Whether this build reads a file of `version`: 1.x up to its own.
+priv fn readable(version: str) -> bool {
+    let parts = version.split(".")
+    if parts.len() != 3 || parts[0] != "1" { return false }
+    let minor = parts[1].parse_u64() ?? 1000
+    let patch = parts[2].parse_u64() ?? 1000
+    minor < 7 || (minor == 7 && patch == 0)
+}
+
+/// Creates a project file at `path`, which must not exist, holding `meta`.
+priv fn create_file(path: str, move meta: Meta) -> (native.Db, Project) needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { Error } {
+    if std.sys.Fs.exists(path) ?? true { fail Error.Io("$path already exists") }
+    let project = Project { id: Id.fresh()?, meta }
+    let db = connect(path, true)?
+    try {
+        script(db, CONFIGURE)?
+        script(db, SCHEMA)?
+        let _ = run(db, "INSERT INTO project VALUES (?1, ?2, ?3, ?4)", [.Text(project.id.text()), .Text(VERSION), .Text("[]"), .Text(std.json.encode(project.meta))])?
+    } catch { e => {
+        db.close()
+        // What can't be removed doesn't change what failed.
+        let _ = try remove_file(path)
+        fail e
+    } }
+    (db, project)
+}
+
+/// Deletes a project file and the journals beside it, which SQLite would replay into the next
+/// project made there.
+pub fn remove_file(path: str) needs { std.sys.Fs } fails { Error } {
+    try { std.sys.Fs.remove(path)? } catch { e => fail Error.Io("$path can't be removed: ${e.kind}") }
+    for suffix in ["-wal", "-journal"] {
+        let journal = "$path$suffix"
+        if std.sys.Fs.exists(journal) ?? false {
+            try { std.sys.Fs.remove(journal)? } catch { e => fail Error.Io("$journal can't be removed: ${e.kind}") }
+        }
+    }
+}
+
+/// Opens a project file and takes its lock, `meta` standing for what a file from before projects
+/// held it lacks. Nothing is written until the file has shown it is a project this build reads.
+priv fn open_file(path: str, move meta: Meta) -> (native.Db, Project) needs { native.C } fails { Error } {
+    let db = connect(path, false)?
+    try {
+        script(db, CONFIGURE)?
+        if run(db, "PRAGMA application_id", [])?.rows[0][0].int() != APPLICATION { fail Error.Corrupt("this is not a Koharu project") }
+        let project = load(db, move meta)?
+        sweep(db, project)?
+        (db, project)
+    } catch { e => {
+        db.close()
+        fail e
+    } }
+}
+
+priv fn load(db: native.Db, move meta: Meta) -> Project needs { native.C } fails { Error } {
+    let versions = run(db, "SELECT version FROM project", [])?
+    if versions.rows.len() != 1 { fail Error.Corrupt("a project has one project row") }
+    let version = versions.rows[0][0].text()
+    // The rows of any other version mean something this build can't know, so only its version is read.
+    if !readable(version) { fail Error.Version(version) }
+    let held = run(db, "SELECT * FROM project", [])?
+    let project = Project { id: read_id(held.rows[0][0].text())?, meta }
+    for i in 0..held.columns.len() {
+        let text = held.rows[0][i].text()
+        if held.columns[i] == "pages" { project.order = read_json<Vec<Id>>(text, "the page order")? }
+        if held.columns[i] == "meta" { project.meta = read_json<Meta>(text, "the project's meta")? }
+    }
+    for row in run(db, "SELECT id, page FROM pages", [])?.rows {
+        let id = read_id(row[0].text())?
+        let page = read_json<Page>(row[1].text(), "page $id")?
+        if page.id != id { fail Error.Corrupt("page ${page.id} is stored under $id") }
+        project.pages.insert(id, page)
+    }
+    for row in run(db, "SELECT layer, x, y, hash FROM tiles", [])?.rows {
+        let layer = read_id(row[0].text())?
+        let (x, y) = (row[1].int(), row[2].int())
+        // A tile whose pixels lie past what an `i32` holds would overflow every read of it.
+        if x.abs() > 0x1ff_ffff || y.abs() > 0x1ff_ffff { fail Error.Corrupt("a tile of layer $layer sits out of range") }
+        if !project.tiles.contains(layer) { project.tiles.insert(layer, Map.new()) }
+        let hash = read_hash(row[3].text())?
+        project.tiles.modify(layer) { mut held => held.insert((x.to_i32(), y.to_i32()), hash) }
+    }
+    project
+}
+
+/// Adds the files `layers` name to `names`.
+priv fn name_files(layers: Vec<Layer>, mut names: Set<Hash>) {
+    for layer in layers {
+        if layer.content is .Image(image) { let _ = names.insert(image.file) }
+        name_files(layer.children, mut names)
+    }
+}
+
+/// Fails if a blob the project names is missing, then removes the ones it doesn't name. Undo steps
+/// name blobs too, but none survive closing, so this only runs on open.
+priv fn sweep(db: native.Db, project: Project) needs { native.C } fails { Error } {
+    let names: Set<Hash> = Set.new()
+    for tiles in project.tiles.values_view() { for hash in tiles.values_view() { let _ = names.insert(hash) } }
+    for page in project.pages.values_view() {
+        if page.background is .Some(b) { let _ = names.insert(b.file) }
+        name_files(page.layers, mut names)
+    }
+    let unnamed: Vec<str> = []
+    let found: u64 = 0
+    for row in run(db, "SELECT hash FROM blobs", [])?.rows {
+        let text = row[0].text()
+        if names.contains(read_hash(text)?) { found += 1 } else { unnamed.push(text) }
+    }
+    if found != names.len() { fail Error.Corrupt("${names.len() - found} of its blobs are missing") }
+    if unnamed.len() == 0 { return }
+    script(db, "BEGIN")?
+    for hash in unnamed { let _ = run(db, "DELETE FROM blobs WHERE hash = ?1", [.Text(hash.clone())])? }
+    script(db, "COMMIT")?
+    let _ = run(db, "PRAGMA incremental_vacuum", [])?
+}
+
+priv fn read_blob(db: native.Db, hash: Hash) -> Vec<u8> needs { native.C } fails { Error } {
+    let held = run(db, "SELECT bytes FROM blobs WHERE hash = ?1", [.Text(hash.text())])?
+    if held.rows.len() == 0 { fail Error.NotFound("file $hash") }
+    match held.rows[0][0] {
+        .Blob(bytes) => bytes.clone()
+        _ => fail Error.Corrupt("file $hash holds no bytes")
+    }
+}
+
+/// Stores `bytes` under their hash, once.
+priv fn write_blob(db: native.Db, bytes: [u8]) -> Hash needs { native.C } fails { Error } {
+    let hash = Hash.of(bytes)
+    let _ = run(db, "INSERT OR IGNORE INTO blobs VALUES (?1, ?2)", [.Text(hash.text()), .Blob(bytes.to_vec())])?
+    hash
+}
+
+/// Starts a write, which first makes the file this build's: it takes the migrations since its own
+/// version, then this build's version, so an older build refuses it as too new rather than as
+/// corrupt, and then the project row whole, since reading filled in what it lacked.
+priv fn begin(db: native.Db, project: Project) needs { native.C } fails { Error } {
+    script(db, "BEGIN IMMEDIATE")?
+    let stored = run(db, "SELECT version FROM project", [])?.rows[0][0].text()
+    if stored == VERSION { return }
+    if stored.starts_with("1.0.") || stored.starts_with("1.1.") { script(db, "ALTER TABLE project ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'")? }
+    let _ = run(db, "UPDATE project SET version = ?1, pages = ?2, meta = ?3", [.Text(VERSION), .Text(std.json.encode(project.order)), .Text(std.json.encode(project.meta))])?
+}
+
+/// Writes what `patch` changes in `project`, as the file holds it.
+priv fn write(db: native.Db, project: Project, patch: Patch) needs { native.C } fails { Error } {
+    if patch.meta is .Some(meta) { let _ = run(db, "UPDATE project SET meta = ?1", [.Text(std.json.encode(meta))])? }
+    if patch.order is .Some(order) { let _ = run(db, "UPDATE project SET pages = ?1", [.Text(std.json.encode(order))])? }
+    for (id, page) in patch.pages {
+        let _ = match page {
+            .Some(p) => run(db, "INSERT OR REPLACE INTO pages VALUES (?1, ?2)", [.Text(id.text()), .Text(std.json.encode(p))])?
+            .None => run(db, "DELETE FROM pages WHERE id = ?1", [.Text(id.text())])?
+        }
+    }
+    for (layer, tiles) in patch.tiles {
+        let name = layer.text()
+        let before = project.tiles.get_cloned(layer) ?? Map.new()
+        for at in before.keys_view() {
+            if !tiles.contains(at) { let _ = run(db, "DELETE FROM tiles WHERE layer = ?1 AND x = ?2 AND y = ?3", [.Text(name.clone()), .Int(at.0.to_i64()), .Int(at.1.to_i64())])? }
+        }
+        for (at, hash) in tiles.entries() {
+            if before.get_cloned(at) == .Some(hash) { continue }
+            let _ = run(db, "INSERT OR REPLACE INTO tiles VALUES (?1, ?2, ?3, ?4)", [.Text(name.clone()), .Int(at.0.to_i64()), .Int(at.1.to_i64()), .Text(hash.text())])?
+        }
+    }
+}

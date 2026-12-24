@@ -1,0 +1,139 @@
+/// A text's marks carried over to new wording.
+namespace scene
+
+/// `s`'s characters as scalars.
+priv fn scalars(s: str) -> Vec<std.text.Char> { [c for c in s.chars()] }
+
+/// The bytes a scalar takes in UTF-8.
+priv fn width(c: u32) -> u64 { if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 } }
+
+priv enum Change { Same, Drop, Add }
+
+/// The most pairs of characters compared to align a reworded middle; past it the middle counts as
+/// replaced whole.
+const PAIRS: u64 = 4_000_000
+
+/// A shortest script from `a` to `b`. Unlike Koharu's `similar`, it takes the longest common
+/// subsequence outright, so where several scripts are as short it may keep another of two equal
+/// characters.
+priv fn changes(a: Vec<std.text.Char>, b: Vec<std.text.Char>) -> Vec<Change> {
+    let out: Vec<Change> = []
+    let head: u64 = 0
+    while head < a.len() && head < b.len() && a[head] == b[head] { head += 1 }
+    let tail: u64 = 0
+    while tail < a.len() - head && tail < b.len() - head && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] { tail += 1 }
+    for _ in 0..head { out.push(.Same) }
+    let (n, m) = (a.len() - head - tail, b.len() - head - tail)
+    if n > 0 && m > 0 && n * m <= PAIRS {
+        let row = m + 1
+        let common: Vec<u32> = Vec.filled((n + 1) * row, 0)
+        for i0 in 0..n {
+            let i = n - 1 - i0
+            for j0 in 0..m {
+                let j = m - 1 - j0
+                common[i * row + j] = if a[head + i] == b[head + j] { common[(i + 1) * row + j + 1] + 1 } else { std.num.max(common[(i + 1) * row + j], common[i * row + j + 1]) }
+            }
+        }
+        let (i, j): (u64, u64) = (0, 0)
+        while i < n || j < m {
+            if i < n && j < m && a[head + i] == b[head + j] {
+                out.push(.Same)
+                i += 1
+                j += 1
+            } else if j == m || (i < n && common[(i + 1) * row + j] >= common[i * row + j + 1]) {
+                out.push(.Drop)
+                i += 1
+            } else {
+                out.push(.Add)
+                j += 1
+            }
+        }
+    } else {
+        for _ in 0..n { out.push(.Drop) }
+        for _ in 0..m { out.push(.Add) }
+    }
+    for _ in 0..tail { out.push(.Same) }
+    out
+}
+
+/// The one stretch of `a` that differs in `b`, and how long it is there; `None` when they're the same.
+priv fn changed(a: Vec<std.text.Char>, b: Vec<std.text.Char>) -> Option<(Range, u64)> {
+    let head: u64 = 0
+    let from: u64 = 0
+    while head < a.len() && head < b.len() && a[head] == b[head] {
+        from += width(a[head])
+        head += 1
+    }
+    let (i, j) = (a.len(), b.len())
+    while i > head && j > head && a[i - 1] == b[j - 1] {
+        i -= 1
+        j -= 1
+    }
+    if i == head && j == head { return .None }
+    let to = from
+    for k in head..i { to += width(a[k]) }
+    let inserted: u64 = 0
+    for k in head..j { inserted += width(b[k]) }
+    .Some((Range { from, to }, inserted))
+}
+
+/// `new` carrying these marks on the characters that stayed. A new character takes the marks of the
+/// one before it, kept or replaced, or of the first character at the start, as typing does in a text
+/// editor. A base keeps its ruby when its characters all stay, together, or when the change is all
+/// inside it, and to no more than half of it, which takes it in; one reworded otherwise loses it,
+/// since it reads the old wording.
+pub fn RichText.replaced(t: RichText, new: str) -> RichText {
+    let plain = t.text()
+    let (a, b) = (scalars(plain), scalars(new))
+    // Of which span each old character is.
+    let owner: Vec<u64> = []
+    for i in 0..t.spans.len() { for _ in 0..t.spans[i].insert.char_count() { owner.push(i) } }
+    let last: u64 = 0
+    let (i, j): (u64, u64) = (0, 0)
+    let (from, to): (u64, u64) = (0, 0)
+    // Each old offset whose character stayed, with its new one.
+    let stayed: Vec<(u64, u64)> = []
+    let spans: Vec<Span> = []
+    // Where each new character starts, and whose marks it takes.
+    let marks: Vec<(u64, u64)> = []
+    for step in changes(a, b) {
+        if step is .Same { stayed.push((from, to)) }
+        if !(step is .Add) {
+            last = owner[i]
+            from += width(a[i])
+            i += 1
+        }
+        if !(step is .Drop) {
+            marks.push((to, last))
+            to += width(b[j])
+            j += 1
+        }
+    }
+    let change = changed(a, b)
+    let bases: Vec<Ruby> = []
+    for ruby in t.ruby() {
+        let base = ruby.base
+        if change is .Some((range, inserted)) {
+            // Typed at either end, it's outside.
+            let beside = range.is_empty() && (range.from == base.from || range.to == base.to)
+            if base.from <= range.from && range.to <= base.to && 2 * range.len() <= base.len() && !beside {
+                bases.push(Ruby { base: Range { from: base.from, to: base.to - range.len() + inserted }, text: ruby.text.clone() })
+                continue
+            }
+        }
+        let kept: Vec<(u64, u64)> = [s for s in stayed if base.contains(s.0)]
+        if kept.len() == 0 { continue }
+        let start = kept[0].1
+        let whole = kept.len() == plain[base.from..base.to].char_count()
+        for s in kept { whole = whole && s.1 >= start && s.0 - base.from == s.1 - start }
+        if whole { bases.push(Ruby { base: Range { from: start, to: start + base.len() }, text: ruby.text.clone() }) }
+    }
+    for k in 0..marks.len() {
+        let (at, by) = marks[k]
+        let end = if k + 1 < marks.len() { marks[k + 1].0 } else { new.len() }
+        let ruby: Option<str> = .None
+        for r in bases { if ruby is .None && r.base.contains(at) { ruby = .Some(r.text.clone()) } }
+        spans.push(Span { insert: new[at..end].clone(), attributes: if by < t.spans.len() { t.spans[by].attributes.clone() } else { CharStyle {} }, ruby })
+    }
+    RichText.joined(move spans)
+}

@@ -1,0 +1,63 @@
+/// SQLite databases.
+namespace native
+
+@derive(Eq, Show) pub enum Cell { Null, Int(i64), Text(str), Blob(Vec<u8>) }
+
+pub fn Cell.int(c: Cell) -> i64 { if c is .Int(v) { v } else { 0 } }
+pub fn Cell.text(c: Cell) -> str { if c is .Text(v) { v.clone() } else { "" } }
+
+pub struct Rows { pub columns: Vec<str>, pub rows: Vec<Vec<Cell>> }
+
+/// An open database; `close` it.
+@derive(Copy) pub struct Db { priv handle: i64 }
+
+pub fn Db.open(path: str, create: bool) -> Db needs { C } fails { Failed } {
+    let r = taken(C.db_open(path, if create { 1 } else { 0 }))?
+    Db { handle: r.i64() }
+}
+pub fn Db.close(db: Db) needs { C } { C.db_close(db.handle) }
+
+/// Runs statements that take and return nothing.
+pub fn Db.script(db: Db, sql: str) needs { C } fails { Failed } { let _ = taken(C.db_script(db.handle, sql))? }
+
+/// Runs one statement.
+pub fn Db.run(db: Db, sql: str, params: Vec<Cell>) -> Rows needs { C } fails { Failed } {
+    let packed = std.bytes.Bytes.new()
+    for p in params {
+        match p {
+            .Null => packed.push_byte(0)
+            .Int(v) => {
+                packed.push_byte(1)
+                packed.push_u64_le(v.to_u64())
+            }
+            .Text(v) => {
+                packed.push_byte(3)
+                packed.push_u32_le(v.len().to_u32())
+                packed.push_bytes(v)
+            }
+            .Blob(v) => {
+                packed.push_byte(4)
+                packed.push_u32_le(v.len().to_u32())
+                packed.push_bytes(v)
+            }
+        }
+    }
+    let r = taken(C.db_run(db.handle, sql, packed))?
+    let count = r.u32()
+    let columns: Vec<str> = []
+    for _ in 0..count { columns.push(r.text()) }
+    let rows: Vec<Vec<Cell>> = []
+    while r.u8() == 1 {
+        let row: Vec<Cell> = []
+        for _ in 0..count {
+            row.push(match r.u8() {
+                1 => .Int(r.i64())
+                3 => .Text(r.text())
+                4 => .Blob(r.blob())
+                _ => Cell.Null
+            })
+        }
+        rows.push(row)
+    }
+    Rows { columns, rows }
+}

@@ -1,0 +1,113 @@
+/// The project: its pages in order, each with its layers, and the tiles of its pictures.
+namespace scene
+
+/// Why an operation on a project failed.
+@derive(Eq) pub enum Error {
+    /// What is missing, such as `layer 01a1…`.
+    NotFound(str)
+    /// Input that is wrong.
+    Rejected(str)
+    Locked(Id)
+    Version(str)
+    Corrupt(str)
+    /// The file is open in another window.
+    Busy
+    Io(str)
+}
+
+impl std.Show for Error {
+    fn show(x: Self, mut s: str) {
+        s.push(match x {
+            .NotFound(what) => "$what was not found"
+            .Rejected(why) => why.clone()
+            .Locked(id) => "layer $id is locked"
+            .Version(v) => "this Koharu cannot open project version $v"
+            .Corrupt(why) => "the project file is invalid: $why"
+            .Busy => "the project is open in another window"
+            .Io(why) => why.clone()
+        })
+    }
+}
+
+/// The imported file a page was made from, drawn under every layer. `region` is the part of the file
+/// the page shows, of the page's size, when it shows only part of a long strip.
+@derive(Copy, Eq, std.Json) @std.Json(deny_unknown_fields)
+pub struct Background { pub file: Hash, pub visible: bool, @std.Json(omit_empty: true) pub r#region: Option<Rect> = .None }
+
+@derive(Eq, std.Json) @std.Json(deny_unknown_fields)
+pub struct Page {
+    pub id: Id
+    pub size: Size
+    pub background: Option<Background>
+    /// The name of the file the page was made from, without its extension.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None
+    pub layers: Vec<Layer>
+}
+
+/// The faces a project sets in place of Preferences', by kernel, then script.
+@derive(Eq, Default, std.Json) @std.Json(deny_unknown_fields)
+pub struct Meta { pub styles: std.json.Value = nothing() }
+
+/// The face the project sets for `kernel` and `script`, if it sets one.
+pub fn Meta.face(m: Meta, kernel: Kernel, script: str) -> Option<Face> {
+    let key: str = (try std.json.decode<str>(std.json.encode(kernel))).ok()?
+    let scripts = m.styles.get_view(key)?
+    let face = scripts.get_view(script)?
+    (try std.json.decode<Face>(face.encode())).ok()
+}
+
+pub struct Project {
+    pub id: Id
+    pub order: Vec<Id> = []
+    pub pages: Map<Id, Page> = Map.new()
+    /// Each picture's tiles, under the id of the layer or the block's part that owns it.
+    pub tiles: Map<Id, Map<(i32, i32), Hash>> = Map.new()
+    pub meta: Meta = Meta {}
+}
+
+pub fn Project.page(p: Project, id: Id) -> Option<view Page> { p.pages.get_view(id) }
+
+/// The path of child indexes to `id` in `layers`.
+priv fn search(layers: Vec<Layer>, id: Id, mut path: Vec<u64>) -> bool {
+    for i in 0..layers.len() {
+        path.push(i)
+        if layers[i].head.id == id || search(layers[i].children, id, mut path) { return true }
+        path.truncate(path.len() - 1)
+    }
+    false
+}
+
+/// The path of child indexes to `id` from the page's top level; empty when it isn't there.
+pub fn Page.position(p: Page, id: Id) -> Vec<u64> {
+    let path: Vec<u64> = []
+    let _ = search(p.layers, id, mut path)
+    path
+}
+
+priv fn at_path(layers: Vec<Layer>, path: [u64]) -> view Layer {
+    let layer: view Layer = layers[path[0]]
+    if path.len() == 1 { layer } else { at_path(layer.children, path[1..]) }
+}
+
+pub fn Page.layer(p: Page, id: Id) -> Option<view Layer> {
+    let path = p.position(id)
+    if path.len() == 0 { return .None }
+    .Some(at_path(p.layers, path))
+}
+
+/// The page `id` is on, a block's parts included.
+pub fn Project.page_of(p: Project, id: Id) -> Option<Id> {
+    for page in p.order {
+        let .Some(held) = p.pages.get_view(page) else { continue }
+        if holds(held.layers, id) { return .Some(page) }
+    }
+    .None
+}
+
+priv fn holds(layers: Vec<Layer>, id: Id) -> bool {
+    for layer in layers {
+        if layer.head.id == id || holds(layer.children, id) { return true }
+        if layer.content is .Block(b) && (b.view().mask.head.id == id || b.view().cleanup.head.id == id) { return true }
+    }
+    false
+}

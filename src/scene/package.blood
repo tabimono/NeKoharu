@@ -1,0 +1,16 @@
+/// The project: pages, their layers and texts, the `.khr` file they are kept in, and undo.
+Package {
+    name: "scene"
+    caps: [.Fs, .Clock, .Random]
+    test_caps: [.Env]
+    // For the tests, which wire the C functions themselves.
+    ffi: Ffi { symbols: ["kh_*"] }
+    deps: [
+        Dep { name: "geom" },
+        Dep { name: "native", allow_ffi: true },
+    ]
+    batches: [
+        Batch { name: "scene", include: ["src/scene/*.blood"], exclude: ["src/scene/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["src/scene/*_tests.blood"] }
+    ]
+}

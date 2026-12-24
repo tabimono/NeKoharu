@@ -1,0 +1,245 @@
+/// Layers: the values every layer has, and its kind's: Photoshop's layer kinds, and the parts of a
+/// manga page as Clip Studio Paint keeps its frames and balloons.
+namespace scene
+
+/// What a block's text is.
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case") pub enum Role { Text, Sfx }
+
+/// An empty JSON object.
+pub fn nothing() -> std.json.Value { std.json.object().finish() }
+
+/// The values every layer has, in the order they are written. `attributes` are other programs'
+/// notes, a namespace, then a key, then a value; nothing here reads them.
+@derive(Eq, std.Json)
+pub struct Head {
+    pub id: Id
+    pub name: str = ""
+    pub visible: bool = true
+    pub locked: bool = false
+    pub opacity: f32 = 1.0
+    pub blend: Blend = .Normal
+    pub attributes: std.json.Value = nothing()
+}
+
+/// An imported file, kept byte for byte.
+@derive(Eq, std.Json) pub struct Image { pub file: Hash, pub transform: Transform = Transform {} }
+/// Editable RGBA pixels.
+@derive(Eq, std.Json) pub struct Raster { pub offset: Offset = Offset { x: 0, y: 0 } }
+/// A vector path with an optional fill and stroke, in page coordinates.
+@derive(Eq, std.Json) pub struct Shape { pub path: Outline, pub fill_rule: FillRule = .NonZero, pub fill: Option<Rgba> = .None, pub stroke: Option<Stroke> = .None }
+/// Grey pixels that limit its parent's visibility; never drawn. Masks apply in order.
+@derive(Eq, std.Json) pub struct Mask { pub mode: MaskMode = .Add, pub offset: Offset = Offset { x: 0, y: 0 } }
+/// A panel of the page, or a balloon holding its texts, by a closed path in page coordinates, which
+/// is never drawn.
+@derive(Eq, std.Json) pub struct Region { pub outline: Outline }
+
+/// A layer inside a block: its `mask`, which has a mode, or its `cleanup`, which has none.
+@derive(Eq) pub struct Part { pub head: Head, pub mode: Option<MaskMode>, pub offset: Offset = Offset { x: 0, y: 0 } }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct PartForm {
+    id: Id
+    name: str
+    visible: bool
+    locked: bool
+    opacity: f32
+    blend: Blend
+    attributes: std.json.Value
+    @std.Json(omit_empty: true) mode: Option<MaskMode> = .None
+    offset: Offset = Offset { x: 0, y: 0 }
+    children: Vec<Layer> = []
+}
+
+impl std.Json for Part {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let h = x.head.clone()
+        std.Json.to_json(PartForm { id: h.id, name: h.name, visible: h.visible, locked: h.locked, opacity: h.opacity, blend: h.blend, attributes: h.attributes, mode: x.mode, offset: x.offset }, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Part fails { std.json.Bad } { std.Json.from_json_at<Part>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Part fails { std.json.Bad } {
+        let from = at
+        let f: PartForm = std.Json.from_json_at(bytes, mut at, depth)?
+        if f.children.len() > 0 { fail refused(from, "a part without children") }
+        let head = Head { id: f.id, name: f.name, visible: f.visible, locked: f.locked, opacity: f.opacity, blend: f.blend, attributes: f.attributes }
+        checked(head, from)?
+        Part { head, mode: f.mode, offset: f.offset }
+    }
+    fn absent() -> Part fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "a part", found: .Missing } }
+}
+
+/// A block's translation, or none yet; `null` in JSON.
+@derive(Eq, Default) pub struct Target { priv held: Vec<Text> = [] }
+
+pub fn Target.of(move t: Text) -> Target { Target { held: [t] } }
+pub fn Target.get(t: Target) -> Option<Text> { if t.held.len() > 0 { .Some(t.held[0].clone()) } else { .None } }
+
+impl std.Json for Target {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        if x.held.len() > 0 { std.Json.to_json(x.held[0], mut out, mut at) } else { std.json.put(mut out, mut at, "null") }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Target fails { std.json.Bad } { std.Json.from_json_at<Target>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Target fails { std.json.Bad } {
+        match move std.Json.from_json_at<Option<Text>>(bytes, mut at, depth)? {
+            .Some(t) => Target.of(t)
+            .None => Target {}
+        }
+    }
+    fn absent() -> Target fails { std.json.Bad } { Target {} }
+}
+
+/// One text of the page: its source and its translation, and two layers of its own, `mask`, where
+/// the source's glyphs are, and `cleanup`, the scan redrawn without them, which shows only inside
+/// `mask` while that is visible.
+@derive(Eq, std.Json)
+pub struct Block {
+    pub role: Role = .Text
+    pub source: Text
+    pub translation: Target = Target {}
+    pub mask: Part
+    pub cleanup: Part
+}
+
+@derive(Eq)
+pub enum Content {
+    Group
+    Image(Image)
+    Raster(Raster)
+    Shape(Shape)
+    Text(Box<Text>)
+    Mask(Mask)
+    Panel(Region)
+    Balloon(Region)
+    Block(Box<Block>)
+}
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case") pub enum Kind { Group, Image, Raster, Shape, Text, Mask, Panel, Balloon, Block }
+
+/// A layer with everything inside it, drawn first to last; the masks among its children limit it.
+@derive(Eq) pub struct Layer { pub head: Head, pub content: Content, pub children: Vec<Layer> = [] }
+
+pub fn Layer.id(l: Layer) -> Id { l.head.id }
+
+pub fn Layer.kind(l: Layer) -> Kind {
+    match l.content {
+        .Group => .Group
+        .Image(_) => .Image
+        .Raster(_) => .Raster
+        .Shape(_) => .Shape
+        .Text(_) => .Text
+        .Mask(_) => .Mask
+        .Panel(_) => .Panel
+        .Balloon(_) => .Balloon
+        .Block(_) => .Block
+    }
+}
+
+/// The text a layer letters, if there is one: a text layer's, or a block's translation.
+pub fn Layer.lettering(l: Layer) -> Option<Text> {
+    match l.content {
+        .Text(t) => .Some(t.get())
+        .Block(b) => b.view().translation.get()
+        _ => .None
+    }
+}
+
+priv fn checked(h: Head, from: u64) fails { std.json.Bad } {
+    if !(h.opacity >= 0.0 && h.opacity <= 1.0) { fail refused(from, "an opacity from 0 to 1") }
+}
+
+/// Every value a layer of any kind has, as its JSON holds them side by side.
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct LayerForm {
+    id: Id
+    name: str
+    visible: bool
+    locked: bool
+    opacity: f32
+    blend: Blend
+    attributes: std.json.Value
+    kind: Kind
+    file: Option<Hash> = .None
+    path: Option<Outline> = .None
+    fill_rule: FillRule = .NonZero
+    fill: Option<Rgba> = .None
+    stroke: Option<Stroke> = .None
+    content: RichText = RichText {}
+    style: TextStyle = TextStyle {}
+    frame: Frame = .Point
+    direction: Direction = .Horizontal
+    language: str = "und"
+    transform: Projection = Projection {}
+    mode: MaskMode = .Add
+    offset: Offset = Offset { x: 0, y: 0 }
+    outline: Option<Outline> = .None
+    role: Role = .Text
+    source: Option<Text> = .None
+    translation: Target = Target {}
+    mask: Option<Part> = .None
+    cleanup: Option<Part> = .None
+    children: Vec<Layer> = []
+}
+
+priv fn needed<T>(move x: Option<T>, from: u64, what: str) -> T fails { std.json.Bad } {
+    match move x {
+        .Some(v) => v
+        .None => fail refused(from, what)
+    }
+}
+
+impl std.Json for Layer {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.Json.to_json(x.head, mut out, mut at)
+        at -= 1
+        std.json.put(mut out, mut at, ",\"kind\":")
+        std.Json.to_json(x.kind(), mut out, mut at)
+        // The kind's values stand beside the layer's own: their opening brace becomes a comma.
+        let from = at
+        match x.content {
+            .Group => ()
+            .Image(c) => std.Json.to_json(c, mut out, mut at)
+            .Raster(c) => std.Json.to_json(c, mut out, mut at)
+            .Shape(c) => std.Json.to_json(c, mut out, mut at)
+            .Text(c) => std.Json.to_json(c.view(), mut out, mut at)
+            .Mask(c) => std.Json.to_json(c, mut out, mut at)
+            .Panel(c) => std.Json.to_json(c, mut out, mut at)
+            .Balloon(c) => std.Json.to_json(c, mut out, mut at)
+            .Block(c) => std.Json.to_json(c.view(), mut out, mut at)
+        }
+        if at > from {
+            if from < out.len() { out[from] = ',' }
+            at -= 1
+        }
+        std.json.put(mut out, mut at, ",\"children\":")
+        std.Json.to_json(x.children, mut out, mut at)
+        std.json.put(mut out, mut at, "}")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Layer fails { std.json.Bad } { std.Json.from_json_at<Layer>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Layer fails { std.json.Bad } {
+        let from = at
+        let f: LayerForm = std.Json.from_json_at(bytes, mut at, depth)?
+        let head = Head { id: f.id, name: f.name, visible: f.visible, locked: f.locked, opacity: f.opacity, blend: f.blend, attributes: f.attributes }
+        checked(head, from)?
+        let content: Content = match f.kind {
+            .Group => Content.Group
+            .Image => {
+                let .Some(map) = f.transform.affine() else { fail refused(from, "an image's affine map") }
+                Content.Image(Image { file: needed(f.file, from, "an image's file")?, transform: Transform { map } })
+            }
+            .Raster => Content.Raster(Raster { offset: f.offset })
+            .Shape => Content.Shape(Shape { path: needed(f.path, from, "a shape's path")?, fill_rule: f.fill_rule, fill: f.fill, stroke: f.stroke })
+            .Text => Content.Text(Box.new(Text { content: f.content, style: f.style, frame: f.frame, direction: f.direction, language: f.language, transform: f.transform }))
+            .Mask => Content.Mask(Mask { mode: f.mode, offset: f.offset })
+            .Panel => Content.Panel(Region { outline: needed(f.outline, from, "a panel's outline")? })
+            .Balloon => Content.Balloon(Region { outline: needed(f.outline, from, "a balloon's outline")? })
+            .Block => Content.Block(Box.new(Block {
+                role: f.role
+                source: needed(f.source, from, "a block's source")?
+                translation: f.translation
+                mask: needed(f.mask, from, "a block's mask")?
+                cleanup: needed(f.cleanup, from, "a block's cleanup")?
+            }))
+        }
+        Layer { head, content, children: f.children }
+    }
+    fn absent() -> Layer fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "a layer", found: .Missing } }
+}

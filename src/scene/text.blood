@@ -1,0 +1,313 @@
+/// Text: styled spans in a frame. A text layer holds one, and so do a block's source and translation.
+namespace scene
+
+/// How characters stand in a vertical column. `Mixed` turns Latin letters and digits sideways and
+/// stands the rest upright, a lone letter or word of capitals and digits upright too, short numbers
+/// and `!?` runs in one cell; `Upright` stands every character one under another; `Sideways` turns
+/// them all a quarter clockwise, as one line; and `TateChuYoko` sets them side by side in one cell.
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case") pub enum Orientation { Mixed, Upright, Sideways, TateChuYoko }
+
+/// An emphasis mark: CSS's `text-emphasis-style` shapes, each filled or open.
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case")
+pub enum Emphasis { None, Dot, OpenDot, Circle, OpenCircle, DoubleCircle, OpenDoubleCircle, Triangle, OpenTriangle, Sesame, OpenSesame }
+
+/// The character its mark is, empty for none.
+pub fn Emphasis.mark(e: Emphasis) -> str {
+    match e {
+        .None => ""
+        .Dot => "•"
+        .OpenDot => "◦"
+        .Circle => "●"
+        .OpenCircle => "○"
+        .DoubleCircle => "◉"
+        .OpenDoubleCircle => "◎"
+        .Triangle => "▲"
+        .OpenTriangle => "△"
+        .Sesame => "﹅"
+        .OpenSesame => "﹆"
+    }
+}
+
+/// Character values; each is also a mark on a span, and a mark wins for its span.
+@derive(Eq, Default, std.Json) @std.Json(deny_unknown_fields)
+pub struct CharStyle {
+    pub family: Option<str> = .None
+    pub weight: Option<u16> = .None
+    pub italic: Option<bool> = .None
+    pub size: Option<f64> = .None
+    pub fill: Option<Rgba> = .None
+    pub stroke: Option<Rgba> = .None
+    pub stroke_width: Option<f64> = .None
+    @std.Json(omit_empty: true) pub orientation: Option<Orientation> = .None
+    @std.Json(omit_empty: true) pub emphasis: Option<Emphasis> = .None
+    /// Space after each character, in thousandths of an em.
+    @std.Json(omit_empty: true) pub tracking: Option<f64> = .None
+}
+
+/// These values, with `base`'s where these have none.
+pub fn CharStyle.over(s: CharStyle, base: CharStyle) -> CharStyle {
+    CharStyle {
+        family: if s.family is .None { base.family.clone() } else { s.family.clone() }
+        weight: if s.weight is .None { base.weight } else { s.weight }
+        italic: if s.italic is .None { base.italic } else { s.italic }
+        size: if s.size is .None { base.size } else { s.size }
+        fill: if s.fill is .None { base.fill } else { s.fill }
+        stroke: if s.stroke is .None { base.stroke } else { s.stroke }
+        stroke_width: if s.stroke_width is .None { base.stroke_width } else { s.stroke_width }
+        orientation: if s.orientation is .None { base.orientation } else { s.orientation }
+        emphasis: if s.emphasis is .None { base.emphasis } else { s.emphasis }
+        tracking: if s.tracking is .None { base.tracking } else { s.tracking }
+    }
+}
+
+/// The kind of face a text is lettered in, as font detection reads them: the kernels Morisawa,
+/// Founder, and DynaComware classify their faces by. Declared by group, each group's first naming it.
+@derive(Copy, Eq, Ord, std.Hash, std.Json) @std.Json(rename_all: "snake_case")
+pub enum Kernel {
+    Antique
+    Mincho
+    Fangsong
+    Kaisho
+    Textbook
+    Gothic
+    Rounded
+    Handwriting
+    Brush
+    Gyosho
+    Gyokai
+    Sosho
+    Reisho
+    Tensho
+    Kointai
+    Weibei
+    Design
+    Pop
+    Decorative
+}
+
+/// A text's character and paragraph values.
+@derive(Eq, Default, std.Json) @std.Json(deny_unknown_fields)
+pub struct TextStyle {
+    pub chars: CharStyle = CharStyle {}
+    pub align: Option<Align> = .None
+    /// A multiple of each line's largest size.
+    pub line_height: Option<f64> = .None
+    /// The kind of face it's lettered in, whose style sets its family, weight, and italic where
+    /// `chars` and the marks don't.
+    @std.Json(omit_empty: true) pub kernel: Option<Kernel> = .None
+}
+
+/// The font a kernel's style sets for one script; each value it leaves out is antique's.
+@derive(Eq, Default, std.Json) @std.Json(deny_unknown_fields)
+pub struct Face { pub family: Option<str> = .None, pub weight: Option<u16> = .None, pub italic: Option<bool> = .None }
+
+/// A string with its marks and its ruby, the small text set beside it. Neighbouring spans with the
+/// same ruby are one base, which it's set over once.
+@derive(Eq) pub struct Span { pub insert: str = "", pub attributes: CharStyle = CharStyle {}, pub ruby: Option<str> = .None }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct SpanForm {
+    insert: str
+    @std.Json(omit_empty: true) attributes: Option<CharStyle> = .None
+    @std.Json(omit_empty: true) ruby: Option<str> = .None
+}
+
+impl std.Json for Span {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let marked = x.attributes != CharStyle {}
+        std.Json.to_json(SpanForm { insert: x.insert.clone(), attributes: if marked { .Some(x.attributes.clone()) } else { .None }, ruby: x.ruby.clone() }, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Span fails { std.json.Bad } { std.Json.from_json_at<Span>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Span fails { std.json.Bad } {
+        let form: SpanForm = std.Json.from_json_at(bytes, mut at, depth)?
+        Span { insert: form.insert, attributes: form.attributes ?? CharStyle {}, ruby: form.ruby }
+    }
+    fn absent() -> Span fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "a span", found: .Missing } }
+}
+
+/// Text as spans in order, so no mark can fall outside the text. Reads from a plain string too.
+@derive(Eq, Default) pub struct RichText { pub spans: Vec<Span> = [] }
+
+impl std.Json for RichText {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.spans, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> RichText fails { std.json.Bad } { std.Json.from_json_at<RichText>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> RichText fails { std.json.Bad } {
+        let from = std.json.skip_ws(bytes, at)
+        if from < bytes.len() && bytes[from] == '"' {
+            let text: str = std.Json.from_json_at(bytes, mut at, depth)?
+            return RichText.plain(text)
+        }
+        RichText { spans: std.Json.from_json_at(bytes, mut at, depth)? }
+    }
+    fn absent() -> RichText fails { std.json.Bad } { RichText {} }
+}
+
+/// A stretch of a text, in UTF-8 offsets on character boundaries.
+@derive(Copy, Eq) pub struct Range { pub from: u64, pub to: u64 }
+
+pub fn Range.len(r: Range) -> u64 { r.to - r.from }
+pub fn Range.is_empty(r: Range) -> bool { r.to <= r.from }
+pub fn Range.contains(r: Range, at: u64) -> bool { at >= r.from && at < r.to }
+
+/// Ruby with its base, the stretch it's set over.
+@derive(Eq) pub struct Ruby { pub base: Range, pub text: str }
+
+pub fn RichText.plain(text: str) -> RichText { if text.len() == 0 { RichText {} } else { RichText { spans: [Span { insert: text.clone() }] } } }
+
+/// The plain text.
+pub fn RichText.text(t: RichText) -> str {
+    let out = ""
+    for span in t.spans { out.push(span.insert) }
+    out
+}
+
+/// Each ruby with its base, in text order.
+pub fn RichText.ruby(t: RichText) -> Vec<Ruby> {
+    let out: Vec<Ruby> = []
+    let at: u64 = 0
+    for span in t.spans {
+        let range = Range { from: at, to: at + span.insert.len() }
+        at = range.to
+        let .Some(ruby) = span.ruby else { continue }
+        let n = out.len()
+        if n > 0 && out[n - 1].base.to == range.from && out[n - 1].text == ruby { out[n - 1].base.to = range.to } else { out.push(Ruby { base: range, text: ruby.clone() }) }
+    }
+    out
+}
+
+/// The marks a character typed at `offset` takes: the one's before it, or the first character's at
+/// the start.
+pub fn RichText.marks_at(t: RichText, offset: u64) -> CharStyle {
+    let at: u64 = 0
+    for span in t.spans {
+        at += span.insert.len()
+        if offset <= at { return span.attributes.clone() }
+    }
+    if t.spans.len() > 0 { t.spans[t.spans.len() - 1].attributes.clone() } else { CharStyle {} }
+}
+
+/// The spans' parts within `from..to`, appended to `out`.
+priv fn cut(t: RichText, from: u64, to: u64, mut out: Vec<Span>) {
+    let at: u64 = 0
+    for span in t.spans {
+        let begin = at
+        at += span.insert.len()
+        let (a, b) = (std.num.max(from, begin), std.num.min(to, at))
+        if a < b { out.push(Span { insert: span.insert[a - begin..b - begin].clone(), attributes: span.attributes.clone(), ruby: span.ruby.clone() }) }
+    }
+}
+
+const END: u64 = 0xffff_ffff_ffff_ffff
+
+priv fn merged(move spans: Vec<Span>) -> RichText {
+    let out: Vec<Span> = []
+    for span in move spans {
+        if span.insert.len() == 0 { continue }
+        if span.ruby is .Some(ruby) && ruby.len() == 0 { span.ruby = .None }
+        let n = out.len()
+        if n > 0 && out[n - 1].attributes == span.attributes && out[n - 1].ruby == span.ruby { out[n - 1].insert.push(span.insert) } else { out.push(span) }
+    }
+    RichText { spans: out }
+}
+
+/// `spans` with empty ones and empty ruby dropped and equal neighbours joined. White space at a
+/// base's ends isn't read, so its ruby isn't over it: there it would keep the line from breaking
+/// beside the word.
+pub fn RichText.joined(move spans: Vec<Span>) -> RichText {
+    let text = merged(move spans)
+    let plain = text.text()
+    for ruby in text.ruby() {
+        let read: str = plain[ruby.base.from..ruby.base.to]
+        let start = ruby.base.to - read.trim_start().len()
+        let end = std.num.max(ruby.base.from + read.trim_end().len(), start)
+        for space in [Range { from: ruby.base.from, to: start }, Range { from: end, to: ruby.base.to }] {
+            if space.is_empty() { continue }
+            let next: Vec<Span> = []
+            cut(text, 0, space.from, mut next)
+            let k = next.len()
+            cut(text, space.from, space.to, mut next)
+            for i in k..next.len() { next[i].ruby = .None }
+            cut(text, space.to, END, mut next)
+            text = merged(move next)
+        }
+    }
+    text
+}
+
+/// `range` replaced by `insert` carrying `marks`, as typing over a selection does; the other
+/// characters keep theirs. What's typed inside a base is part of it, and at its edge isn't.
+pub fn RichText.spliced(t: RichText, range: Range, insert: str, marks: CharStyle) -> RichText {
+    let ruby: Option<str> = .None
+    for r in t.ruby() { if r.base.from < range.from && range.to < r.base.to { ruby = .Some(r.text.clone()) } }
+    let out: Vec<Span> = []
+    cut(t, 0, range.from, mut out)
+    out.push(Span { insert: insert.clone(), attributes: marks.clone(), ruby })
+    cut(t, range.to, END, mut out)
+    RichText.joined(move out)
+}
+
+/// `range`'s characters with `patch`'s values over their marks.
+pub fn RichText.marked(t: RichText, range: Range, patch: CharStyle) -> RichText {
+    let out: Vec<Span> = []
+    cut(t, 0, range.from, mut out)
+    let k = out.len()
+    cut(t, range.from, range.to, mut out)
+    for i in k..out.len() { out[i].attributes = patch.over(out[i].attributes) }
+    cut(t, range.to, END, mut out)
+    RichText.joined(move out)
+}
+
+/// `range`'s characters as one base with `ruby` over them, or with none. A base the range cuts
+/// loses its ruby on the rest, which it no longer reads.
+pub fn RichText.annotated(t: RichText, range: Range, ruby: Option<str>) -> RichText {
+    let touched = range
+    for r in t.ruby() {
+        if r.base.from < range.to && range.from < r.base.to {
+            touched = Range { from: std.num.min(touched.from, r.base.from), to: std.num.max(touched.to, r.base.to) }
+        }
+    }
+    let out: Vec<Span> = []
+    cut(t, 0, touched.from, mut out)
+    let k = out.len()
+    cut(t, touched.from, range.from, mut out)
+    for i in k..out.len() { out[i].ruby = .None }
+    k = out.len()
+    cut(t, range.from, range.to, mut out)
+    for i in k..out.len() { out[i].ruby = ruby.clone() }
+    k = out.len()
+    cut(t, range.to, touched.to, mut out)
+    for i in k..out.len() { out[i].ruby = .None }
+    cut(t, touched.to, END, mut out)
+    RichText.joined(move out)
+}
+
+/// Styled text in a frame.
+@derive(Eq, std.Json) @std.Json(deny_unknown_fields)
+pub struct Text {
+    pub content: RichText = RichText {}
+    pub style: TextStyle = TextStyle {}
+    pub frame: Frame = .Point
+    pub direction: Direction = .Horizontal
+    /// A BCP 47 tag; `und` when undetermined.
+    pub language: str = "und"
+    pub transform: Projection = Projection {}
+}
+
+/// Its frame before its transform; `None` for point text.
+pub fn Text.frame_rect(t: Text) -> Option<geom.Rect> {
+    match t.frame {
+        .Point => .None
+        .Box { bounds, .. } => .Some(bounds.geom())
+        .Path { path, .. } => .Some(path.path().bounds())
+    }
+}
+
+/// Where its frame lies on the page: the box of its corners there. `None` for point text, and for a
+/// frame that reaches its horizon.
+pub fn Text.bounds(t: Text) -> Option<geom.Rect> { t.transform.map_rect(t.frame_rect()?) }
+
+/// Its place and style without its words or their language: what a block's translation starts as,
+/// from its source, so new lettering lies where the original did.
+pub fn Text.blank(t: Text) -> Text {
+    Text { style: t.style.clone(), frame: t.frame.clone(), direction: t.direction, transform: t.transform }
+}

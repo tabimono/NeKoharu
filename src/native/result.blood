@@ -4,8 +4,52 @@ namespace native
 
 pub shareable extern service C {
     fn probe(host: u64, slot: u64, w: u32, h: u32) -> u64 = "kh_probe";
+    fn db_open(path: [u8], create: u8) -> i64 = "kh_db_open";
+    fn db_close(db: i64) -> () = "kh_db_close";
+    fn db_run(db: i64, sql: [u8], params: [u8]) -> i64 = "kh_db_run";
+    fn db_script(db: i64, sql: [u8]) -> i64 = "kh_db_script";
     fn res_code(res: i64) -> i32 = "kh_res_code";
     fn res_len(res: i64) -> i64 = "kh_res_len";
     fn res_copy(res: i64, mut out: [u8]) -> () = "kh_res_copy";
     fn res_free(res: i64) -> () = "kh_res_free";
+}
+
+/// A C library's failure: its own code, and what it said.
+@derive(Eq, Show) pub struct Failed { pub code: i32, pub message: str }
+
+/// Takes the bytes of the result `res`, which is freed.
+fn taken(res: i64) -> Reader needs { C } fails { Failed } {
+    let code = C.res_code(res)
+    let bytes: Vec<u8> = Vec.filled(C.res_len(res).to_u64(), 0)
+    C.res_copy(res, mut bytes)
+    C.res_free(res)
+    if code != 0 { fail Failed { code, message: std.text.from_utf8_lossy(bytes) } }
+    Reader { bytes }
+}
+
+struct Reader { bytes: Vec<u8>, at: u64 = 0 }
+
+fn Reader.more(r: Reader) -> bool { r.at < r.bytes.len() }
+fn Reader.u8(mut r: Reader) -> u8 {
+    r.at += 1
+    r.bytes[r.at - 1]
+}
+fn Reader.u32(mut r: Reader) -> u32 {
+    r.at += 4
+    std.bytes.load_u32_le(r.bytes, r.at - 4)
+}
+fn Reader.i64(mut r: Reader) -> i64 {
+    r.at += 8
+    std.bytes.load_u64_le(r.bytes, r.at - 8).to_i64()
+}
+fn Reader.f32(mut r: Reader) -> f32 { std.f32.from_bits(r.u32()) }
+fn Reader.blob(mut r: Reader) -> Vec<u8> {
+    let n = r.u32().to_u64()
+    r.at += n
+    r.bytes[r.at - n..r.at].to_vec()
+}
+fn Reader.text(mut r: Reader) -> str {
+    let n = r.u32().to_u64()
+    r.at += n
+    std.text.from_utf8_lossy(r.bytes[r.at - n..r.at])
 }

@@ -5,10 +5,10 @@ Package {
     ffi: Ffi {
         symbols: ["kh_*"]
         linux: Link {
-            c_sources: ["c/result.c", "c/gpu.c"]
+            c_sources: ["c/result.c", "c/db.c", "c/gpu.c"]
             include_dirs: ["c"]
             c_flags: ["-std=c23", "-I/usr/local/include"]
-            libs: ["wgpu_native"]
+            libs: ["wgpu_native", "sqlite3"]
             ld_flags: ["-L/usr/local/lib"]
         }
     }

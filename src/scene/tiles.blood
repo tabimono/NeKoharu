@@ -1,0 +1,20 @@
+/// Pixels as 64×64 tiles keyed by tile position, each compressed with zlib on its own. Only tiles
+/// holding pixels are stored.
+namespace scene
+
+pub const TILE: u32 = 64
+
+/// A picture's pixels: RGBA with straight alpha, or grey.
+@derive(Copy, Eq) pub enum PixelFormat { Rgba8, Gray8 }
+
+pub fn PixelFormat.bytes(f: PixelFormat) -> u64 { if f is .Rgba8 { 4 } else { 1 } }
+
+/// A tile at tile coordinates, its pixels in rows.
+pub struct Tile { pub x: i32, pub y: i32, pub pixels: Vec<u8> }
+
+priv fn unpacked(bytes: [u8], format: PixelFormat) -> Vec<u8> fails { Error } {
+    let size = 64 * 64 * format.bytes()
+    let out = try { std.compress.deflate.inflate_zlib(bytes, std.compress.deflate.Options { max_out: size, size_hint: size })? } catch { _ => fail Error.Corrupt("a tile doesn't decompress") }
+    if out.len() != size { fail Error.Corrupt("a tile holds ${out.len()} bytes, not $size") }
+    out
+}

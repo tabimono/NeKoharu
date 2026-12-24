@@ -1,0 +1,300 @@
+/// Values that layers hold: ids, geometry, blending, and text frames, each in the JSON of the
+/// project format.
+namespace scene
+
+/// The id of a project, a page, or a layer.
+@derive(Copy, Eq, Ord, std.Hash) pub struct Id { pub uuid: std.Uuid }
+
+pub fn Id.parse(text: str) -> Id fails { std.Malformed } { Id { uuid: std.Uuid.parse(text)? } }
+pub fn Id.text(id: Id) -> str { id.uuid.text() }
+pub fn Id.fresh() -> Id needs { std.sys.Random, std.sys.Clock } fails { Error } {
+    Id { uuid: try { std.Uuid.v7()? } catch { _ => fail Error.Io("the system gave no random bytes") } }
+}
+impl std.Show for Id { fn show(x: Self, mut s: str) { x.uuid.push_text(mut s) } }
+
+/// The BLAKE3 hash of a file's or a tile's bytes, which names it.
+@derive(Copy, Eq, std.Hash) pub struct Hash { a: u64, b: u64, c: u64, d: u64 }
+
+pub fn Hash.of(bytes: [u8]) -> Hash {
+    let h = std.hash.blake3(bytes)
+    Hash { a: std.bytes.load_u64_be(h, 0), b: std.bytes.load_u64_be(h, 8), c: std.bytes.load_u64_be(h, 16), d: std.bytes.load_u64_be(h, 24) }
+}
+pub fn Hash.text(h: Hash) -> str { "$h" }
+pub fn Hash.parse(text: str) -> Hash fails { std.Malformed } {
+    let bytes = std.text.from_hex(text)?
+    if bytes.len() != 32 { fail std.Malformed { at: text.len() } }
+    Hash { a: std.bytes.load_u64_be(bytes, 0), b: std.bytes.load_u64_be(bytes, 8), c: std.bytes.load_u64_be(bytes, 16), d: std.bytes.load_u64_be(bytes, 24) }
+}
+impl std.Show for Hash {
+    fn show(x: Self, mut s: str) {
+        for part in [x.a, x.b, x.c, x.d] { std.text.push_hex_u64(mut s, part, 16) }
+    }
+}
+
+priv fn refused(at: u64, expected: str) -> std.json.Bad {
+    std.json.Bad { at, field: .None, expected: expected.clone(), found: .Other }
+}
+
+impl std.Json for Id {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, x.text()) }
+    fn from_json(bytes: [u8], mut at: u64) -> Id fails { std.json.Bad } { std.Json.from_json_at<Id>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Id fails { std.json.Bad } {
+        let from = at
+        let text: str = std.Json.from_json_at(bytes, mut at, depth)?
+        try { Id.parse(text)? } catch { std.Malformed { .. } => fail refused(from, "an id") }
+    }
+    fn absent() -> Id fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "an id", found: .Missing } }
+}
+
+impl std.Json for Hash {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, x.text()) }
+    fn from_json(bytes: [u8], mut at: u64) -> Hash fails { std.json.Bad } { std.Json.from_json_at<Hash>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Hash fails { std.json.Bad } {
+        let from = at
+        let text: str = std.Json.from_json_at(bytes, mut at, depth)?
+        try { Hash.parse(text)? } catch { std.Malformed { .. } => fail refused(from, "a hash") }
+    }
+    fn absent() -> Hash fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "a hash", found: .Missing } }
+}
+
+@derive(Copy, Eq, std.Json) @std.Json(deny_unknown_fields)
+pub struct Size { pub width: u32, pub height: u32 }
+
+@derive(Copy, Eq, std.Json) @std.Json(deny_unknown_fields)
+pub struct Offset { pub x: i32, pub y: i32 }
+
+/// A rectangle of pixels, for reads and writes of them.
+@derive(Copy, Eq, std.Json) @std.Json(deny_unknown_fields)
+pub struct Rect { pub x: i32, pub y: i32, pub width: u32, pub height: u32 }
+
+pub fn Rect.geom(r: Rect) -> geom.Rect { geom.Rect.sized(r.x.to_f64(), r.y.to_f64(), r.width.to_f64(), r.height.to_f64()) }
+
+/// A rectangle in page pixels, for text frames.
+@derive(Copy, Eq, std.Json) @std.Json(deny_unknown_fields)
+pub struct Bounds { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+
+pub fn Bounds.geom(b: Bounds) -> geom.Rect { geom.Rect.sized(b.x, b.y, b.width, b.height) }
+
+priv fn read_row(row: Vec<f64>, from: u64) -> [f64; 3] fails { std.json.Bad } {
+    if row.len() != 3 { fail refused(from, "a row of 3 numbers") }
+    [row[0], row[1], row[2]]
+}
+
+/// An affine map in JSON as `[[a, b, c], [d, e, f]]`, which takes `(x, y)` to
+/// `(a x + b y + c, d x + e y + f)`, as Figma's `relativeTransform`.
+@derive(Copy, Eq) pub struct Transform { pub map: geom.Affine = geom.Affine {} }
+
+impl std.Json for Transform {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let m = x.map
+        std.Json.to_json([[m.a, m.c, m.e].to_vec(), [m.b, m.d, m.f].to_vec()].to_vec(), mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Transform fails { std.json.Bad } { std.Json.from_json_at<Transform>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Transform fails { std.json.Bad } {
+        let from = at
+        let rows: Vec<Vec<f64>> = std.Json.from_json_at(bytes, mut at, depth)?
+        if rows.len() != 2 { fail refused(from, "2 rows") }
+        let (p, q) = (read_row(rows[0], from)?, read_row(rows[1], from)?)
+        Transform { map: geom.Affine { a: p[0], c: p[1], e: p[2], b: q[0], d: q[1], f: q[2] } }
+    }
+    fn absent() -> Transform fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "a map", found: .Missing } }
+}
+
+/// A text's map onto the page: an affine, or one with Skia's perspective row `[g, h, i]`. It takes
+/// `(x, y)` to `((a x + b y + c) / w, (d x + e y + f) / w)` with `w = g x + h y + i`; where `w`
+/// isn't positive lies past its horizon and draws nothing.
+@derive(Copy, Eq) pub struct Projection { pub m: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }
+
+pub fn Projection.of(a: geom.Affine) -> Projection { Projection { m: [[a.a, a.c, a.e], [a.b, a.d, a.f], [0.0, 0.0, 1.0]] } }
+
+/// It scaled so that an affine's last row is `[0, 0, 1]` and a perspective's `i` is ±1 where it
+/// isn't 0. Only an affine's scale may be negative: it has no horizon to keep the front of.
+priv fn canonical(m: [[f64; 3]; 3]) -> Projection {
+    let i = m[2][2]
+    let k = if i == 0.0 { 1.0 } else if m[2][0] == 0.0 && m[2][1] == 0.0 { i } else { i.abs() }
+    let out: [[f64; 3]; 3] = m
+    for r in 0..3 { for c in 0..3 { out[r][c] = m[r][c] / k } }
+    Projection { m: out }
+}
+
+/// It as an affine; `None` with a perspective.
+pub fn Projection.affine(p: Projection) -> Option<geom.Affine> {
+    let m = p.m
+    if m[2][0] != 0.0 || m[2][1] != 0.0 { return .None }
+    .Some(geom.Affine { a: m[0][0], b: m[1][0], c: m[0][1], d: m[1][1], e: m[0][2], f: m[1][2] })
+}
+/// `w` at `q`: positive in front of the horizon.
+pub fn Projection.w(p: Projection, q: geom.Point) -> f64 { p.m[2][0] * q.x + p.m[2][1] * q.y + p.m[2][2] }
+/// Where `q` lands; `None` at or past the horizon.
+pub fn Projection.map(p: Projection, q: geom.Point) -> Option<geom.Point> {
+    let w = p.w(q)
+    if !(w > 2.220446049250313e-16) { return .None }
+    let m = p.m
+    .Some(geom.Point { x: (m[0][0] * q.x + m[0][1] * q.y + m[0][2]) / w, y: (m[1][0] * q.x + m[1][1] * q.y + m[1][2]) / w })
+}
+/// The box of `r`'s corners mapped; `None` when one reaches the horizon.
+pub fn Projection.map_rect(p: Projection, r: geom.Rect) -> Option<geom.Rect> {
+    let c = r.corners()
+    let first = p.map(c[0])?
+    let out = geom.Rect.of(first, first)
+    for i in 1..4 { out = out.with(p.map(c[i])?) }
+    .Some(out)
+}
+/// `path` mapped: an affine maps it exactly, and a perspective maps it flattened to `tolerance` in
+/// its own units. `None` when any of it reaches the horizon.
+pub fn Projection.map_path(p: Projection, path: geom.Path, tolerance: f64) -> Option<geom.Path> {
+    if p.affine() is .Some(a) { return .Some(path.map(a)) }
+    let out = geom.Path {}
+    for line in path.flatten(tolerance) {
+        for i in 0..line.len() {
+            let q = p.map(line[i])?
+            out.els.push(if i == 0 { .Move(q) } else { .Line(q) })
+        }
+        out.els.push(.Close)
+    }
+    .Some(out)
+}
+/// Its inverse; `None` when it has none.
+pub fn Projection.inverse(p: Projection) -> Option<Projection> {
+    let m = p.m
+    let minor = [
+        m[1][1] * m[2][2] - m[1][2] * m[2][1]
+        m[1][2] * m[2][0] - m[1][0] * m[2][2]
+        m[1][0] * m[2][1] - m[1][1] * m[2][0]
+    ]
+    let det = m[0][0] * minor[0] + m[0][1] * minor[1] + m[0][2] * minor[2]
+    if det == 0.0 { return .None }
+    .Some(canonical([
+        [minor[0] / det, (m[0][2] * m[2][1] - m[0][1] * m[2][2]) / det, (m[0][1] * m[1][2] - m[0][2] * m[1][1]) / det]
+        [minor[1] / det, (m[0][0] * m[2][2] - m[0][2] * m[2][0]) / det, (m[0][2] * m[1][0] - m[0][0] * m[1][2]) / det]
+        [minor[2] / det, (m[0][1] * m[2][0] - m[0][0] * m[2][1]) / det, (m[0][0] * m[1][1] - m[0][1] * m[1][0]) / det]
+    ]))
+}
+/// `p` after `q`.
+pub fn Projection.after(p: Projection, q: Projection) -> Projection {
+    let out: [[f64; 3]; 3] = p.m
+    for r in 0..3 { for c in 0..3 { out[r][c] = p.m[r][0] * q.m[0][c] + p.m[r][1] * q.m[1][c] + p.m[r][2] * q.m[2][c] } }
+    canonical(out)
+}
+
+impl std.Json for Projection {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let rows: Vec<Vec<f64>> = [x.m[0].to_vec(), x.m[1].to_vec()]
+        if x.affine() is .None { rows.push(x.m[2].to_vec()) }
+        std.Json.to_json(rows, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Projection fails { std.json.Bad } { std.Json.from_json_at<Projection>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Projection fails { std.json.Bad } {
+        let from = at
+        let rows: Vec<Vec<f64>> = std.Json.from_json_at(bytes, mut at, depth)?
+        if rows.len() != 2 && rows.len() != 3 { fail refused(from, "2 or 3 rows") }
+        let last: [f64; 3] = if rows.len() == 3 { read_row(rows[2], from)? } else { [0.0, 0.0, 1.0] }
+        if last[0] == 0.0 && last[1] == 0.0 && last[2] == 0.0 { fail refused(from, "a last row that isn't zero") }
+        let p = canonical([read_row(rows[0], from)?, read_row(rows[1], from)?, last])
+        for row in p.m { for v in row { if !v.is_finite() { fail refused(from, "finite values") } } }
+        p
+    }
+    fn absent() -> Projection fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "a map", found: .Missing } }
+}
+
+/// An sRGB colour with straight alpha, each component from 0 to 1; `[r, g, b, a]` in JSON.
+@derive(Copy, Eq, std.Hash) pub struct Rgba { pub r: f32, pub g: f32, pub b: f32, pub a: f32 = 1.0 }
+
+impl std.Json for Rgba {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let v = [x.r, x.g, x.b, x.a]
+        for i in 0..4 {
+            std.json.put(mut out, mut at, if i == 0 { "[" } else { "," })
+            std.json.put_f32(mut out, mut at, v[i])
+        }
+        std.json.put(mut out, mut at, "]")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Rgba fails { std.json.Bad } { std.Json.from_json_at<Rgba>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Rgba fails { std.json.Bad } {
+        let from = at
+        let v: Vec<f32> = std.Json.from_json_at(bytes, mut at, depth)?
+        if v.len() != 4 { fail refused(from, "a colour of 4 numbers") }
+        Rgba { r: v[0], g: v[1], b: v[2], a: v[3] }
+    }
+    fn absent() -> Rgba fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "a colour", found: .Missing } }
+}
+
+/// SVG path data, known to parse, kept as it was written.
+@derive(Eq) pub struct Outline { priv data: str }
+
+pub fn Outline.new(data: str) -> Outline fails { std.Malformed } {
+    let _ = geom.Path.from_svg(data)?
+    Outline { data: data.clone() }
+}
+pub fn Outline.data(o: Outline) -> str { o.data.clone() }
+pub fn Outline.path(o: Outline) -> geom.Path { geom.Path.from_svg(o.data) ?? geom.Path {} }
+
+impl std.Json for Outline {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, x.data) }
+    fn from_json(bytes: [u8], mut at: u64) -> Outline fails { std.json.Bad } { std.Json.from_json_at<Outline>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Outline fails { std.json.Bad } {
+        let from = at
+        let text: str = std.Json.from_json_at(bytes, mut at, depth)?
+        try { Outline.new(text)? } catch { std.Malformed { .. } => fail refused(from, "path data") }
+    }
+    fn absent() -> Outline fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "path data", found: .Missing } }
+}
+
+@derive(Copy, Eq, std.Hash, std.Json) @std.Json(rename_all: "snake_case")
+pub enum Blend {
+    Normal
+    Multiply
+    Screen
+    Overlay
+    Darken
+    Lighten
+    ColorDodge
+    ColorBurn
+    HardLight
+    SoftLight
+    Difference
+    Exclusion
+    Hue
+    Saturation
+    Color
+    Luminosity
+    /// Containers only: children blend with what is below the container.
+    PassThrough
+}
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case") pub enum FillRule { NonZero, EvenOdd }
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case") pub enum Direction { Horizontal, Vertical }
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case") pub enum Align { Start, Center, End, Justify }
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case") pub enum MaskMode { Add, Subtract, Intersect }
+
+/// How a box's text meets the box.
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case")
+pub enum Fit {
+    /// Text that would overflow shrinks just enough to fit, down to half its size.
+    Shrink
+    /// The set size always.
+    None
+    /// The box keeps its inline size, and its block size follows the text, growing away from its anchor.
+    Grow
+    /// Text grows or shrinks to the largest size the box holds: it shrinks as `Shrink` does down to
+    /// half its size, and then on until it fits.
+    Best
+}
+
+/// How a path's text meets the path: as a box's, but a path never grows.
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case") pub enum PathFit { Shrink, None, Best }
+
+/// Where the lines sit along a frame's block axis, which follows the writing direction.
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case") pub enum Anchor { Start, Center, End }
+
+/// Where a text lays out, in the text's own coordinates.
+@derive(Eq, std.Json) @std.Json(rename_all: "snake_case", deny_unknown_fields)
+pub enum Frame {
+    /// The line grows as it is typed.
+    Point
+    Box { bounds: Bounds, fit: Fit = .Shrink, anchor: Anchor = .Start }
+    /// `inset` is the air between the text and the path in ems, so it shrinks with the text.
+    Path { path: Outline, fit: PathFit = .Shrink, anchor: Anchor = .Start, inset: f64 = 1.0 }
+}
+
+@derive(Copy, Eq, std.Json) @std.Json(deny_unknown_fields) pub struct Stroke { pub color: Rgba, pub width: f64 }

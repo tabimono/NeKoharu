@@ -1,0 +1,162 @@
+/// The session: the open project, its file, and its undo history. Every edit is durable once made,
+/// so there's no save.
+namespace scene
+
+/// How many steps history keeps before it drops the oldest.
+const STEPS: u64 = 20
+
+/// What an edit makes of the parts of a project it changes: each page and picture it names, whole,
+/// or none for one it removes.
+@derive(Default) pub struct Patch {
+    pub pages: Vec<(Id, Option<Page>)> = []
+    pub order: Option<Vec<Id>> = .None
+    pub meta: Option<Meta> = .None
+    /// By picture; an empty map removes its tiles.
+    pub tiles: Vec<(Id, Map<(i32, i32), Hash>)> = []
+}
+
+/// A step of history: its label, and the patch that takes it back, or makes it again.
+priv struct Step { label: str, patch: Patch }
+
+/// One open project, holding the file's lock until it's closed.
+pub struct Session {
+    pub project: Project
+    pub path: str
+    /// New with each edit, undo, and redo.
+    pub revision: u64 = 1
+    priv db: native.Db
+    priv undone: Vec<Step> = []
+    priv done: Vec<Step> = []
+}
+
+pub fn Session.create(path: str, move meta: Meta) -> Session needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { Error } {
+    let (db, project) = create_file(path, move meta)?
+    Session { project, path: path.clone(), db }
+}
+/// The project at `path`. A file from before a project held its own styles takes `meta`'s.
+pub fn Session.open(path: str, move meta: Meta) -> Session needs { native.C } fails { Error } {
+    let (db, project) = open_file(path, move meta)?
+    Session { project, path: path.clone(), db }
+}
+pub fn Session.close(move s: Session) needs { native.C } { s.db.close() }
+
+/// Writes `patch` to the file, or changes nothing.
+priv fn persist(s: Session, patch: Patch) needs { native.C } fails { Error } {
+    try {
+        begin(s.db, s.project)?
+        write(s.db, s.project, patch)?
+        script(s.db, "COMMIT")?
+    } catch { e => {
+        // SQLite rolls some failures back itself, and then has nothing to roll back.
+        let _ = try script(s.db, "ROLLBACK")
+        fail e
+    } }
+}
+
+/// Makes the written `patch` the project's, answering the patch that takes it back.
+priv fn install(mut s: Session, move patch: Patch) -> Patch {
+    let back = Patch {}
+    if move patch.order is .Some(order) { back.order = .Some(std.mem.replace(mut s.project.order, order)) }
+    if move patch.meta is .Some(meta) { back.meta = .Some(std.mem.replace(mut s.project.meta, meta)) }
+    for (id, page) in move patch.pages {
+        let old = match move page {
+            .Some(p) => s.project.pages.replace(id, p)
+            .None => s.project.pages.remove(id)
+        }
+        back.pages.push((id, old))
+    }
+    for (id, tiles) in move patch.tiles {
+        let old = if tiles.len() > 0 { s.project.tiles.replace(id, tiles) } else { s.project.tiles.remove(id) }
+        back.tiles.push((id, old ?? Map.new()))
+    }
+    s.revision += 1
+    back
+}
+
+/// Makes `patch` one undo step. If it fails, nothing changes.
+pub fn Session.apply(mut s: Session, label: str, move patch: Patch) needs { native.C } fails { Error } {
+    persist(s, patch)?
+    let back = install(mut s, move patch)
+    s.done.push(Step { label: label.clone(), patch: back })
+    if s.done.len() > STEPS { s.done.drop_front(1) }
+    s.undone.clear()
+}
+
+/// The label of the step undo takes back, and of the one redo makes again.
+pub fn Session.undo_label(s: Session) -> Option<str> { if s.done.len() > 0 { .Some(s.done[s.done.len() - 1].label.clone()) } else { .None } }
+pub fn Session.redo_label(s: Session) -> Option<str> { if s.undone.len() > 0 { .Some(s.undone[s.undone.len() - 1].label.clone()) } else { .None } }
+
+/// Takes the last step back, if there is one.
+pub fn Session.undo(mut s: Session) -> bool needs { native.C } fails { Error } {
+    if s.done.len() == 0 { return false }
+    persist(s, s.done[s.done.len() - 1].patch)?
+    let .Some(step) = s.done.try_pop() else { return false }
+    let patch = install(mut s, step.patch)
+    s.undone.push(Step { label: step.label, patch })
+    true
+}
+/// Makes the last step taken back again, if there is one.
+pub fn Session.redo(mut s: Session) -> bool needs { native.C } fails { Error } {
+    if s.undone.len() == 0 { return false }
+    persist(s, s.undone[s.undone.len() - 1].patch)?
+    let .Some(step) = s.undone.try_pop() else { return false }
+    let patch = install(mut s, step.patch)
+    s.done.push(Step { label: step.label, patch })
+    true
+}
+
+/// An imported file's bytes.
+pub fn Session.file(s: Session, hash: Hash) -> Vec<u8> needs { native.C } fails { Error } { read_blob(s.db, hash)? }
+
+/// A picture's tile at tile coordinates; `None` where it holds no pixels.
+pub fn Session.tile(s: Session, picture: Id, format: PixelFormat, x: i32, y: i32) -> Option<Tile> needs { native.C } fails { Error } {
+    let .Some(tiles) = s.project.tiles.get_view(picture) else { return .None }
+    let .Some(hash) = tiles.get_cloned((x, y)) else { return .None }
+    .Some(Tile { x, y, pixels: unpacked(read_blob(s.db, hash)?, format)? })
+}
+
+/// The layer at `path`, changed by `f`.
+priv fn change_at(mut layers: Vec<Layer>, path: [u64], f: (mut Layer) -> () fails E) fails E {
+    if path.len() == 1 { f(mut layers[path[0]])? } else { change_at(mut layers[path[0]].children, path[1..], f)? }
+}
+
+/// Changes the layer `id`'s own values with `f`, as one step. Refused while it or a layer it's in is
+/// locked, and no step when `f` changes nothing.
+pub fn Session.change_layer(mut s: Session, label: str, id: Id, f: (mut Layer) -> () fails E) needs { native.C } fails { Error, E } {
+    let .Some(on) = s.project.page_of(id) else { fail Error.NotFound("layer $id") }
+    let .Some(before) = s.project.pages.get_cloned(on) else { fail Error.NotFound("page $on") }
+    let path = before.position(id)
+    if path.len() == 0 { fail Error.NotFound("layer $id") }
+    for depth in 1..path.len() + 1 {
+        let above = at_path(before.layers, path[..depth])
+        if above.head.locked { fail Error.Locked(above.head.id) }
+    }
+    let after = before.clone()
+    change_at(mut after.layers, path, f)?
+    if after == before { return }
+    s.apply(label, Patch { pages: [(on, .Some(after))] })?
+}
+
+/// Sets what the layer `id` letters to `content`: a text layer's text, or a block's translation,
+/// which starts as its source's place and style.
+pub fn Session.set_rich_text(mut s: Session, label: str, id: Id, content: RichText) needs { native.C } fails { Error } {
+    s.change_layer(label, id) { mut layer => letter(mut layer, content)? }?
+}
+
+priv fn letter(mut layer: Layer, content: RichText) fails { Error } {
+    layer.content = match layer.content {
+        .Text(held) => {
+            let text = held.get()
+            text.content = content.clone()
+            Content.Text(Box.new(text))
+        }
+        .Block(held) => {
+            let block = held.get()
+            let text = block.translation.get() ?? block.source.blank()
+            text.content = content.clone()
+            block.translation = Target.of(text)
+            Content.Block(Box.new(block))
+        }
+        _ => fail Error.Rejected("layer ${layer.head.id} holds no text")
+    }
+}

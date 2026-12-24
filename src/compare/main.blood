@@ -1,0 +1,33 @@
+namespace compare
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    provide { native.C } {
+    try { compare(args[0])? } catch {
+        e => std.sys.Stdio.eprintln("$e")
+    }
+    }
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } fails { scene.Error } {
+    try { std.sys.Fs.read_text(path)? } catch { _ => fail scene.Error.NotFound(path.clone()) }
+}
+
+priv fn compare(dir: str) needs { native.C, std.sys.Fs, std.sys.Stdio } fails { scene.Error } {
+    let session = scene.Session.open("$dir/golden.khr", scene.Meta {})?
+    defer session.close()
+    let same: u64 = 0
+    for i in 0..session.project.order.len() {
+        let .Some(page) = session.project.page(session.project.order[i]) else { continue }
+        if std.json.encode(page) == read("$dir/page$i.json")? { same += 1 } else { std.sys.Stdio.eprintln("page $i differs") }
+    }
+    let tiles: u64 = 0
+    for id in session.project.tiles.keys() {
+        let .Some(held) = session.project.tiles.get_view(id) else { continue }
+        for at in held.keys() {
+            let rgba = (try session.tile(id, .Rgba8, at.0, at.1)).ok() is .Some(.Some(_))
+            if rgba || session.tile(id, .Gray8, at.0, at.1)? is .Some(_) { tiles += 1 }
+        }
+    }
+    std.sys.Stdio.write_out("$same of ${session.project.order.len()} pages match, $tiles tiles read\n") ?? ()
+}
