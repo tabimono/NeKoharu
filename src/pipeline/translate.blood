@@ -223,7 +223,7 @@ priv fn Turn.request(t: Turn, from: u64, temperature: Option<f64>, ask: llm.Requ
     let request = llm.Request { messages, images, temperature, reasoning: t.config.reasoning, keys: own.clone(), target: t.named.bare.clone() }
     match ask(request) {
         .Answer(a) => {
-            let read = if json_in(a.text) is .Some(v) { v } else {
+            let read = if llm.json_in(a.text) is .Some(v) { v } else {
                 if a.end is .CutOff { fail Refused { why: .CutOff, message: "the model's answer ran on too long and was cut off" } }
                 fail Refused { why: .Blank, message: "the answer isn't a JSON object" }
             }
@@ -234,31 +234,6 @@ priv fn Turn.request(t: Turn, from: u64, temperature: Option<f64>, ask: llm.Requ
         .Misfit(m) => fail Refused { why: .Misfit, message: m.clone() }
         .Failed(m) => fail Refused { why: .Other, message: m.clone() }
     }
-}
-
-/// The JSON a text holds: all of it, or the value at its first `{` or `[`, which prose or a code fence can go around.
-fn json_in(text: str) -> Option<std.json.Value> {
-    let bytes: [u8] = text
-    if (try std.json.decode_value_bytes(bytes, 64)) is .Ok(v) { return .Some(v) }
-    let (depth, quoted, start): (i64, bool, Option<u64>) = (0, false, .None)
-    let at: u64 = 0
-    while at < bytes.len {
-        let c = bytes[at]
-        at += 1
-        if quoted {
-            if c == 0x5c { at += 1 } else if c == 0x22 { quoted = false }
-            continue
-        }
-        if c == '{' || c == '[' {
-            if start is .None { start = .Some(at - 1) }
-            depth += 1
-        } else if start is .Some(from) {
-            if c == 0x22 { quoted = true }
-            if c == '}' || c == ']' { depth -= 1 }
-            if depth == 0 { return (try std.json.decode_value_bytes(bytes[from..at], 64)).ok() }
-        }
-    }
-    .None
 }
 
 /// The translation for each of `keys` in `read`, which must hold exactly those, each a text that isn't blank. A sentence split

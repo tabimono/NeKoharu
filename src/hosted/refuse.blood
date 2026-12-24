@@ -1,0 +1,78 @@
+/// What a provider's refusal means: whether it's the page's content, its length, or something that passes. It follows rig
+/// 0.48.0-rc.3's `error` module.
+namespace hosted
+
+/// What a refusal's code says about it.
+@derive(Copy, Eq) priv enum Kind { Unknown, Refusal, Passing, Final, Overflow }
+
+priv fn kind_of(code: str) -> Kind {
+    match code.lower() {
+        "content_filter" | "content_policy_violation" | "cyber_policy" | "data_inspection_failed" | "refusal" => .Refusal,
+        "overloaded" | "overloaded_error" | "api_error" | "server_error" | "server_is_overloaded" | "unavailable" | "serviceunavailableexception" | "internalserverexception" | "modelnotreadyexception" => .Passing,
+        "rate_limit_error" | "rate_limit_exceeded" | "too_many_requests" | "slow_down" | "resource_exhausted" | "throttlingexception" => .Passing,
+        "deadline_exceeded" | "modeltimeoutexception" | "aborted" | "modelstreamerrorexception" => .Passing,
+        "insufficient_quota" | "quota_exceeded" | "billing_hard_limit_reached" | "invalid_prompt" => .Final,
+        "authentication_error" | "permission_error" | "invalid_api_key" | "unauthenticated" | "permission_denied" | "model_not_found" | "invalid_model" => .Final,
+        "context_length_exceeded" => .Overflow,
+        _ => Kind.Unknown,
+    }
+}
+
+/// How providers say a request is longer than the model's context, in lower case.
+priv const OVERFLOW: [str; 28] = [
+    "prompt is too long", "prompt too long", "prompt exceeds max length", "request_too_large", "input is too long for requested model", "input exceeds the maximum length of",
+    "exceeds the context window", "maximum context length", "maximum prompt length is", "reduce the length of the messages", "maximum allowed input length", "than the model's context length",
+    "than the models context length", "greater than the context length", "exceeds the limit of ", "exceeds the available context size", "context window exceeds limit",
+    "exceeded model token limit", "but the configured context size is", "model_context_window_exceeded", "exceeded context length", "exceeded max context length", "range of input length should be",
+    "context_length_exceeded", "context length exceeded", "too many tokens", "token limit exceeded", "input token count"
+]
+/// `text` is in lower case. A rate limit can mention tokens too.
+priv fn overflows(text: str) -> bool {
+    if text.contains("rate limit") || text.contains("too many requests") || text.starts_with("throttling error:") || text.starts_with("service unavailable:") { return false }
+    for phrase in OVERFLOW { if text.contains(phrase) && (phrase != "input token count" || text.contains("exceeds the maximum")) { return true } }
+    false
+}
+
+/// What reply `c`, which isn't an answer, comes to.
+fn Line.refused(l: Line, c: Came) -> Refused {
+    let name = match l.model.vendor {
+        "mistral" => "mistral-correlation-id",
+        _ => if l.model.route() == .Messages { "request-id" } else { "x-request-id" },
+    }
+    let tells = l.model.route() == .Messages || "openai xai groq chatgpt copilot grok lmstudio openai-compatible mistral".split(" ").contains(l.model.vendor.clone())
+    refused(c.status, c.body, if tells { c.header(name) ?? "" } else { "" })
+}
+fn refused(status: u32, body: str, id: str) -> Refused {
+    let bytes: [u8] = body
+    let v = (try std.json.decode_value_bytes(bytes, 128)).ok() ?? .Null
+    if v is .List { items } { if items.len() > 0 { v = items[0].clone() } }
+    if member(v, "response") is .Some(own) { v = own.clone() }
+    let e = if member(v, "error") is .Some(own) && own is .Object { .. } { own.clone() } else { v.clone() }
+    let code = word(e, "code")
+    if code == "" { code = word(e, "status") }
+    if code == "" && word(e, "type") != "error" { code = word(e, "type") }
+    let kind = kind_of(code)
+    let low = body.lower()
+    let refusal = kind == .Refusal || code == "1301" && member(v, "contentFilter") is .Some(_)
+    for named in [word(e, "error_type"), word(member(e, "metadata") ?? .Null, "error_type")] { refusal = refusal || kind_of(named) == .Refusal }
+    if kind == .Unknown || code == "invalid_prompt" {
+        for phrase in ["content exists risk", "output blocked by content filtering policy", "flagged as potentially violating our usage policy"] { refusal = refusal || low.contains(phrase) }
+    }
+    let passing = if refusal || kind == .Final || kind == .Overflow { false } else if status >= 200 && status < 300 { kind == .Passing } else { status == 408 || status == 425 || status == 429 || status >= 500 }
+    let why: Why = if refusal { .Blocked } else if kind == .Overflow || (!passing && kind != .Final && (status == 413 || overflows(low))) { .TooLong } else { .Failed }
+    Refused { missed: Missed { why, message: "ProviderResponseError: status $status ${reason(status)}: $body${if id != "" { " (request id: $id)" } else { "" }}" }, passing }
+}
+
+/// The name of a status, as the http crate has it.
+priv fn reason(status: u32) -> str {
+    match status {
+        200 => "OK", 201 => "Created", 202 => "Accepted", 204 => "No Content", 300 => "Multiple Choices", 301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified",
+        307 => "Temporary Redirect", 308 => "Permanent Redirect", 400 => "Bad Request", 401 => "Unauthorized", 402 => "Payment Required", 403 => "Forbidden", 404 => "Not Found",
+        405 => "Method Not Allowed", 406 => "Not Acceptable", 407 => "Proxy Authentication Required", 408 => "Request Timeout", 409 => "Conflict", 410 => "Gone", 411 => "Length Required",
+        412 => "Precondition Failed", 413 => "Payload Too Large", 414 => "URI Too Long", 415 => "Unsupported Media Type", 416 => "Range Not Satisfiable", 417 => "Expectation Failed", 418 => "I'm a teapot",
+        421 => "Misdirected Request", 422 => "Unprocessable Entity", 423 => "Locked", 424 => "Failed Dependency", 425 => "Too Early", 426 => "Upgrade Required", 428 => "Precondition Required",
+        429 => "Too Many Requests", 431 => "Request Header Fields Too Large", 451 => "Unavailable For Legal Reasons", 500 => "Internal Server Error", 501 => "Not Implemented", 502 => "Bad Gateway",
+        503 => "Service Unavailable", 504 => "Gateway Timeout", 505 => "HTTP Version Not Supported", 507 => "Insufficient Storage", 508 => "Loop Detected", 511 => "Network Authentication Required",
+        _ => "<unknown status code>",
+    }
+}

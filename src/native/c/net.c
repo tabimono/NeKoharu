@@ -20,7 +20,7 @@ typedef struct {
   char *sent, error[CURL_ERROR_SIZE];
   FILE *file;
   int64_t received;
-  int state; /* 0 on its way, 1 done, 2 failed on its way */
+  int state; /* 0 on its way, 1 done, 2 failed on its way, 3 never reached the server */
 } kh_request;
 
 static char *terminated(const uint8_t *p, size_t n) {
@@ -128,7 +128,9 @@ void kh_net_wait(int64_t h, int32_t ms) {
     kh_request *q;
     CURLcode code = m->data.result;
     curl_easy_getinfo(m->easy_handle, CURLINFO_PRIVATE, &q);
-    q->state = code ? 2 : 1;
+    curl_off_t sent = 0;
+    curl_easy_getinfo(m->easy_handle, CURLINFO_PRETRANSFER_TIME_T, &sent);
+    q->state = !code ? 1 : sent ? 2 : 3;
     if (code && !q->error[0]) snprintf(q->error, sizeof q->error, "%s", curl_easy_strerror(code));
     if (q->file && fflush(q->file)) { q->state = 2; snprintf(q->error, sizeof q->error, "the file can't be written"); }
   }
@@ -144,6 +146,13 @@ int64_t kh_net_take(int64_t h) {
 }
 int64_t kh_net_headers(int64_t h) { kh_result *r = kh_result_new(); kh_put(r, REQ(h)->head->data, REQ(h)->head->len); return kh_done(r); }
 int64_t kh_net_error(int64_t h) { kh_result *r = kh_result_new(); kh_put(r, REQ(h)->error, strlen(REQ(h)->error)); return kh_done(r); }
+/* A date as HTTP writes one, in seconds since 1970, or -1. */
+int64_t kh_net_date(const uint8_t *p, size_t n) {
+  char *s = terminated(p, n);
+  time_t t = curl_getdate(s, NULL);
+  free(s);
+  return t;
+}
 /* Ends a request, whether it's done or not. */
 void kh_net_end(int64_t h) {
   kh_request *q = REQ(h);

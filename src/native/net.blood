@@ -23,6 +23,8 @@ priv fn lines_of(headers: Vec<(str, str)>) -> str { std.text.join(["$name: $valu
 /// Moves every request on, waiting up to `ms` for something to come.
 pub fn Net.wait(n: Net, ms: i32) needs { C } { C.net_wait(n.handle, ms) }
 pub fn Request.progress(q: Request) -> Progress needs { C } { match C.net_state(q.handle) { 0 => .Running, 1 => .Done, _ => Progress.Broken } }
+/// Whether it broke off before it reached the server.
+pub fn Request.unreached(q: Request) -> bool needs { C } { C.net_state(q.handle) == 3 }
 /// The answer's status; 0 before one came.
 pub fn Request.status(q: Request) -> u32 needs { C } { C.net_status(q.handle).to_u32() }
 pub fn Request.received(q: Request) -> u64 needs { C } { C.net_received(q.handle).to_u64() }
@@ -30,14 +32,25 @@ pub fn Request.received(q: Request) -> u64 needs { C } { C.net_received(q.handle
 pub fn Request.take(q: Request) -> Vec<u8> needs { C } { bytes_of(C.net_take(q.handle)) }
 /// What broke it off.
 pub fn Request.error(q: Request) -> str needs { C } { std.text.from_utf8_lossy(bytes_of(C.net_error(q.handle))) }
-/// The answer's header `name`, in any case.
-pub fn Request.header(q: Request, name: str) -> Option<str> needs { C } {
-    let found: Option<str> = .None
+/// The answer's headers in lower case, each with its text.
+pub fn Request.headers(q: Request) -> Vec<(str, str)> needs { C } {
+    let out: Vec<(str, str)> = []
     for line in std.text.from_utf8_lossy(bytes_of(C.net_headers(q.handle))).split("\n") {
         let .Ok(parts) = (try line.split_once(":")) else { continue }
-        if parts.before.trim().lower() == name.lower() { found = .Some(parts.after.trim()) }
+        out.push((parts.before.trim().lower(), parts.after.trim()))
     }
+    out
+}
+/// The last of its headers named `name`, which is in lower case.
+pub fn Request.header(q: Request, name: str) -> Option<str> needs { C } {
+    let found: Option<str> = .None
+    for (own, text) in q.headers() { if own == name { found = .Some(text.clone()) } }
     found
+}
+/// A date as HTTP writes one, in seconds since 1970; `None` for anything else.
+pub fn http_date(text: str) -> Option<i64> needs { C } {
+    let t = C.net_date(text)
+    if t < 0 { .None } else { .Some(t) }
 }
 /// Ends it, done or not.
 pub fn Request.end(q: Request) needs { C } { C.net_end(q.handle) }

@@ -1,0 +1,108 @@
+/// Sending a request, and sending it again while its failure is one that passes, after the wait the reply asks for, else a
+/// growing one, as `koharu-llm`'s HTTP client did with rig's own reading of the reply.
+namespace hosted
+
+/// The longest wait a request is sent again after, in seconds; a reply that asks for more fails with what it says.
+const LONGEST: f64 = 120.0
+
+/// The reply to `call`, a request for a list at most four times and for an answer ten, while `goes`.
+pub fn Line.send(l: Line, net: native.Net, call: Call, goes: () -> bool) -> Came needs { native.C, std.sys.Clock } {
+    let (tries, most): (u64, f64) = if call.method == "GET" { (3, 60.0) } else { (9, 30.0) }
+    let backoff = 1.0
+    for at in 0..tries + 1 {
+        let (came, lost) = sent(net, call, goes)
+        let passing = if came.status == 0 { lost } else if came.status >= 200 && came.status < 300 { false } else { l.refused(came).passing }
+        if !passing || at == tries { return came }
+        let .Some(wait) = came.wait(std.sys.Clock.wall().ns.to_f64() / 1e9, backoff) else { return came }
+        backoff = std.num.min(backoff * 2.0, most)
+        let until = std.sys.Clock.now() + (wait * 1e9).to_u64()
+        while std.sys.Clock.now() < until {
+            if !goes() { return came }
+            std.sys.Clock.sleep(std.time.millis(50))
+        }
+    }
+    Came { status: 0, headers: [], body: "" }
+}
+/// What came of sending it once, and whether the connection was lost after the server was reached. A server that couldn't be,
+/// such as a local one that isn't running, isn't tried again.
+priv fn sent(net: native.Net, call: Call, goes: () -> bool) -> (Came, bool) needs { native.C } {
+    // It may take as long as it does: a server can load a model, read a long prompt or think before it says anything.
+    let r = net.send(call.method, call.url, call.headers, call.body, 0)
+    defer r.end()
+    while r.progress() == .Running {
+        if !goes() { return (Came { status: 0, headers: [], body: "stopped" }, false) }
+        net.wait(100)
+    }
+    if r.progress() == .Broken { return (Came { status: 0, headers: [], body: "error sending request for url (${call.url}): ${r.error()}" }, !r.unreached()) }
+    (Came { status: r.status(), headers: r.headers(), body: std.text.from_utf8_lossy(r.take()) }, false)
+}
+
+/// How many seconds after `now` to send a request again that got this reply: what it asks for, else until a spent allowance
+/// resets, else `backoff`; `None` when that's too long.
+fn Came.wait(c: Came, now: f64, backoff: f64) -> Option<f64> needs { native.C } {
+    let asked = if c.asks(now) is .Some(own) { own } else { c.resets(now) ?? 0.0 }
+    if asked <= 0.0 { return .Some(backoff) }
+    if asked <= LONGEST { .Some(asked) } else { .None }
+}
+priv fn Came.asks(c: Came, now: f64) -> Option<f64> needs { native.C } {
+    if c.header("retry-after-ms") is .Some(ms) && decimal(ms) is .Some(n) { return .Some(n / 1000.0) }
+    if c.header("retry-after") is .Some(own) {
+        if decimal(own) is .Some(n) { return .Some(std.num.max(n, 0.0)) }
+        return if native.http_date(own) is .Some(at) { .Some(std.num.max(at.to_f64() - now, 0.0)) } else { .None }
+    }
+    let body = c.body.lower()
+    for mark in ["\"retrydelay\"", "try again in "] {
+        if (try body.split_once(mark)) is .Ok(parts) {
+            let after = parts.after
+            while after.starts_with(" ") || after.starts_with(":") || after.starts_with("\"") { after = after[1..].clone() }
+            if lasting(after) is .Some(n) { return .Some(n) }
+        }
+    }
+    .None
+}
+/// The longest until an allowance the reply's headers say is spent resets.
+priv fn Came.resets(c: Came, now: f64) -> Option<f64> needs { native.C } {
+    let longest: Option<f64> = .None
+    let requests = ["x-ratelimit-limit-requests x-ratelimit-remaining-requests x-ratelimit-reset-requests", "anthropic-ratelimit-requests-limit anthropic-ratelimit-requests-remaining anthropic-ratelimit-requests-reset", "x-ratelimit-limit x-ratelimit-remaining x-ratelimit-reset", "ratelimit-limit ratelimit-remaining ratelimit-reset"]
+    let tokens = ["x-ratelimit-limit-tokens x-ratelimit-remaining-tokens x-ratelimit-reset-tokens", "anthropic-ratelimit-tokens-limit anthropic-ratelimit-tokens-remaining anthropic-ratelimit-tokens-reset", "anthropic-ratelimit-input-tokens-limit anthropic-ratelimit-input-tokens-remaining anthropic-ratelimit-input-tokens-reset"]
+    for kinds in [requests.to_vec(), tokens.to_vec()] {
+        for names in kinds {
+            let own = names.split(" ")
+            // Each starts with a whole number, as `100` of `100;w=60`; the first pair there is counts.
+            let (most, left) = (leading(c.header(own[0]) ?? ""), leading(c.header(own[1]) ?? ""))
+            if most is .None || left is .None { continue }
+            if left == .Some(0) && until(c.header(own[2]) ?? "", now) is .Some(n) && n > (longest ?? 0.0) { longest = .Some(n) }
+            break
+        }
+    }
+    longest
+}
+priv fn decimal(text: str) -> Option<f64> { (try std.num.parse_f64(text)).ok() }
+priv fn leading(text: str) -> Option<i64> {
+    let n: u64 = 0
+    while n < text.len() && digit(text.byte(n)) { n += 1 }
+    (try text[..n].parse_i64()).ok()
+}
+/// How long after `now` the reset `text` names comes: seconds, a time since 1970 in seconds or milliseconds, a duration, or a
+/// date.
+priv fn until(text: str, now: f64) -> Option<f64> needs { native.C } {
+    if decimal(text) is .Some(n) { return .Some(std.num.max(if n <= 1e9 { n } else if n > 1e12 { n / 1000.0 - now } else { n - now }, 0.0)) }
+    if lasting(text) is .Some(n) { return .Some(n) }
+    if (try std.time.parse_rfc3339(text)) is .Ok(at) { return .Some(std.num.max(at.ns.to_f64() / 1e9 - now, 0.0)) }
+    if native.http_date(text) is .Some(at) { .Some(std.num.max(at.to_f64() - now, 0.0)) } else { .None }
+}
+/// The seconds `text` starts with as Go writes a duration: `6m0s`, `1h2m3.5s`, `20ms`.
+fn lasting(text: str) -> Option<f64> {
+    let (at, total): (u64, Option<f64>) = (0, .None)
+    loop {
+        let from = at
+        while at < text.len() && (digit(text.byte(at)) || text.byte(at) == '.') { at += 1 }
+        if at == from || text[from..at] == "." { return total }
+        let .Some(amount) = decimal(text[from..at]) else { return .None }
+        if total is .None { while at < text.len() && text.byte(at) == ' ' { at += 1 } }
+        let unit = at
+        while at < text.len() && ((text.byte(at) >= 'a' && text.byte(at) <= 'z') || text.byte(at) >= 0x80) { at += 1 }
+        let scale = match text[unit..at] { "h" => 3600.0, "m" => 60.0, "s" => 1.0, "ms" => 0.001, "us" | "\u{b5}s" | "\u{3bc}s" => 1e-6, "ns" => 1e-9, _ => return .None }
+        total = .Some((total ?? 0.0) + amount * scale)
+    }
+}

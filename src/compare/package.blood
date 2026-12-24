@@ -6,6 +6,7 @@ Package {
     entry: "compare.main"
     deps: [
         Dep { name: "geom" },
+        Dep { name: "hosted", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "image", source: .Blood },
         Dep { name: "imports", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "inpaint", allow_ffi: true },
@@ -18,6 +19,7 @@ Package {
         Dep { name: "pix" },
         Dep { name: "runtime", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env] },
         Dep { name: "scene", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "secrets", allow_ffi: true, caps: [.Fs, .Random] },
         Dep { name: "work", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env] },
     ]
 }

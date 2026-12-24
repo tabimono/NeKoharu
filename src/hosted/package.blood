@@ -1,0 +1,9 @@
+/// Language models at the providers: what each takes, how it's asked, and what its answers come to.
+Package {
+    name: "hosted"
+    caps: [.Fs, .Clock, .Random]
+    deps: [
+        Dep { name: "llm", allow_ffi: true, caps: [.Fs] },
+        Dep { name: "native", allow_ffi: true },
+    ]
+}

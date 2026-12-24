@@ -11,6 +11,14 @@ pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std
         imported(args[1], [args[i].clone() for i in 2..args.len()])
         return
     }
+    if args[0] == "hosted" {
+        hosted_match(args[1], args[2], args[3])
+        return
+    }
+    if args[0] == "secret" {
+        secret(args[1], args[2], if args.len() > 3 { args[3].clone() } else { "" })
+        return
+    }
     if args[0] == "told" {
         told_match(args[1], args[2])
         return
@@ -200,4 +208,12 @@ priv fn alike(a: Vec<Run>, b: Vec<Run>) -> bool {
         if x.range != y.range || x.face != y.face || x.faux_bold != y.faux_bold || x.faux_italic != y.faux_italic || !near(x.size, y.size) || (x.stroke is .Some(_)) != (y.stroke is .Some(_)) { return false }
     }
     true
+}
+
+/// Reads the secret `name` in `folder`, or keeps `value` as it, for the reference's `secrets` example to read back.
+priv fn secret(folder: str, name: str, value: str) needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let v = secrets.Vault { folder: folder.clone() }
+    try {
+        if value == "" { std.sys.Stdio.eprintln("${v.get(name)? ?? "none"}") } else if value == "-" { v.remove(name)? } else { v.set(name, value)? }
+    } catch { secrets.Refused { message } => std.sys.Stdio.eprintln("refused: $message") }
 }

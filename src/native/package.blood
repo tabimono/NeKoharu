@@ -6,7 +6,7 @@ Package {
     ffi: Ffi {
         symbols: ["kh_*"]
         linux: Link {
-            c_sources: ["c/result.c", "c/db.c", "c/text.c", "c/data.c", "c/gpu.c", "c/torch.c", "c/net.c", "c/llama.c", "c/pages.c", "c/pick.c"]
+            c_sources: ["c/result.c", "c/db.c", "c/text.c", "c/data.c", "c/gpu.c", "c/torch.c", "c/net.c", "c/llama.c", "c/pages.c", "c/pick.c", "c/keyring.c"]
             include_dirs: ["c"]
             c_flags: ["-std=c23", "-I/usr/local/include", "-I/usr/local/include/llama", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/local/include/pdfium", "-I/usr/include/dbus-1.0", "-I/usr/lib/x86_64-linux-gnu/dbus-1.0/include"]
             libs: ["wgpu_native", "sqlite3", "fontconfig", "harfbuzz", "icui18n", "icuuc", "curl", "archive", "khjinja", "avif", "jxl", "lcms2", "png", "z", "pdfium", "dbus-1"]

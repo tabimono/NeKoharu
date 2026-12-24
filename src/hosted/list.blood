@@ -1,0 +1,109 @@
+/// The models a provider lists.
+namespace hosted
+
+/// The provider's models that write text, in its order, each as the catalog describes it, or as the list does one that's
+/// newer.
+pub fn Line.models(l: Line, c: Catalog, send: Call -> Came) -> Vec<Model> needs { std.sys.Random } fails { Missed } {
+    let vendor = l.model.vendor
+    let (own, _) = place(vendor, usual(vendor))
+    let base = if l.base == "" { own } else { l.base.clone() }
+    let path = match vendor {
+        "xai" | "mistral" | "together" | "opencode" | "opencode-go" | "anthropic" | "minimax" | "grok" => "/v1/models",
+        "gcp.gemini" => "/v1beta/models?pageSize=1000",
+        "lmstudio" => "/api/v1/models",
+        // The list offers only what the Codex release it's asked by can drive.
+        "chatgpt" => "/models?client_version=0.177.1",
+        _ => "/models",
+    }
+    let first = "$base$path"
+    let headers = [h.clone() for h in l.headers([], false) if !"x-initiator originator session-id accept user-agent x-opencode-session x-grok-model-override".split(" ").contains(h.0.clone()) || vendor == "copilot"]
+    let (out, url): (Vec<Model>, str) = ([], first.clone())
+    loop {
+        let v = l.listed(url, send(Call { method: "GET", url: url.clone(), headers: headers.clone(), body: "" }))?
+        let rows = items(v, if member(v, "data") is .Some(_) && vendor != "lmstudio" && vendor != "chatgpt" { "data" } else { "models" })
+        for row in rows { if l.row_of(c, row)? is .Some(m) { out.push(m.clone()) } }
+        url = match vendor {
+            "anthropic" | "minimax" => if member(v, "has_more") is .Some(.Bool { value }) && value && word(v, "last_id") != "" { "$first?after_id=${query(word(v, "last_id"))}" } else { "" },
+            "gcp.gemini" => if word(v, "nextPageToken") != "" { "$first&pageToken=${query(word(v, "nextPageToken"))}" } else { "" },
+            _ => "",
+        }
+        if url == "" { return out }
+    }
+}
+
+/// The page of the list `came` holds.
+priv fn Line.listed(l: Line, url: str, came: Came) -> std.json.Value fails { Missed } {
+    let vendor = l.model.vendor
+    let named = match vendor { "chatgpt" => "Codex's model list", "grok" => "the plan's model list", "lmstudio" => "the model list", _ => "" }
+    if came.status == 0 { fail Missed { why: .Failed, message: came.body.clone() } }
+    if came.status < 200 || came.status > 299 {
+        if named != "" { fail Missed { why: .Failed, message: "$named answered ${came.status} ${reason(came.status)}${if vendor == "chatgpt" { "" } else { ": ${came.body}" }}" } }
+        let site = url.split("?")[0].split("/")
+        let missed = l.refused(came).missed
+        fail Missed { why: missed.why, message: "${missed.message} [provider=${if vendor == "openai-compatible" { "openai" } else { vendor.clone() }} path=/${std.text.join(site[3..].to_vec(), "/")}]" }
+    }
+    let v = std.json.decode<std.json.Value>(came.body) catch { e => fail Missed { why: .Failed, message: "JsonError: $e" } }
+    let key = if vendor == "gcp.gemini" || vendor == "lmstudio" || vendor == "chatgpt" { "models" } else { "data" }
+    let there = member(v, key) is .Some(.List { .. })
+    // The rest may leave an empty list out.
+    let strict = named != "" || "anthropic minimax gcp.gemini".split(" ").contains(vendor.clone())
+    if vendor != "copilot" && (!v.is_object() || (!there && (strict || member(v, key) is .Some(_)))) {
+        if named != "" { fail Missed { why: .Failed, message: "$named has no `$key` array" } }
+        fail failed("the model list has no `$key` array")
+    }
+    v
+}
+
+/// The model a list's row names, if it's one that writes text.
+priv fn Line.row_of(l: Line, c: Catalog, row: std.json.Value) -> Option<Model> fails { Missed } {
+    let vendor = l.model.vendor
+    let id = word(row, "id")
+    let name = word(row, "name")
+    match vendor {
+        "gcp.gemini" => {
+            id = if word(row, "baseModelId").trim() != "" { word(row, "baseModelId").trim() } else { name.trim() }
+            if id.starts_with("models/") { id = id[7..].clone() }
+            name = word(row, "displayName")
+        }
+        "anthropic" | "minimax" => {
+            name = word(row, "display_name")
+            if name == "" { fail failed("a model in the list has no `display_name`") }
+        }
+        "chatgpt" => {
+            id = word(row, "slug")
+            name = word(row, "display_name")
+            let hidden = member(row, "visibility") is .Some(_) && word(row, "visibility").lower() != "list"
+            if hidden || member(row, "show_in_picker") is .Some(.Bool { value }) && !value { return .None }
+        }
+        "lmstudio" => {
+            id = word(row, "key")
+            name = word(row, "display_name")
+            if word(row, "type") != "llm" && word(row, "type") != "vlm" { return .None }
+        }
+        "grok" => if member(row, "api_backend") is .Some(_) && !"responses chat language".split(" ").contains(word(row, "api_backend").lower()) { return .None }
+        _ => {}
+    }
+    if id == "" {
+        if "chatgpt lmstudio grok copilot".split(" ").contains(vendor.clone()) { return .None }
+        fail failed("a model in the list has no id")
+    }
+    let known = c.row(vendor, id)
+    if known is .Some((base, r)) {
+        if r.silent { return .None }
+        let m = c.model(vendor, if vendor == "grok" { id } else { base })
+        if vendor == "grok" && name != "" { m.name = name }
+        return .Some(m)
+    }
+    let m = c.model(vendor, id)
+    if name != "" { m.name = name }
+    if vendor == "lmstudio" { m.images = member(member(row, "capabilities") ?? .Null, "vision") is .Some(.Bool { value }) && value }
+    if vendor == "openai-compatible" {
+        for key in ["context_window", "context_length", "max_context_length"] { if m.limit is .None { m.limit = whole(row, key) } }
+    }
+    .Some(m)
+}
+priv fn query(s: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, s, .Component)
+    out
+}

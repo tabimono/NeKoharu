@@ -1,0 +1,35 @@
+/// Asking a model, and asking again: where its answer doesn't fit, and where a refusal passes.
+namespace hosted
+
+/// The model's answer to `q`, over `send`. One that doesn't fit the form is sent back once, with what it's to fit.
+pub fn Line.ask(l: Line, q: llm.Request, send: Call -> Came) -> llm.Answer needs { std.sys.Random } fails { Missed } {
+    let first = l.read(send(l.call(q, .None)?))?
+    if fitting(first, q.keys)? { return answer(first, first) }
+    let said = Said { model: true, pieces: if first.text == "" { [] } else { [.Text(first.text.clone())] }, items: first.items.clone() }
+    let second = l.read(send(l.call(q, .Some(said))?))?
+    if fitting(second, q.keys)? { return answer(second, first) }
+    let shown = [c for c in second.text.chars()]
+    let head = if shown.len() > 200 {
+        let s = ""
+        for c in shown[..200] { s.push_char(c) }
+        "$s…"
+    } else { second.text }
+    fail Missed { why: .Misfit, message: "the answer does not satisfy the output schema (${unfit(second.text, q.keys)}): $head" }
+}
+/// The tokens are the first request's, the one the page made.
+priv fn answer(r: Read, first: Read) -> llm.Answer {
+    llm.Answer { text: r.text.clone(), reasoning: "", end: if r.end == .Length { .CutOff } else { .Done }, prompt_tokens: first.prompt, output_tokens: first.output }
+}
+/// Whether an answer can go as it is. One cut off before its JSON closed goes too, since asking again would end the same way.
+priv fn fitting(r: Read, keys: Vec<str>) -> bool fails { Missed } {
+    match r.end {
+        .Blocked => fail Missed { why: .Blocked, message: "the provider blocked the answer" }
+        .Broke(why) => {
+            let turn = "ResponseError: the provider failed the turn${if r.text == "" && why != "" { " without an answer" } else { "" }}: "
+            fail Missed { why: .Failed, message: "$turn${if why == "" { "the provider ended the reply without a finish reason" } else { "Provider finish_reason: $why" }}" }
+        }
+        .Length => if llm.json_in(r.text) is .None { return true }
+        .Stop => {}
+    }
+    keys.len() == 0 || unfit(r.text, keys) == ""
+}

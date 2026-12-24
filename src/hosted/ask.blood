@@ -1,0 +1,315 @@
+/// How a request is written in each format and for each provider, as rig 0.48.0-rc.3 writes it for Koharu's agents.
+namespace hosted
+
+@derive(Eq) pub struct Call { pub method: str, pub url: str, pub headers: Vec<(str, str)>, pub body: str }
+
+/// Why a request got no answer.
+@derive(Copy, Eq, Show) pub enum Why { TooLong, Blocked, Misfit, Failed }
+@derive(Eq, Show) pub struct Missed { pub why: Why, pub message: str }
+
+/// A model where it's reached.
+pub struct Line {
+    pub model: Model
+    /// The server's address, without a slash at its end; its provider's own when empty.
+    pub base: str = ""
+    pub key: str = ""
+    /// The ChatGPT account signed in.
+    pub account: str = ""
+}
+
+/// Whether its provider answers only those it knows; the others take a key where the server wants one.
+pub fn Line.needs_key(l: Line) -> bool { !"ollama lmstudio openai-compatible".split(" ").contains(l.model.vendor.clone()) }
+
+/// Where a provider takes requests in `route`, and the path before the format's own.
+fn place(vendor: str, route: Route) -> (str, str) {
+    match vendor {
+        "openai" => ("https://api.openai.com/v1", ""),
+        "anthropic" => ("https://api.anthropic.com", "/v1"),
+        "gcp.gemini" => ("https://generativelanguage.googleapis.com", "/v1beta"),
+        "xai" => ("https://api.x.ai", "/v1"),
+        "deepseek" => ("https://api.deepseek.com", ""),
+        "minimax" => ("https://api.minimax.io/anthropic", "/v1"),
+        "moonshot" => ("https://api.moonshot.ai/v1", ""),
+        "zai" => ("https://api.z.ai/api/paas/v4", ""),
+        "mistral" => ("https://api.mistral.ai", "/v1"),
+        "xiaomimimo" => ("https://api.xiaomimimo.com/v1", ""),
+        "cohere" => ("https://api.cohere.ai/compatibility/v1", ""),
+        "openrouter" => ("https://openrouter.ai/api/v1", ""),
+        "opencode" => if route == .Messages { ("https://opencode.ai/inference/anthropic", "/v1") } else { ("https://opencode.ai/inference", "/openai/v1") },
+        "opencode-go" => if route == .Messages { ("https://opencode.ai/inference/go/anthropic", "/v1") } else { ("https://opencode.ai/inference/go", "/openai/v1") },
+        "groq" => ("https://api.groq.com/openai/v1", ""),
+        "together" => ("https://api.together.xyz", "/v1"),
+        "huggingface" => ("https://router.huggingface.co", "/v1"),
+        "venice" => ("https://api.venice.ai/api/v1", ""),
+        "doubleword" => ("https://api.doubleword.ai/v1", ""),
+        "chatgpt" => ("https://chatgpt.com/backend-api/codex", ""),
+        "copilot" => ("https://api.githubcopilot.com", ""),
+        "grok" => ("https://cli-chat-proxy.grok.com", "/v1"),
+        "ollama" => ("http://localhost:11434/v1", ""),
+        "lmstudio" => ("http://localhost:1234", "/v1"),
+        _ => ("", ""),
+    }
+}
+/// The format most of a provider's models are asked in.
+fn usual(vendor: str) -> Route {
+    match vendor { "openai" | "xai" | "grok" | "chatgpt" => .Responses, "anthropic" | "minimax" => .Messages, "gcp.gemini" => .Gemini, _ => Route.Chat }
+}
+fn Model.route(m: Model) -> Route { m.row.route ?? usual(m.vendor) }
+
+/// The providers whose models are told what the answer's form is in words: a schema their formats drop, or that they may not
+/// all take.
+fn prompted(vendor: str) -> bool { "chatgpt copilot deepseek huggingface minimax moonshot openai-compatible together".split(" ").contains(vendor.clone()) }
+
+fn text(s: str) -> str { std.json.encode(s) }
+fn object(fields: Vec<(str, str)>) -> str { "{${std.text.join(["${text(name)}:$value" for (name, value) in fields], ",")}}" }
+fn list(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+fn schema(keys: Vec<str>) -> str {
+    let texts = object([(k.clone(), "{\"type\":\"string\"}") for k in keys])
+    "{\"type\":\"object\",\"properties\":$texts,\"required\":${std.json.encode(keys)},\"additionalProperties\":false}"
+}
+/// What tells a model the answer's form in words.
+fn told(keys: Vec<str>) -> str {
+    let texts = object([(k.clone(), "{\"type\":\"string\"}") for k in keys])
+    "Respond with ONLY a single JSON object that conforms to this JSON Schema. Do not include any prose, explanation, or markdown code fences.\n{\"additionalProperties\":false,\"properties\":$texts,\"required\":${std.json.encode(keys)},\"type\":\"object\"}"
+}
+
+priv enum Piece { Text(str), Image(Vec<u8>) }
+/// A run of what one side said, or the items an answer of the model's came in, to send back as they were.
+struct Said { model: bool, pieces: Vec<Piece>, items: str = "" }
+
+/// What was said, the user's runs joined where the model's answer between them was empty.
+fn said(q: llm.Request, again: Option<Said>) -> (str, Vec<Said>) {
+    let (system, all, image): (str, Vec<Said>, u64) = ("", [], 0)
+    for m in q.messages {
+        if m.role is .System {
+            system = m.text.clone()
+            continue
+        }
+        if m.role is .Model {
+            if m.text != "" { all.push(Said { model: true, pieces: [.Text(m.text.clone())] }) }
+            continue
+        }
+        let pieces: Vec<Piece> = []
+        let parts = m.text.split(llm.image_mark())
+        for i in 0..parts.len() {
+            if i > 0 {
+                pieces.push(.Image(q.images[image].clone()))
+                image += 1
+            }
+            if parts[i] != "" { pieces.push(.Text(parts[i].clone())) }
+        }
+        hear(mut all, pieces)
+    }
+    if again is .Some(answer) {
+        if answer.pieces.len() > 0 || answer.items != "" { all.push(answer.clone()) }
+        hear(mut all, [.Text(told(q.keys))])
+    }
+    (system, all)
+}
+priv fn hear(mut all: Vec<Said>, pieces: Vec<Piece>) {
+    if all.len() > 0 && !all[all.len() - 1].model { for p in pieces { all[all.len() - 1].pieces.push(p.clone()) } } else { all.push(Said { model: false, pieces: pieces.clone() }) }
+}
+priv fn base64(b: Vec<u8>) -> str { std.enc.base64_str(b, .Standard) }
+priv fn mime(image: Vec<u8>) -> str { if image.len() > 0 && image[0] == 0x89 { "image/png" } else { "image/jpeg" } }
+
+/// What the reasoning the request sets adds to it, or why the model refuses it.
+priv fn Model.reasons(m: Model, q: llm.Request) -> Vec<(str, std.json.Value)> fails { Missed } {
+    let .Some(r) = q.reasoning else { return [] }
+    let refuse = "is not supported by ${filed(m.vendor)} model `${m.id}`:"
+    let adds: Vec<(str, std.json.Value)> = []
+    match m.levels.lookup(if r == .Off { "off" } else { r.word() }) {
+        .Some(.Str { value }) => fail Missed { why: .Failed, message: "RequestError: `reasoning` $refuse $value" }
+        .Some(.Object { keys, values }) => { for i in 0..keys.len() { adds.push((keys[i].clone(), values[i].clone())) } }
+        _ => {}
+    }
+    if q.temperature is .Some(_) {
+        if m.row.warm == "never" { fail Missed { why: .Failed, message: "RequestError: `temperature` $refuse the model takes no `temperature`" } }
+        if m.row.warm != "" && m.row.warm != "never" && r != .Off {
+            let rest = if m.row.warm == "off" { "; remove `temperature` or set `reasoning` to `Off`" } else { "" }
+            fail Missed { why: .Failed, message: "RequestError: `temperature` $refuse the model rejects `temperature` while it reasons$rest" }
+        }
+    }
+    adds
+}
+/// Whether the model thinks, bound to its conversation, with what the reasoning adds.
+priv fn Model.binds(m: Model, adds: Vec<(str, std.json.Value)>) -> bool {
+    for (name, value) in adds { if name == "thinking" && !std.json.encode(value).contains("adaptive") { return false } }
+    m.row.binds
+}
+/// The members of `key`'s object among them.
+priv fn within(adds: Vec<(str, std.json.Value)>, key: str) -> Vec<(str, str)> {
+    for (name, value) in adds { if name == key && value is .Object { keys, values } { return [(keys[i].clone(), std.json.encode(values[i])) for i in 0..keys.len()] } }
+    []
+}
+
+/// The request that asks for `q`, after the answer `again` that didn't fit it when there was one.
+fn Line.call(l: Line, q: llm.Request, again: Option<Said>) -> Call needs { std.sys.Random } fails { Missed } {
+    let m = l.model
+    let route = m.route()
+    let held = q.keys.len() > 0
+    let (system, turns) = said(q, again)
+    if held && prompted(m.vendor) { system.push("\n\n${told(q.keys)}") }
+    let form = held && !prompted(m.vendor)
+    let adds = m.reasons(q)?
+    let (own, before) = place(m.vendor, route)
+    let base = if l.base == "" { own } else { l.base.clone() }
+    let headers = l.headers(turns, m.binds(adds))
+    let (path, body) = match route {
+        .Chat => ("/chat/completions", l.chat(q, system, turns, form, adds)),
+        .Responses => ("/responses", m.responses(q, system, turns, form, adds)),
+        .Messages => ("/messages", m.messages(q, system, turns, form, adds)?),
+        .Gemini => ("/models/${m.id}:generateContent", gemini(q, system, turns, form, adds)),
+    }
+    Call { method: "POST", url: "$base$before$path", headers, body }
+}
+
+/// What tells the provider who asks.
+fn Line.headers(l: Line, turns: Vec<Said>, binds: bool) -> Vec<(str, str)> needs { std.sys.Random } {
+    let m = l.model
+    let h: Vec<(str, str)> = [("content-type", "application/json")]
+    match m.route() {
+        .Gemini => h.push(("x-goog-api-key", l.key.clone())),
+        .Messages => {
+            h.push(("x-api-key", l.key.clone()))
+            h.push(("anthropic-version", "2023-06-01"))
+            if binds { h.push(("anthropic-beta", "thinking-binding-controls-2026-08-01")) }
+        }
+        _ => if l.key != "" || m.vendor != "ollama" { h.push(("authorization", "Bearer ${l.key}")) },
+    }
+    let sees = false
+    for t in turns { for p in t.pieces { if p is .Image(_) && m.images { sees = true } } }
+    match m.vendor {
+        "opencode-go" => h.push(("x-opencode-session", chance())),
+        "chatgpt" => {
+            for pair in [("originator", "rig"), ("user-agent", "rig/0.48.0-rc.3 (linux x86_64; rig)"), ("session-id", chance()), ("accept", "text/event-stream")] { h.push(pair.clone()) }
+            if l.account != "" { h.push(("chatgpt-account-id", l.account.clone())) }
+        }
+        "copilot" => {
+            for pair in editor() { h.push(pair.clone()) }
+            h.push(("x-initiator", if turns.any({ t => t.model }) { "agent" } else { "user" }))
+            if sees { h.push(("copilot-vision-request", "true")) }
+        }
+        "grok" => for pair in [("x-xai-token-auth", "xai-grok-cli"), ("x-grok-client-version", "1.0.13"), ("x-grok-model-override", m.id.clone())] { h.push(pair.clone()) },
+        _ => {}
+    }
+    h
+}
+/// VS Code's Copilot Chat, as it names itself.
+fn editor() -> Vec<(str, str)> needs { std.sys.Random } {
+    [
+        ("copilot-integration-id", "vscode-chat"), ("editor-version", "vscode/1.107.0"), ("editor-plugin-version", "copilot-chat/0.35.0"), ("user-agent", "GitHubCopilotChat/0.35.0"),
+        ("openai-intent", "conversation-panel"), ("x-github-api-version", "2025-04-01"), ("x-request-id", chance()), ("x-vscode-user-agent-library-version", "electron-fetch"),
+    ]
+}
+fn chance() -> str needs { std.sys.Random } {
+    let s = ""
+    std.enc.push_hex(mut s, (try std.sys.Random.bytes(16)).ok() ?? [0u8; 16].to_vec(), 16)
+    s
+}
+
+/// What stands for an image a model doesn't read.
+const OMITTED: str = "(image omitted: model does not support images)"
+
+priv fn Line.chat(l: Line, q: llm.Request, system: str, turns: Vec<Said>, form: bool, adds: Vec<(str, std.json.Value)>) -> str {
+    let m = l.model
+    let echo = if m.row.echoes || l.base.lower().contains("deepseek.com") { ",\"reasoning_content\":\"\"" } else { "" }
+    let messages: Vec<str> = []
+    if system != "" { messages.push("{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":${text(system)}}]}") }
+    for t in turns {
+        if t.items != "" {
+            messages.push(t.items.clone())
+            continue
+        }
+        if t.pieces.len() == 1 && t.pieces[0] is .Text(only) {
+            messages.push("{\"role\":\"${if t.model { "assistant" } else { "user" }}\",\"content\":${text(only)}${if t.model { echo } else { "" }}}")
+            continue
+        }
+        let parts = [match p {
+            .Text(s) => "{\"type\":\"text\",\"text\":${text(s)}}",
+            .Image(b) => if m.images { "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:${mime(b)};base64,${base64(b)}\",\"detail\":\"auto\"}}" } else { "{\"type\":\"text\",\"text\":${text(OMITTED)}}" },
+        } for p in t.pieces]
+        messages.push("{\"role\":\"user\",\"content\":${list(parts)}}")
+    }
+    let fields: Vec<(str, str)> = [("model", text(m.id)), ("messages", list(messages))]
+    if q.temperature is .Some(t) { fields.push(("temperature", std.json.encode(t))) }
+    if form { fields.push(("response_format", "{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"response_schema\",\"strict\":true,\"schema\":${schema(q.keys)}}}")) }
+    for (name, value) in adds { fields.push((name.clone(), std.json.encode(value))) }
+    // DeepSeek is asked for JSON of no schema, and only hosts that keep to one serve OpenRouter's request.
+    if q.keys.len() > 0 && m.vendor == "deepseek" { fields.push(("response_format", "{\"type\":\"json_object\"}")) }
+    if q.keys.len() > 0 && m.vendor == "openrouter" { fields.push(("provider", "{\"require_parameters\":true}")) }
+    object(fields)
+}
+
+priv fn Model.responses(m: Model, q: llm.Request, system: str, turns: Vec<Said>, form: bool, adds: Vec<(str, std.json.Value)>) -> str {
+    let fields: Vec<(str, str)> = [("model", text(m.id))]
+    let items: Vec<str> = []
+    // A provider otherwise keeps the answer for 30 days.
+    if m.vendor != "grok" { fields.push(("store", "false")) }
+    if system != "" {
+        if "xai grok copilot".split(" ").contains(m.vendor.clone()) { items.push("{\"type\":\"message\",\"role\":\"system\",\"content\":[{\"type\":\"input_text\",\"text\":${text(system)}}]}") } else {
+            fields.push(("instructions", text(if m.vendor == "chatgpt" { "You are ChatGPT, a helpful AI assistant.\n\n$system" } else { system })))
+        }
+    }
+    if m.vendor != "chatgpt" && q.temperature is .Some(t) { fields.push(("temperature", std.json.encode(t))) }
+    if form { fields.push(("text", "{\"format\":{\"type\":\"json_schema\",\"name\":\"response_schema\",\"schema\":${schema(q.keys)},\"strict\":true}}")) }
+    for (name, value) in adds { fields.push((name.clone(), std.json.encode(value))) }
+    if m.vendor == "chatgpt" { fields.push(("stream", "true")) }
+    if m.vendor != "grok" || adds.len() > 0 { fields.push(("include", "[\"reasoning.encrypted_content\"]")) }
+    for i in 0..turns.len() {
+        if turns[i].items != "" {
+            items.push(turns[i].items.clone())
+            continue
+        }
+        for p in turns[i].pieces {
+            items.push(match p {
+                .Text(s) => if turns[i].model { "{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":${text(s)},\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_rig_${i + 1}\"}" } else { input("{\"type\":\"input_text\",\"text\":${text(s)}}") },
+                .Image(b) => input(if m.images { "{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":\"data:${mime(b)};base64,${base64(b)}\"}" } else { "{\"type\":\"input_text\",\"text\":${text(OMITTED)}}" }),
+            })
+        }
+    }
+    fields.push(("input", list(items)))
+    object(fields)
+}
+priv fn input(part: str) -> str { "{\"type\":\"message\",\"role\":\"user\",\"content\":[$part]}" }
+
+priv fn Model.messages(m: Model, q: llm.Request, system: str, turns: Vec<Said>, form: bool, adds: Vec<(str, std.json.Value)>) -> str fails { Missed } {
+    let messages: Vec<str> = []
+    for t in turns {
+        let parts = [match p {
+            .Text(s) => "{\"type\":\"text\",\"text\":${text(s)}}",
+            .Image(b) => if m.images { "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"${mime(b)}\",\"data\":\"${base64(b)}\"}}" } else { "{\"type\":\"text\",\"text\":${text(OMITTED)}}" },
+        } for p in t.pieces]
+        messages.push("{\"role\":\"${if t.model { "assistant" } else { "user" }}\",\"content\":${if t.items != "" { t.items.clone() } else { list(parts) }}}")
+    }
+    let most = m.row.output ?? if m.vendor == "anthropic" { fail Missed { why: .Failed, message: "RequestError: `max_tokens` must be set for Anthropic" } } else { 4096 }
+    let fields: Vec<(str, str)> = [("model", text(m.id)), ("messages", list(messages)), ("max_tokens", "$most")]
+    if system != "" { fields.push(("system", "[{\"type\":\"text\",\"text\":${text(system)}}]")) }
+    if q.temperature is .Some(t) { fields.push(("temperature", std.json.encode(t))) }
+    let output: Vec<(str, str)> = if form { [("format", "{\"type\":\"json_schema\",\"schema\":${schema(q.keys)}}")] } else { [] }
+    for pair in within(adds, "output_config") { output.push(pair.clone()) }
+    if output.len() > 0 { fields.push(("output_config", object(output))) }
+    // Thinking that belongs to a conversation that has changed since is dropped, in place of an error.
+    if m.binds(adds) { fields.push(("thinking", "{\"type\":\"adaptive\",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}}")) } else {
+        for (name, value) in adds { if name == "thinking" { fields.push(("thinking", std.json.encode(value))) } }
+    }
+    object(fields)
+}
+
+priv fn gemini(q: llm.Request, system: str, turns: Vec<Said>, form: bool, adds: Vec<(str, std.json.Value)>) -> str {
+    let contents: Vec<str> = []
+    for t in turns {
+        let own = if t.model { "" } else { ",\"thought\":false" }
+        let parts = [match p {
+            .Text(s) => "{\"text\":${text(s)}$own}",
+            .Image(b) => "{\"inlineData\":{\"mimeType\":\"${mime(b)}\",\"data\":\"${base64(b)}\"}$own}",
+        } for p in t.pieces]
+        contents.push("{\"parts\":${if t.items != "" { t.items.clone() } else { list(parts) }},\"role\":\"${if t.model { "model" } else { "user" }}\"}")
+    }
+    let config: Vec<(str, str)> = if form { [("responseMimeType", "\"application/json\""), ("responseJsonSchema", schema(q.keys))] } else { [] }
+    if q.temperature is .Some(t) { config.push(("temperature", std.json.encode(t))) }
+    for pair in within(adds, "generationConfig") { config.push(pair.clone()) }
+    let fields: Vec<(str, str)> = [("contents", list(contents)), ("generationConfig", object(config)), ("safetySettings", "null"), ("toolConfig", "null")]
+    if system != "" { fields.push(("systemInstruction", "{\"parts\":[{\"text\":${text(system)},\"thought\":false}],\"role\":\"model\"}")) }
+    object(fields)
+}

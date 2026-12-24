@@ -38,7 +38,7 @@ pub fn run(path: str, config: str, stages: str) needs { native.Torch, native.Lla
                             idle.push(job.lane())
                         }
                         .Moved(t) => if t.state != .Running { std.sys.Stdio.eprintln("$t") }
-                        .Fonts { .. } => {}
+                        .Fonts { .. } | .Found { .. } => {}
                     }
                 }
             }

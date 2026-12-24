@@ -1,0 +1,215 @@
+/// What a provider's reply comes to, as rig 0.48.0-rc.3 reads it.
+namespace hosted
+
+/// A reply as it came. One that never did has no status, and what broke it off for its body.
+pub struct Came { pub status: u32, pub headers: Vec<(str, str)>, pub body: str }
+fn Came.header(c: Came, name: str) -> Option<str> {
+    for (own, value) in c.headers { if own.lower() == name { return .Some(value.trim()) } }
+    .None
+}
+
+/// How a model came to the end of its answer.
+@derive(Eq) enum Finish { Stop, Length, Blocked, Broke(str) }
+/// An answer: its text, what it's sent back as when its text alone isn't, how it ended, and the tokens the provider counted.
+struct Read { text: str, items: str, end: Finish, prompt: i64, output: i64 }
+
+/// Why a request got no answer, and whether it may get one when it's sent again.
+struct Refused { missed: Missed, passing: bool }
+
+priv fn failed(message: str) -> Missed { Missed { why: .Failed, message: "ResponseError: $message" } }
+priv fn unfinished() -> Missed { failed("the reply ended before the provider ended it") }
+
+/// `v`'s member `key`, unless it's null.
+priv fn member(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    let .Object { .. } = v else { return .None }
+    let .Ok(m) = try v.get(key) else { return .None }
+    if m is .Null { .None } else { .Some(m.clone()) }
+}
+priv fn word(v: std.json.Value, key: str) -> str { if member(v, key) is .Some(.Str { value }) { value } else { "" } }
+priv fn whole(v: std.json.Value, key: str) -> Option<i64> { if member(v, key) is .Some(m) { m.as_i64() } else { .None } }
+priv fn items(v: std.json.Value, key: str) -> Vec<std.json.Value> { if member(v, key) is .Some(.List { items }) { [items[i].clone() for i in 0..items.len()] } else { [] } }
+
+/// Reads the reply to a request for `keys`.
+fn Line.read(l: Line, c: Came) -> Read fails { Missed } {
+    if c.status == 0 { fail Missed { why: .Failed, message: c.body.clone() } }
+    if c.status < 200 || c.status > 299 { fail l.refused(c).missed }
+    let vendor = l.model.vendor
+    let route = l.model.route()
+    if c.body.trim() == "" { fail unfinished() }
+    if vendor == "chatgpt" { return responses(told_by(c.body)?, vendor)? }
+    let bytes: [u8] = c.body
+    let v = std.json.decode_value_bytes(bytes, 128) catch { e => fail Missed { why: .Failed, message: "JsonError: $e" } }
+    // Some providers send an error with a status that says all went well.
+    if member(v, "choices") is .None && member(v, "output") is .None && member(v, "candidates") is .None {
+        let error: Option<std.json.Value> = match member(v, "error") { .Some(.Object { .. }) => member(v, "error"), .Some(.Str { value }) => if value != "" { member(v, "error") } else { .None }, _ => .None }
+        if error is .Some(e) {
+            let own = whole(e, "code") ?? 200
+            let body = if route == .Gemini { object([("error", std.json.encode(e))]) } else { c.body.clone() }
+            fail l.refused(Came { status: if own >= 400 && own < 600 { own.to_u32() } else { 200 }, headers: [], body }).missed
+        }
+    }
+    match route { .Chat => chat_read(v, vendor, l.model.row.echoes)?, .Responses => responses(v, vendor)?, .Messages => messages_read(v)?, .Gemini => gemini_read(v)? }
+}
+
+priv fn chat_read(v: std.json.Value, vendor: str, echoes: bool) -> Read fails { Missed } {
+    if member(v, "choices") is .None { fail unfinished() }
+    let choices = items(v, "choices")
+    if choices.len() == 0 { fail failed("Response contained no choices") }
+    let choice = choices[0].clone()
+    for c in choices { if whole(c, "index") == .Some(0) {
+        choice = c.clone()
+        break
+    } }
+    let .Some(m) = member(choice, "message") else { fail failed("Response did not contain a valid message or tool call") }
+    let text = word(m, "content")
+    for part in items(m, "content") { if word(part, "type") == "text" { text.push(word(part, "text")) } }
+    if text == "" { text = word(m, "refusal") }
+    let back: Vec<(str, str)> = [("role", "\"assistant\""), ("content", if items(m, "content").len() > 0 { std.json.encode(items(m, "content")) } else { std.json.encode(text) })]
+    for key in ["reasoning_content", "reasoning", "reasoning_details"] { if member(m, key) is .Some(own) { back.push((key.clone(), std.json.encode(own))) } }
+    if echoes && member(m, "reasoning_content") is .None { back.push(("reasoning_content", "\"\"")) }
+    let end = match word(choice, "finish_reason") {
+        "stop" | "end" | "eos" | "end_turn" | "stop_sequence" | "tool_calls" | "function_call" => Finish.Stop,
+        "length" | "max_tokens" | "model_length" => Finish.Length,
+        "content_filter" => Finish.Blocked,
+        "" => Finish.Broke(""),
+        reason => if vendor == "zai" && reason == "sensitive" { Finish.Blocked } else if vendor == "zai" && reason == "model_context_window_exceeded" { Finish.Length } else { Finish.Broke(reason) },
+    }
+    if vendor == "openrouter" && end is .Broke(_) {
+        let (reason, native) = (word(choice, "finish_reason"), word(choice, "native_finish_reason"))
+        end = match (if native == "" { reason } else { native }).lower() {
+            "stop" | "end" | "eos" | "end_turn" | "stop_sequence" | "tool_calls" | "function_call" | "complete" | "completed" => Finish.Stop,
+            "length" | "max_tokens" | "model_length" | "max_output_tokens" => Finish.Length,
+            "content_filter" | "safety" | "blocklist" | "prohibited_content" | "spii" | "refusal" => Finish.Blocked,
+            _ => Finish.Broke(reason),
+        }
+    }
+    let usage = member(v, "usage") ?? .Null
+    Read { items: if text == "" { "" } else { object(back) }, text, end, prompt: whole(usage, "prompt_tokens") ?? 0, output: whole(usage, "completion_tokens") ?? 0 }
+}
+
+priv fn responses(v: std.json.Value, vendor: str) -> Read fails { Missed } {
+    let .Object { keys, .. } = v else { fail unfinished() }
+    if keys.len() == 0 || (member(v, "output") is .None && member(v, "status") is .None) { fail Missed { why: .Failed, message: "JsonError: the payload names no `type`" } }
+    let text = ""
+    let said = items(v, "output")
+    for item in said { for part in items(item, "content") { text.push(match word(part, "type") { "output_text" => word(part, "text"), "refusal" => word(part, "refusal"), _ => "" }) } }
+    let broke = "the provider failed the turn: "
+    let end = match word(v, "status") {
+        "" | "completed" => Finish.Stop,
+        "incomplete" => match word(member(v, "incomplete_details") ?? .Null, "reason") {
+            "max_output_tokens" => Finish.Length,
+            "content_filter" => Finish.Blocked,
+            "" => fail failed("${broke}Response incomplete without a provider reason"),
+            reason => fail failed("${broke}Response incomplete: $reason"),
+        },
+        "failed" => {
+            let e = member(v, "error") ?? .Null
+            fail failed("$broke${if word(e, "message") == "" { "Response failed" } else if word(e, "code") == "" { word(e, "message") } else { "${word(e, "code")}: ${word(e, "message")}" }}")
+        }
+        "cancelled" => fail failed("${broke}Response cancelled"),
+        "queued" | "in_progress" => fail failed("${broke}Response ended while ${word(v, "status")}"),
+        other => fail failed("${broke}Response ended with the unknown status `$other`"),
+    }
+    let usage = member(v, "usage") ?? .Null
+    // Reasoning goes back in the cipher only its provider reads, and without one not at all; the plan's Grok takes it as it came.
+    let whole_again = text != "" && (vendor == "grok" || !said.any({ i => word(i, "type") == "reasoning" && word(i, "encrypted_content") == "" }))
+    Read { text, items: if whole_again { std.text.join([std.json.encode(i) for i in said], ",") } else { "" }, end, prompt: whole(usage, "input_tokens") ?? 0, output: whole(usage, "output_tokens") ?? 0 }
+}
+
+/// The answer a stream of events tells: Codex takes no other request. The items it finished stand for the output its last
+/// event leaves empty.
+priv fn told_by(stream: str) -> std.json.Value fails { Missed } {
+    let done: Vec<std.json.Value> = []
+    for event in stream.replace("\r\n", "\n").split("\n\n") {
+        let data = std.text.join([line[5..].trim() for line in event.split("\n") if line.starts_with("data:")], "\n")
+        if data == "" || data == "[DONE]" { continue }
+        let v = std.json.decode<std.json.Value>(data) catch { e => fail Missed { why: .Failed, message: "JsonError: $e" } }
+        match word(v, "type") {
+            "response.output_item.done" => if member(v, "item") is .Some(item) { done.push(item.clone()) }
+            "error" | "response.failed" => fail refused(200, data, "").missed
+            "response.completed" | "response.incomplete" => {
+                let .Some(.Object { keys, values }) = member(v, "response") else { fail unfinished() }
+                let fields: Vec<(str, str)> = [(keys[i].clone(), std.json.encode(values[i])) for i in 0..keys.len() if keys[i] != "output" || done.len() == 0]
+                if done.len() > 0 { fields.push(("output", std.json.encode(done))) }
+                return std.json.decode<std.json.Value>(object(fields)) catch { e => fail Missed { why: .Failed, message: "JsonError: $e" } }
+            }
+            _ => {}
+        }
+    }
+    fail unfinished()
+}
+
+priv fn messages_read(v: std.json.Value) -> Read fails { Missed } {
+    if member(v, "content") is .None { fail unfinished() }
+    let (text, back): (str, Vec<str>) = ("", [])
+    for part in items(v, "content") {
+        if word(part, "type") == "text" { text.push(word(part, "text")) }
+        // Thinking the provider didn't sign goes back as what was said.
+        let signed = word(part, "type") != "thinking" || word(part, "signature") != ""
+        back.push(if signed { std.json.encode(part) } else { "{\"type\":\"text\",\"text\":${std.json.encode(word(part, "thinking"))}}" })
+    }
+    let end = match word(v, "stop_reason") {
+        "end_turn" | "stop_sequence" | "pause_turn" | "tool_use" => Finish.Stop,
+        "max_tokens" | "model_context_window_exceeded" => Finish.Length,
+        "refusal" => Finish.Blocked,
+        reason => Finish.Broke(reason),
+    }
+    let usage = member(v, "usage") ?? .Null
+    let prompt = (whole(usage, "input_tokens") ?? 0) + (whole(usage, "cache_read_input_tokens") ?? 0) + (whole(usage, "cache_creation_input_tokens") ?? 0)
+    Read { text, items: if back.len() > 0 { list(back) } else { "" }, end, prompt, output: whole(usage, "output_tokens") ?? 0 }
+}
+
+priv fn gemini_read(v: std.json.Value) -> Read fails { Missed } {
+    if member(v, "promptFeedback") is .Some(f) {
+        let reason = if whole(f, "blockReason") is .Some(n) { "BLOCK_REASON_$n" } else { word(f, "blockReason") }
+        if reason != "" && reason != "BLOCK_REASON_UNSPECIFIED" && reason != "BLOCKED_REASON_UNSPECIFIED" {
+            let ratings = ["${spelled(r, "category")}=${spelled(r, "probability")}" for r in items(f, "safetyRatings")]
+            fail Missed {
+                why: if "SAFETY BLOCKLIST PROHIBITED_CONTENT IMAGE_SAFETY MODEL_ARMOR JAILBREAK".split(" ").contains(reason.clone()) { .Blocked } else { .Failed },
+                message: "ProviderResponseError: status 200 OK: Gemini blocked the prompt: block_reason=$reason${if ratings.len() > 0 { ", safety_ratings=[${std.text.join(ratings, ", ")}]" } else { "" }}",
+            }
+        }
+    }
+    let candidates = items(v, "candidates")
+    if candidates.len() == 0 { fail unfinished() }
+    let reason = word(candidates[0], "finishReason")
+    if reason == "" { fail unfinished() }
+    let (text, back): (str, Vec<str>) = ("", [])
+    for p in items(member(candidates[0], "content") ?? .Null, "parts") {
+        if member(p, "thought") is .Some(.Bool { value }) && value { back.push("{\"text\":${std.json.encode(word(p, "text"))},\"thought\":true}") } else { text.push(word(p, "text")) }
+    }
+    if text != "" { back.push("{\"text\":${std.json.encode(text)}}") }
+    let end = match reason {
+        "STOP" => Finish.Stop,
+        "MAX_TOKENS" => Finish.Length,
+        "SAFETY" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII" | "IMAGE_SAFETY" | "IMAGE_PROHIBITED_CONTENT" | "MODEL_ARMOR" => Finish.Blocked,
+        _ => Finish.Broke(reason),
+    }
+    let usage = member(v, "usageMetadata") ?? .Null
+    let output = (whole(usage, "candidatesTokenCount") ?? 0) + (whole(usage, "thoughtsTokenCount") ?? 0)
+    Read { text, items: if back.len() > 0 { list(back) } else { "" }, end, prompt: whole(usage, "promptTokenCount") ?? 0, output }
+}
+priv fn spelled(v: std.json.Value, key: str) -> str { match member(v, key) { .Some(.Str { value }) => value.clone(), .Some(other) => std.json.encode(other), .None => "<unset>" } }
+
+/// What an answer lacks to be an object with a text for each of `keys`.
+fn unfit(text: str, keys: Vec<str>) -> str {
+    let .Some(v) = llm.json_in(text) else { return "no JSON value" }
+    let .Object { keys: own, values } = v else { return "expected an object, got ${kind(v)}" }
+    let names = std.text.join(["`$k`" for k in keys], ", ")
+    let out: Vec<str> = []
+    for i in 0..own.len() {
+        if !keys.contains(own[i].clone()) { out.push("/${own[i]}: not allowed; the keys are $names") } else if !(values[i] is .Str { .. }) { out.push("/${own[i]}: expected a string, got ${kind(values[i])}") }
+    }
+    for k in keys { if (try v.get(k)) is .Err(_) { out.push("/$k: missing") } }
+    std.text.join(out, "; ")
+}
+priv fn kind(v: std.json.Value) -> str {
+    match v {
+        .Null => "null",
+        .Bool { .. } => "a boolean",
+        .Number { .. } => if (v.as_f64() ?? 0.0) % 1.0 == 0.0 { "a number" } else { "a number with a fraction" },
+        .Str { .. } => "a string",
+        .List { .. } => "an array",
+        .Object { .. } => "an object",
+    }
+}

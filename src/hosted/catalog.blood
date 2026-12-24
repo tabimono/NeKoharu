@@ -1,0 +1,72 @@
+/// The providers, by rig's names, and what each of their models is known to take, as rig 0.48.0-rc.3's catalog has it.
+namespace hosted
+
+pub const VENDORS: [str; 26] = [
+    "openai", "anthropic", "gcp.gemini", "xai", "deepseek", "minimax", "moonshot", "zai", "mistral", "xiaomimimo", "cohere", "openrouter", "opencode",
+    "opencode-go", "groq", "together", "huggingface", "venice", "doubleword", "chatgpt", "copilot", "grok", "antigravity", "ollama", "lmstudio", "openai-compatible"
+]
+
+/// The format a model is asked in: OpenAI's Chat Completions and Responses, Anthropic's Messages, or Gemini's own.
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "lowercase") enum Route { Chat, Responses, Messages, Gemini }
+
+/// A model in `models.json`. An empty id there is one the catalog doesn't list, which may do anything until its provider refuses.
+@derive(std.Json) struct Row {
+    name: str = ""
+    images: bool = false
+    /// It writes no text, such as an embedding or image model.
+    silent: bool = false
+    /// The most tokens a request can hold.
+    limit: Option<i64> = .None
+    /// The most an answer may.
+    output: Option<i64> = .None
+    /// Its format where that isn't its provider's.
+    route: Option<Route> = .None
+    /// Its earlier answers carry their reasoning, though empty.
+    echoes: bool = false
+    /// Its thinking is bound to the conversation it was in.
+    binds: bool = false
+    /// Which of the file's lists says what each reasoning level adds to a request, or why it's refused.
+    reasoning: str = ""
+    /// Whether a request that sets the reasoning can set the temperature: "never", or not while it reasons, "reasoning", or "off"
+    /// where its maker's own can be told not to.
+    warm: str = ""
+}
+@derive(std.Json) pub struct Catalog { reasoning: Map<str, Map<str, std.json.Value>>, vendors: Map<str, Map<str, Row>> }
+
+pub fn Catalog.load() -> Catalog needs { native.C } fails { native.Failed } {
+    let file = std.text.from_utf8_lossy(native.data("hosted/models")?)
+    std.json.decode<Catalog>(file) catch { e => fail native.Failed { code: 1, message: "the model catalog: $e" } }
+}
+
+/// A provider's model.
+pub struct Model { pub vendor: str, pub id: str, pub name: str, pub images: bool, pub limit: Option<i64>, row: Row, levels: Map<str, std.json.Value> }
+pub fn Model.reference(m: Model) -> str { "${m.vendor}/${m.id}" }
+
+/// Grok's plan serves xAI's models.
+priv fn filed(vendor: str) -> str { if vendor == "grok" { "xai" } else { vendor.clone() } }
+
+/// The catalog's row for `id`, or for the model a dated `id` is a snapshot of, with the id it's filed under.
+fn Catalog.row(c: Catalog, vendor: str, id: str) -> Option<(str, Row)> {
+    let .Some(rows) = c.vendors.get_view(filed(vendor)) else { return .None }
+    if id == "" { return .None }
+    if rows.lookup(id) is .Some(r) { return .Some((id.clone(), r)) }
+    let end = id.len()
+    while (try id[..end].rfind("-20")).ok() is .Some(at) {
+        if at > 0 && at + 5 <= id.len() && digit(id.byte(at + 3)) && digit(id.byte(at + 4)) && rows.lookup(id[..at].clone()) is .Some(r) { return .Some((id[..at].clone(), r)) }
+        end = at
+    }
+    .None
+}
+priv fn digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// The model `id` of `vendor`, by the id it was asked for.
+pub fn Catalog.model(c: Catalog, vendor: str, id: str) -> Model {
+    let row = if c.row(vendor, id) is .Some((_, r)) { r } else if c.vendors.get_view(filed(vendor)) is .Some(rows) { rows.lookup("") ?? Row { images: true } } else { Row { images: true } }
+    if vendor == "copilot" && row.name == "" && id.lower().contains("codex") && c.vendors.get_view(vendor) is .Some(rows) { row = rows.lookup("codex") ?? row }
+    // Kimi models want their reasoning back behind any gateway.
+    let parts = id.split("/")
+    for (seller, own) in [("moonshot", parts[parts.len() - 1].clone()), ("openrouter", id.clone())] {
+        if c.vendors.get_view(seller) is .Some(rows) && rows.lookup(own) is .Some(r) && r.echoes { row.echoes = true }
+    }
+    Model { vendor: vendor.clone(), id: id.clone(), name: if row.name == "" { id.clone() } else { row.name.clone() }, images: row.images, limit: row.limit, levels: c.reasoning.lookup(row.reasoning) ?? Map.new(), row }
+}

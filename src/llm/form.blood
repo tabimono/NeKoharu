@@ -130,3 +130,28 @@ fn Words.mask(w: Words, f: Form, s: Spot) -> Vec<u8> {
     }
     [if w.after(f, s, i) is .Some(_) { 1u8 } else { 0u8 } for i in 0..w.ends.len()]
 }
+
+/// The JSON a text holds: all of it, or the value at its first `{` or `[`, which prose or a code fence can go around.
+pub fn json_in(text: str) -> Option<std.json.Value> {
+    let bytes: [u8] = text
+    if (try std.json.decode_value_bytes(bytes, 64)) is .Ok(v) { return .Some(v) }
+    let (depth, quoted, start): (i64, bool, Option<u64>) = (0, false, .None)
+    let at: u64 = 0
+    while at < bytes.len {
+        let c = bytes[at]
+        at += 1
+        if quoted {
+            if c == 0x5c { at += 1 } else if c == 0x22 { quoted = false }
+            continue
+        }
+        if c == '{' || c == '[' {
+            if start is .None { start = .Some(at - 1) }
+            depth += 1
+        } else if start is .Some(from) {
+            if c == 0x22 { quoted = true }
+            if c == '}' || c == ']' { depth -= 1 }
+            if depth == 0 { return (try std.json.decode_value_bytes(bytes[from..at], 64)).ok() }
+        }
+    }
+    .None
+}

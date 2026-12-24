@@ -1,0 +1,11 @@
+/// The one credential the OS keeps for the app, which waits for the user to unlock their keyring.
+namespace native
+
+/// The credential; `None` when there's none. It fails with code 2 when there's nothing to keep one in.
+pub fn keyring_get() -> Option<str> needs { C } fails { Failed } {
+    let r = taken(C.keyring_get())?
+    if r.more() { .Some(r.text()) } else { .None }
+}
+pub fn keyring_set(text: str) needs { C } fails { Failed } {
+    let _ = taken(C.keyring_set(text))?
+}

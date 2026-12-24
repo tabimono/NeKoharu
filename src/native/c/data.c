@@ -159,6 +159,9 @@ static const uint8_t pyvi_words[] = {
 #embed "../data/pyvi-words.txt"
 };
 
+static const uint8_t hosted_models[] = {
+#embed "../../hosted/models.json"
+};
 static const uint8_t locale_ar[] = {
 #embed "../../../packages/koharu/public/locales/ar/translation.json"
 };
@@ -249,6 +252,7 @@ static const struct { const char *name; const uint8_t *data; size_t len; } files
   ENTRY("hyphens/tk", hyphens_tk),
   ENTRY("hyphens/tr", hyphens_tr),
   ENTRY("hyphens/uk", hyphens_uk),
+  ENTRY("hosted/models", hosted_models),
   ENTRY("locales/ar", locale_ar),
   ENTRY("locales/en-US", locale_en_US),
   ENTRY("locales/es-ES", locale_es_ES),

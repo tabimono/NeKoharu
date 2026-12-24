@@ -1,0 +1,159 @@
+/// The requests the original sends to providers for the same questions, what it makes of the same replies, and of the same
+/// lists of models: `compare hosted CASES OUTCOMES KEYS`, with OUTCOMES what the reference's `hosted` example wrote.
+namespace compare
+
+@derive(std.Json) priv struct Case {
+    model: str = ""
+    /// The provider whose models are listed, in place of a question.
+    list: str = ""
+    system: str = ""
+    user: str = ""
+    keys: Vec<str> = []
+    history: Vec<Vec<str>> = []
+    /// A JPEG's or PNG's bytes in base 64, beside the user's words.
+    image: str = ""
+    temperature: Option<f64> = .None
+    reasoning: Option<llm.Reasoning> = .None
+    /// The reply to every request.
+    status: u32 = 400
+    headers: Vec<Vec<str>> = []
+    body: str = ""
+}
+@derive(std.Json) priv struct Sent { method: str, url: str, headers: Vec<Vec<str>>, body: str }
+@derive(std.Json, Default) priv struct Spec { images: bool = false, limit: Option<i64> = .None }
+@derive(std.Json) priv struct Outcome { spec: Spec = Spec {}, text: Option<str> = .None, input_tokens: Option<i64> = .None, why: str = "", error: str = "", requests: Vec<Sent> = [], models: Vec<Named> = [] }
+@derive(std.Json, Eq) priv struct Named { reference: str, name: str, images: bool }
+
+pub fn hosted_match(cases: str, wants: str, keys: str) needs { native.C, std.sys.Fs, std.sys.Stdio, std.sys.Random } {
+    try {
+        let catalog = hosted.Catalog.load()?
+        let held = if keys == "-" { std.json.Value.Null } else { std.json.decode<std.json.Value>(read(keys)?)? }
+        let want_lines = read(wants)?.trim().split("\n")
+        let lines = read(cases)?.trim().split("\n")
+        let same: u64 = 0
+        for at in 0..lines.len() {
+            let c = std.json.decode<Case>(lines[at])?
+            let w = std.json.decode<Outcome>(want_lines[at])?
+            let got = outcome(catalog, c, held)
+            let off = differs(got, w)
+            if off == "" { same += 1 } else if at - same < 12 { std.sys.Stdio.eprintln("case $at ${c.model}: $off") }
+        }
+        std.sys.Stdio.eprintln("$same of ${lines.len()} the same")
+    } catch {
+        native.Failed { message, .. } => std.sys.Stdio.eprintln("$message")
+        std.json.Bad { .. } => std.sys.Stdio.eprintln("a line isn't what it should be")
+        _ => std.sys.Stdio.eprintln("a file can't be read")
+    }
+}
+
+priv fn outcome(catalog: hosted.Catalog, c: Case, keys: std.json.Value) -> Outcome needs { std.sys.Random } {
+    let .Ok(named) = try (if c.list == "" { c.model.clone() } else { "${c.list}/" }).split_once("/") else { return Outcome { error: "no vendor" } }
+    let out = Outcome {}
+    let window = named.before == "openai-compatible"
+    let secret = (try keys.get(named.before)).ok() ?? .Str("")
+    let line = hosted.Line { model: catalog.model(named.before, named.after), base: if window { "https://example.com/v1" } else { "" }, key: secret.as_str() ?? "" }
+    if "chatgpt grok copilot".split(" ").contains(named.before.clone()) && line.key != "" {
+        let record = (try std.json.decode<std.json.Value>(line.key)).ok() ?? .Null
+        line.key = ((try record.get(if named.before == "copilot" { "token" } else { "access_token" })).ok() ?? .Null).as_str() ?? ""
+        if named.before == "chatgpt" { line.account = "acc" }
+    }
+    if line.key == "" && line.needs_key() {
+        out.error = "${named.before} has no API key or sign-in"
+        return out
+    }
+    let sent: Vec<Sent> = []
+    let reply = hosted.Came { status: c.status, headers: [(h[0].clone(), h[1].clone()) for h in c.headers], body: c.body.clone() }
+    if c.list != "" {
+        let got = try line.models(catalog, { call =>
+            sent.push(Sent { method: call.method.clone(), url: call.url.clone(), headers: [[name.clone(), value.clone()] for (name, value) in call.headers], body: call.body.clone() })
+            reply.clone()
+        })
+        match got {
+            .Ok(all) => out.models = [Named { reference: m.reference(), name: m.name.clone(), images: m.images } for m in all]
+            .Err(m) => out.error = m.message
+        }
+        out.requests = sent
+        return out
+    }
+    out.spec = Spec { images: line.model.images, limit: if window { .Some(32000) } else { line.model.limit } }
+    let messages: Vec<llm.Message> = [llm.Message { role: .System, text: c.system.clone() }]
+    for pair in c.history {
+        messages.push(llm.Message { role: .User, text: pair[0].clone() })
+        messages.push(llm.Message { role: .Model, text: pair[1].clone() })
+    }
+    let images: Vec<Vec<u8>> = if c.image == "" { [] } else { [std.enc.base64_decode_vec(c.image, .Standard) catch { _ => [] }] }
+    messages.push(llm.Message { role: .User, text: if c.image == "" { c.user.clone() } else { "${llm.image_mark()}${c.user}" } })
+    let q = llm.Request { messages, images, temperature: c.temperature, reasoning: c.reasoning, keys: c.keys.clone() }
+    let got = try line.ask(q, { call =>
+        sent.push(Sent { method: call.method.clone(), url: call.url.clone(), headers: [[name.clone(), value.clone()] for (name, value) in call.headers], body: call.body.clone() })
+        reply.clone()
+    })
+    match got {
+        .Ok(a) => {
+            if a.end is .CutOff && llm.json_in(a.text) is .None {
+                out.why = "cut"
+                out.error = "the model's answer ran on too long and was cut off"
+            } else {
+                out.text = .Some(a.text)
+                if a.prompt_tokens > 0 { out.input_tokens = .Some(a.prompt_tokens) }
+            }
+        }
+        .Err(m) => {
+            out.why = match m.why { .TooLong => "long", .Blocked => "blocked", .Misfit => "misfit", .Failed => "failed" }
+            out.error = m.message
+        }
+    }
+    out.requests = sent
+    out
+}
+
+/// What's different, nothing when they're the same.
+priv fn differs(got: Outcome, want: Outcome) -> str {
+    if got.spec.images != want.spec.images || got.spec.limit != want.spec.limit { return "the model is ${std.json.encode(got.spec)}, not ${std.json.encode(want.spec)}" }
+    if got.why != want.why || got.text != want.text || got.input_tokens != want.input_tokens || (got.error != want.error && !(unread(got.error) && unread(want.error))) {
+        return "it came to ${got.why} ${got.error} ${got.text ?? ""} ${got.input_tokens ?? 0}, not ${want.why} ${want.error} ${want.text ?? ""} ${want.input_tokens ?? 0}"
+    }
+    if got.models != want.models { return "it lists ${std.json.encode(got.models)}, not ${std.json.encode(want.models)}" }
+    if got.requests.len() != want.requests.len() { return "${got.requests.len()} requests, not ${want.requests.len()}" }
+    for i in 0..got.requests.len() {
+        let (a, b) = (got.requests[i].clone(), want.requests[i].clone())
+        if a.method != b.method || a.url != b.url { return "${a.method} ${a.url}, not ${b.method} ${b.url}" }
+        let (own, theirs) = (named(a.headers), named(b.headers))
+        if own != theirs { return "headers ${std.json.encode(own)}, not ${std.json.encode(theirs)}" }
+        let (x, y) = ((try std.json.decode<std.json.Value>(a.body)).ok() ?? .Null, (try std.json.decode<std.json.Value>(b.body)).ok() ?? .Null)
+        let off = apart(x, y, "")
+        if off != "" { return "request $i: $off" }
+    }
+    ""
+}
+/// Whether it says a reply couldn't be read, whose words are each reader's own.
+priv fn unread(error: str) -> bool { error.starts_with("JsonError") || error.contains("parse_error") || error.contains("the reply ended before") || error.contains("in the list has no") || error.contains("model list has no") }
+/// Headers in one order, those made up for each request without what they hold.
+priv fn named(headers: Vec<Vec<str>>) -> Vec<str> {
+    let out = [if "x-request-id session-id x-opencode-session".split(" ").contains(h[0].lower()) { h[0].lower() } else { "${h[0].lower()}: ${h[1]}" } for h in headers]
+    out.sort()
+    out
+}
+/// Where two values differ, whatever the order of their members.
+priv fn apart(a: std.json.Value, b: std.json.Value, at: str) -> str {
+    if a is .Object { keys, values } && b is .Object { .. } {
+        for i in 0..keys.len() {
+            let .Ok(own) = try b.get(keys[i]) else { return "$at/${keys[i]} is ours alone: ${std.json.encode(values[i])}" }
+            let off = apart(values[i], own, "$at/${keys[i]}")
+            if off != "" { return off }
+        }
+        if a.len() != b.len() { return "$at lacks some of ${std.json.encode(b)}" }
+        return ""
+    }
+    if a is .List { items } && b is .List { .. } {
+        if a.len() != b.len() { return "$at has ${a.len()} items, not ${b.len()}: ${std.json.encode(a)} not ${std.json.encode(b)}" }
+        for i in 0..items.len() {
+            let .Ok(own) = try b.at(i) else { return at.clone() }
+            let off = apart(items[i], own, "$at/$i")
+            if off != "" { return off }
+        }
+        return ""
+    }
+    if a.is_number() && b.is_number() && a.as_f64() == b.as_f64() { return "" }
+    if std.json.encode(a) == std.json.encode(b) { "" } else { "$at is ${std.json.encode(a)}, not ${std.json.encode(b)}" }
+}

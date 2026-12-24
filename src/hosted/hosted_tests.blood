@@ -1,0 +1,20 @@
+namespace hosted
+
+test "a refused request waits as long as its reply asks" {
+    provide { native.C } {
+        let now = 1767225600.0
+        for (name, value, want) in [
+            ("retry-after-ms", "1500", 1.5f64), ("retry-after", "7", 7.0f64), ("Retry-After", "Thu, 01 Jan 2026 00:00:34 GMT", 34.0f64), ("retry-after", "0", 4.0f64), ("retry-after", "soon", 4.0f64),
+            ("x-ratelimit-reset", "1767225609000", 4.0f64),
+        ] {
+            assert Came { status: 429, headers: [(name.clone(), value.clone())], body: "" }.wait(now, 4.0) == .Some(want.clone())
+        }
+        assert Came { status: 429, headers: [("retry-after", "121")], body: "" }.wait(now, 4.0) == .None
+        assert Came { status: 429, headers: [], body: "{\"error\":{\"details\":[{\"retryDelay\": \"2s\"}]}}" }.wait(now, 4.0) == .Some(2.0)
+        assert Came { status: 429, headers: [], body: "Please Try again in 1m2.5s." }.wait(now, 4.0) == .Some(62.5)
+        let spent = [("x-ratelimit-limit", "20"), ("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "1767225609000")]
+        assert Came { status: 429, headers: spent.to_vec(), body: "" }.wait(now, 4.0) == .Some(9.0)
+        let left = [("x-ratelimit-limit-tokens", "20"), ("x-ratelimit-remaining-tokens", "5"), ("x-ratelimit-reset-tokens", "6m0s")]
+        assert Came { status: 429, headers: left.to_vec(), body: "" }.wait(now, 4.0) == .Some(4.0)
+    }
+}
