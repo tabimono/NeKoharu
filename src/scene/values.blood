@@ -7,6 +7,8 @@ namespace scene
 
 pub fn Id.parse(text: str) -> Id fails { std.Malformed } { Id { uuid: std.Uuid.parse(text)? } }
 pub fn Id.text(id: Id) -> str { id.uuid.text() }
+/// Stands for an id not given yet.
+pub fn Id.none() -> Id { Id { uuid: std.Uuid.nil() } }
 pub fn Id.fresh() -> Id needs { std.sys.Random, std.sys.Clock } fails { Error } {
     Id { uuid: try { std.Uuid.v7()? } catch { _ => fail Error.Io("the system gave no random bytes") } }
 }

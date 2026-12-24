@@ -74,3 +74,38 @@ test "an edit is kept in the file, and undo takes it back there" {
         s.close()
     }
 }
+
+test "an edit makes what its ops say as one step, or nothing" {
+    provide { std.sys.Host, native.C } {
+        let dir = std.test.TempDir.with_prefix("scene")?
+        let path = "${dir.path()}/a.khr"
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = Session.create(path, Meta {})?
+        let page = std.json.decode<Page>(PAGE)?
+        let block: Vec<Layer> = [l.clone() for l in page.layers if l.content is .Block(_)]
+        let pixels: Vec<u8> = Vec.filled(70 * 3, 255)
+        let made = s.edit("Detect", [
+            Op.AddPage { id: "$$page", index: 0, size: .Some(Size { width: 100, height: 100 }), background: .None, within: .None, name: .None },
+            Op.AddLayer { id: "$$b", page: "$$page", parent: "", index: 0, layer: Layer.of(block[0].content.clone()) },
+            Op.WritePixels { layer: "$$b.mask", rect: Rect { x: 20, y: -1, width: 70, height: 3 }, pixels },
+            Op.SetText { layer: "$$b", text: "new" },
+        ])?
+        assert made.len() == 4 && s.undo_label() == .Some("Detect")
+        let (on, id) = (made[0].id, made[1].id)
+        let .Some(now) = s.project.page(on) else { fail Error.NotFound("page") }
+        let blocks = now.blocks()
+        assert blocks.len() == 1 && blocks[0].0 == id && blocks[0].1.mask.head.id == made[2].id
+        assert words(s, id) == "new"
+        let .Some((at, mask)) = s.coverage(blocks[0].1.mask, 100, 100)? else { fail Error.NotFound("mask") }
+        assert at == Rect { x: 20, y: 0, width: 70, height: 2 } && mask.len() == 140
+        // A lock comes off, and stops everything else; the ops before the refused one leave nothing.
+        s.edit("Lock", [Op.UpdateLayer { layer: id.text(), patch: value_of("{\"locked\":true}") }])?
+        assert (try s.edit("Name", [Op.MovePage { page: on.text(), index: 0 }, Op.SetText { layer: id.text(), text: "no" }])) is .Err(Error.Locked(_))
+        assert (try s.edit("Odd", [Op.UpdateLayer { layer: id.text(), patch: value_of("{\"opactiy\":1}") }])) is .Err(Error.Rejected(_))
+        assert words(s, id) == "new" && s.undo_label() == .Some("Lock")
+        s.undo()?
+        s.undo()?
+        assert s.project.order.len() == 0
+        s.close()
+    }
+}

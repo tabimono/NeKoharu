@@ -76,6 +76,10 @@ priv fn install(mut s: Session, move patch: Patch) -> Patch {
 /// Makes `patch` one undo step. If it fails, nothing changes.
 pub fn Session.apply(mut s: Session, label: str, move patch: Patch) needs { native.C } fails { Error } {
     persist(s, patch)?
+    step(mut s, label, move patch)
+}
+/// Makes the written `patch` the project's, as the last step of its history.
+priv fn step(mut s: Session, label: str, move patch: Patch) {
     let back = install(mut s, move patch)
     s.done.push(Step { label: label.clone(), patch: back })
     if s.done.len() > STEPS { s.done.drop_front(1) }
