@@ -1,0 +1,88 @@
+/// Shapes as coverage: how much of each pixel they fill, exactly.
+namespace page
+
+/// Coverage of whole output pixels from (x, y), a byte each, in rows.
+struct Cover { x: i64, y: i64, width: u64, height: u64, data: Vec<u8> }
+
+/// The signed area each line leaves right of it, summed along rows into windings: font-rs's accumulation buffer.
+struct Winding { width: u64, height: u64, sums: Vec<f32> }
+
+fn Winding.new(width: u64, height: u64) -> Winding { Winding { width, height, sums: Vec.filled((width + 2) * height, 0.0) } }
+
+fn Winding.line(mut w: Winding, a: geom.Point, b: geom.Point) {
+    if a.y == b.y { return }
+    let (from, to, way): (geom.Point, geom.Point, f32) = if a.y < b.y { (a, b, 1.0) } else { (b, a, -1.0) }
+    let (width, height) = (w.width.to_f64(), w.height.to_f64())
+    if to.y <= 0.0 || from.y >= height { return }
+    let slope = (to.x - from.x) / (to.y - from.y)
+    let x = if from.y < 0.0 { from.x - from.y * slope } else { from.x }
+    let row = from.y.max(0.0).to_u64()
+    let last = to.y.min(height).ceil().to_u64()
+    while row < last {
+        let y = row.to_f64()
+        let tall = to.y.min(y + 1.0) - from.y.max(y)
+        let next = x + slope * tall
+        let turn = tall.to_f32() * way
+        // What's past an edge winds as if it were on it.
+        let (p, q) = (x.max(0.0).min(width), next.max(0.0).min(width))
+        let (x0, x1) = (p.min(q), p.max(q))
+        let first = x0.floor()
+        let at = row * (w.width + 2) + first.to_u64()
+        let end = x1.ceil()
+        if end <= first + 1.0 {
+            let middle = ((p + q) * 0.5 - first).to_f32()
+            w.sums[at] += turn - turn * middle
+            w.sums[at + 1] += turn * middle
+        } else {
+            let s = (1.0 / (x1 - x0)).to_f32()
+            let (lead, trail) = ((x0 - first).to_f32(), (x1 - end + 1.0).to_f32())
+            let before = 0.5 * s * (1.0 - lead) * (1.0 - lead)
+            let after = 0.5 * s * trail * trail
+            let n = (end - first).to_u64()
+            w.sums[at] += turn * before
+            if n == 2 { w.sums[at + 1] += turn * (1.0 - before - after) } else {
+                let second = s * (1.5 - lead)
+                w.sums[at + 1] += turn * (second - before)
+                for i in 2..n - 1 { w.sums[at + i] += turn * s }
+                w.sums[at + n - 1] += turn * (1.0 - second - (n - 3).to_f32() * s - after)
+            }
+            w.sums[at + n] += turn * after
+        }
+        x = next
+        row += 1
+    }
+}
+
+fn Winding.fill(mut w: Winding, lines: Vec<Vec<geom.Point>>, dx: f64, dy: f64) {
+    for line in lines {
+        let n = line.len()
+        for i in 0..n {
+            let (a, b) = (line[i], line[if i + 1 == n { 0 } else { i + 1 }])
+            w.line(geom.Point { x: a.x + dx, y: a.y + dy }, geom.Point { x: b.x + dx, y: b.y + dy })
+        }
+    }
+}
+
+/// The coverage the windings make by either rule, over what `under` covers already, with the sums cleared for more.
+fn Winding.take(mut w: Winding, even_odd: bool, mut under: Vec<u8>) {
+    for y in 0..w.height {
+        let sum: f32 = 0.0
+        let row = y * (w.width + 2)
+        for x in 0..w.width {
+            sum += w.sums[row + x]
+            w.sums[row + x] = 0.0
+            let most = sum.abs()
+            let own: f32 = if even_odd {
+                let part = most - 2.0 * (most * 0.5).floor()
+                if part > 1.0 { 2.0 - part } else { part }
+            } else { most.min(1.0) }
+            if own > 0.0 {
+                let at = y * w.width + x
+                let was = under[at].to_f32()
+                under[at] = (was + (255.0 - was) * own + 0.5).to_u8()
+            }
+        }
+        w.sums[row + w.width] = 0.0
+        w.sums[row + w.width + 1] = 0.0
+    }
+}

@@ -4,7 +4,7 @@
 #        scripts/blood --in COMMAND...    runs a command in that image
 set -euo pipefail
 cd "$(dirname "$0")/.."
-image=localhost/koharu-blood:2
+image=localhost/koharu-blood:3
 version=0.0.21
 home="$HOME/.blood" cache="${XDG_CACHE_HOME:-$HOME/.cache}/koharu-build"
 store="$PWD/.blood"

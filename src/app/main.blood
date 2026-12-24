@@ -7,7 +7,7 @@ struct State { slot: u32 = 0 }
 priv fn paint(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, native.C } {
     if s.slot != 0 { return }
     let slot = ui.ExternalSlot { raw: 1 }
-    if native.C.probe(sh.host_handle(), 1, 300, 200) == 1 && sh.external_bound(slot) { s.slot = 1 }
+    if native.Gpu.open(sh.host_handle()) is .Some(_) && sh.external_bound(slot) { s.slot = 1 }
 }
 
 priv fn draw(s: State, mut v: ui.View<Msg>) {

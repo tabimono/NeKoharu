@@ -352,3 +352,52 @@ pub fn Path.flatten(p: Path, tolerance: f64) -> Vec<Vec<Point>> {
     if line.len() > 1 { out.push(move line) }
     out
 }
+
+/// The outlines of `lines` drawn `radius` to either side, each turning the same way, so filled nonzero they make one
+/// shape: a box for each line, and a wedge at each corner, round, or a miter up to four times as long as the stroke is wide.
+/// Lines that end where they start are closed; others end square at their ends, as butt caps do.
+pub fn stroked(lines: Vec<Vec<Point>>, radius: f64, round: bool, tolerance: f64) -> Vec<Vec<Point>> {
+    let out: Vec<Vec<Point>> = []
+    // How far around an arc strays from its chord by the tolerance.
+    let step = 2.0 * (1.0 - (tolerance / radius).min(1.0)).acos()
+    for line in lines {
+        let points: Vec<Point> = []
+        for p in line { if points.len() == 0 || points[points.len() - 1] != p { points.push(p) } }
+        let n = points.len()
+        if n < 2 { continue }
+        let closed = points[0] == points[n - 1]
+        for i in 0..n - 1 {
+            let (a, b) = (points[i], points[i + 1])
+            let s = side(a, b, radius)
+            out.push([a.plus(s), b.plus(s), b.plus(s.times(-1.0)), a.plus(s.times(-1.0))])
+            if i + 2 == n && !closed { continue }
+            let next = side(b, if i + 2 == n { points[1] } else { points[i + 2] }, radius)
+            // The corner's outer side is the one it turns away from.
+            let turn = s.cross(next)
+            let along = s.x * next.x + s.y * next.y
+            let (from, to) = if turn >= 0.0 { (s, next) } else { (next.times(-1.0), s.times(-1.0)) }
+            let wedge = [b, b.plus(from)].to_vec()
+            let angle = turn.abs().atan2(along)
+            if round {
+                let parts = (angle / step).ceil().max(1.0).to_u64()
+                for k in 1..parts {
+                    let m = Affine.rotate(angle * k.to_f64() / parts.to_f64())
+                    wedge.push(b.plus(m.map(from)))
+                }
+            } else if along > radius * radius * -0.875 {
+                // 1 / sin(half the angle between the lines) is at most 4.
+                wedge.push(b.plus(from.plus(to).times(radius * radius / (radius * radius + along))))
+            }
+            wedge.push(b.plus(to))
+            out.push(wedge)
+        }
+    }
+    out
+}
+
+/// From a line to its side `radius` away.
+priv fn side(a: Point, b: Point, radius: f64) -> Point {
+    let d = a.to(b)
+    let k = radius / d.length()
+    Point { x: d.y * k, y: 0.0 - d.x * k }
+}

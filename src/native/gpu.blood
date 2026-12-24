@@ -1,0 +1,64 @@
+/// The GPU pages are drawn on.
+namespace native
+
+/// `close` it.
+@derive(Copy, Eq) pub struct Gpu { priv handle: i64 }
+/// Pixels on the GPU; `drop` them.
+@derive(Copy, Eq) pub struct Texture { priv handle: i64 }
+
+/// A GPU of its own, or with a window's `host` handle that window's; `None` without one that can draw.
+pub fn Gpu.open(host: u64) -> Option<Gpu> needs { C } {
+    let handle = C.gpu_open(host)
+    if handle == 0 { .None } else { .Some(Gpu { handle }) }
+}
+pub fn Gpu.close(g: Gpu) needs { C } { C.gpu_close(g.handle) }
+/// The longest side a texture may have.
+pub fn Gpu.largest(g: Gpu) -> u32 needs { C } { C.gpu_largest(g.handle) }
+
+/// Pixels of four bytes with premultiplied alpha, or of one byte of coverage.
+pub fn Gpu.upload(g: Gpu, width: u32, height: u32, pixels: [u8]) -> Texture needs { C } { Texture { handle: C.gpu_upload(g.handle, width, height, pixels) } }
+pub fn Texture.drop(t: Texture) needs { C } { C.gpu_drop(t.handle) }
+
+/// What a command does; see `c/gpu.c`.
+@derive(Copy, Eq) pub enum Op { Image, Mask, Fill, Push, Pop }
+
+/// One step of drawing, as the GPU reads it. All its rectangles are in whole output pixels.
+@derive(Copy) pub struct Command {
+    pub op: Op
+    pub mix: u32 = 0
+    pub compose: u32 = 0
+    pub opacity: f32 = 1.0
+    pub rect: geom.Rect
+    /// From output pixels to the texture's.
+    pub map: geom.Affine = geom.Affine {}
+    /// With premultiplied alpha.
+    pub color: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    /// The part of the texture that draws.
+    pub inner: geom.Rect = geom.Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+    pub texture: Texture = Texture { handle: 0 }
+}
+
+/// Draws `commands` onto the output `slot`; false when they don't add up.
+pub fn Gpu.draw(g: Gpu, slot: u32, width: u32, height: u32, commands: Vec<Command>) -> bool needs { C } {
+    let out = std.bytes.Bytes.new()
+    for c in commands {
+        out.push_u32_le(match c.op { .Image => 0, .Mask => 1, .Fill => 2, .Push => 3, .Pop => 4 })
+        out.push_u32_le(c.mix)
+        out.push_u32_le(c.compose)
+        let (r, m, i) = (c.rect, c.map, c.inner)
+        out.push_u32_le(c.opacity.to_bits())
+        for v in [r.x0, r.y0, r.x1, r.y1, m.a, m.c, m.b, m.d, m.e, m.f, 0.0, 0.0] { out.push_u32_le(v.to_f32().to_bits()) }
+        for v in c.color { out.push_u32_le(v.to_bits()) }
+        for v in [i.x0, i.y0, i.x1, i.y1] { out.push_u32_le(v.to_f32().to_bits()) }
+        out.push_u64_le(c.texture.handle.to_u64())
+        for _ in 0..3 { out.push_u64_le(0) }
+    }
+    C.gpu_draw(g.handle, slot, width, height, out) == 1
+}
+/// Shows the output `slot` as the image `external` of the window `host`.
+pub fn Gpu.show(g: Gpu, slot: u32, host: u64, external: u64) -> bool needs { C } { C.gpu_show(g.handle, slot, host, external) == 1 }
+/// The output `slot`'s pixels, in rows.
+pub fn Gpu.read(g: Gpu, slot: u32) -> Vec<u8> needs { C } fails { Failed } {
+    let r = taken(C.gpu_read(g.handle, slot))?
+    std.mem.replace(mut r.bytes, [])
+}

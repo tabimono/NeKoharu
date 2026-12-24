@@ -1,0 +1,330 @@
+/// A page's tree as the GPU's commands: blend modes, opacity, masks and pass-through groups, and each node's glyphs, path
+/// or pixels.
+namespace page
+
+/// How far a curve's lines may stray from it, in output pixels.
+const STRAY: f64 = 0.1
+
+struct Painter {
+    /// From page pixels to output pixels.
+    to_output: geom.Affine
+    /// The output pixels that draw.
+    clip: geom.Rect
+    out: Vec<native.Command> = []
+}
+
+/// Whole pixels holding `r`.
+fn expanded(r: geom.Rect) -> geom.Rect { geom.Rect { x0: r.x0.floor(), y0: r.y0.floor(), x1: r.x1.ceil(), y1: r.y1.ceil() } }
+
+fn tint(c: scene.Rgba) -> [f32; 4] { [c.r * c.a, c.g * c.a, c.b * c.a, c.a] }
+
+/// Draws `frame` through `to_output`, from page pixels to output pixels, onto the output `slot` of `width`×`height` pixels,
+/// over `ground`.
+pub fn Renderer.draw(mut r: Renderer, frame: Frame, to_output: geom.Affine, slot: u32, width: u32, height: u32, ground: scene.Rgba) needs { native.C } fails { native.Failed } {
+    r.clock += 1
+    let whole = geom.Rect { x0: 0.0, y0: 0.0, x1: width.to_f64(), y1: height.to_f64() }
+    let on = geom.Rect.sized(0.0, 0.0, frame.size.width.to_f64(), frame.size.height.to_f64())
+    let p = Painter { to_output, clip: expanded(to_output.map_rect(on)).intersect(whole) }
+    if ground.a > 0.0 { p.out.push(native.Command { op: .Fill, rect: whole, color: tint(ground) }) }
+    if !p.clip.is_empty() { r.nodes(mut p, frame.nodes)? }
+    if !r.gpu.draw(slot, width, height, p.out) { fail native.Failed { code: 1, message: "a page has too many layers inside each other" } }
+    // Coverage the last draws didn't use is of another scale or an older text.
+    for key in r.covers.keys() {
+        if r.covers.get_cloned(key) is .Some(d) && d.used + 2 < r.clock {
+            if d.texture is .Some(t) { t.drop() }
+            let _ = r.covers.remove(key)
+        }
+    }
+}
+
+/// The output `slot`'s pixels, RGBA with premultiplied alpha.
+pub fn Renderer.read(r: Renderer, slot: u32) -> Vec<u8> needs { native.C } fails { native.Failed } { r.gpu.read(slot)? }
+/// Shows the output `slot` as the image `external` of the window `host`.
+pub fn Renderer.show(r: Renderer, slot: u32, host: u64, external: u64) -> bool needs { native.C } { r.gpu.show(slot, host, external) }
+
+priv fn Renderer.nodes(mut r: Renderer, mut p: Painter, nodes: Vec<Node>) needs { native.C } fails { native.Failed } { for node in nodes { r.paint(mut p, node)? } }
+
+priv fn Renderer.paint(mut r: Renderer, mut p: Painter, node: Node) needs { native.C } fails { native.Failed } {
+    if !node.visible { return }
+    let whole = node.opacity >= 1.0
+    for m in node.masks { whole = whole && !m.visible }
+    let through = node.group && node.blend is .PassThrough
+    if whole && (through || node.blend is .Normal) { return r.own(mut p, node)? }
+    // A group that lets its children blend with what's under it starts as a copy of that, unless they all blend normally,
+    // which gives the same result alone.
+    let copied = false
+    if through { for child in node.children { copied = copied || !blends_normally(child) } }
+    // Past its bounds, and the two pixels its smooth edges reach, a node draws nothing, which every blend and mask leaves as
+    // it was.
+    let .Some(bounds) = node.bounds else { return }
+    let rect = expanded(p.to_output.map_rect(bounds).inflate(2.0, 2.0)).intersect(p.clip)
+    if rect.is_empty() { return }
+    p.out.push(native.Command { op: .Push, mix: if copied { 1 } else { 0 }, rect })
+    r.own(mut p, node)?
+    let any = false
+    for m in node.masks {
+        if !m.visible { continue }
+        // The masks build one coverage, and the content keeps only what it covers.
+        if !any {
+            p.out.push(native.Command { op: .Push, rect })
+            if !(m.mode is .Add) { p.out.push(native.Command { op: .Fill, rect, color: [1.0, 1.0, 1.0, 1.0] }) }
+        }
+        any = true
+        p.out.push(native.Command { op: .Push, rect })
+        if m.content is .Some(d) { r.content(mut p, d)? }
+        p.out.push(native.Command { op: .Pop, rect, compose: match m.mode { .Add => 0, .Subtract => 2, .Intersect => 1 } })
+    }
+    if any { p.out.push(native.Command { op: .Pop, rect, compose: 1 }) }
+    p.out.push(native.Command { op: .Pop, rect, opacity: node.opacity, mix: mix(node.blend) })
+}
+
+/// What `node` draws itself, or its children.
+priv fn Renderer.own(mut r: Renderer, mut p: Painter, node: Node) needs { native.C } fails { native.Failed } {
+    if node.group { r.nodes(mut p, node.children)? } else if node.content is .Some(d) { r.content(mut p, d)? }
+}
+
+/// Whether `node` draws onto what's under it with normal blending alone, its children included.
+priv fn blends_normally(node: Node) -> bool {
+    if !node.visible { return true }
+    let out = node.blend is .Normal || node.blend is .PassThrough
+    for child in node.children { out = out && blends_normally(child) }
+    out
+}
+
+/// A blend's number in `page.wgsl`.
+priv fn mix(b: scene.Blend) -> u32 {
+    match b {
+        .Normal => 0
+        .PassThrough => 0
+        .Multiply => 1
+        .Screen => 2
+        .Overlay => 3
+        .Darken => 4
+        .Lighten => 5
+        .ColorDodge => 6
+        .ColorBurn => 7
+        .HardLight => 8
+        .SoftLight => 9
+        .Difference => 10
+        .Exclusion => 11
+        .Hue => 12
+        .Saturation => 13
+        .Color => 14
+        .Luminosity => 15
+    }
+}
+
+priv fn Renderer.content(mut r: Renderer, mut p: Painter, d: Drawn) needs { native.C } fails { native.Failed } {
+    let map = affine(p.to_output).after(d.map)
+    if r.kept[d.at].content is .Pixels(_) { return r.image(mut p, d.at, map) }
+    // Taken out while it draws, which changes what else is kept.
+    let content = std.mem.replace(mut r.kept[d.at].content, .Drawing)
+    let key = r.kept[d.at].key
+    let drew = match content {
+        .Text(t) => try r.lettering(mut p, key, t, map)
+        .Shape(v) => try r.vector(mut p, key, v, map)
+        _ => return
+    }
+    r.kept[d.at].content = content
+    drew?
+}
+
+priv fn Renderer.image(mut r: Renderer, mut p: Painter, at: u64, map: scene.Projection) needs { native.C } {
+    let .Some(m) = map.affine() else { return }
+    let scale = m.determinant().abs().sqrt()
+    if scale == 0.0 { return }
+    let index = r.kept[at].level(scale, r.largest)
+    let texture = r.kept[at].textures[index] ?? {
+        let level = r.kept[at].levels[index]
+        let t = r.gpu.upload(level.width, level.height, level.data)
+        r.kept[at].textures[index] = .Some(t)
+        t
+    }
+    let .Pixels(own) = r.kept[at].content else { return }
+    let k = (1u64 << index).to_f64()
+    let to = m.after(geom.Affine.translate(own.x.to_f64(), own.y.to_f64())).after(geom.Affine.scale(k, k))
+    // A level may reach past the image.
+    let inner = geom.Rect { x0: 0.0, y0: 0.0, x1: own.width.to_f64() / k, y1: own.height.to_f64() / k }
+    let rect = expanded(to.map_rect(inner)).intersect(p.clip)
+    if !rect.is_empty() { p.out.push(native.Command { op: .Image, rect, map: to.inverse(), inner, texture }) }
+}
+
+/// How many output pixels one of `box`'s own units is at most through `map`: a perspective's scale grows toward its horizon,
+/// so it's taken at the corners.
+priv fn largest_scale(map: scene.Projection, box: geom.Rect) -> f64 {
+    if map.affine() is .Some(m) { return (m.a * m.a + m.b * m.b).max(m.c * m.c + m.d * m.d).sqrt() }
+    let step = 0.001
+    let out: f64 = 0.0
+    for corner in box.corners() {
+        let .Some(at) = map.map(corner) else { continue }
+        let .Some(across) = map.map(geom.Point { x: corner.x + step, y: corner.y }) else { continue }
+        let .Some(down) = map.map(geom.Point { x: corner.x, y: corner.y + step }) else { continue }
+        out = out.max(at.to(across).length().max(at.to(down).length()) / step)
+    }
+    out
+}
+
+/// Where coverage draws: its map moved by whole pixels, so moving the page by them reuses it; how far; and the pixels it may
+/// cover, the whole of `box`, or only what shows of one that would take much more than that.
+struct Place { map: scene.Projection, x: f64, y: f64, box: geom.Rect, key: str, scale: f64 }
+
+priv fn placed(p: Painter, key: scene.Hash, map: scene.Projection, box: geom.Rect) -> Option<Place> {
+    let whole = geom.Rect { x0: -32768.0, y0: -32768.0, x1: 65536.0, y1: 65536.0 }
+    let all = expanded(map.map_rect(box) ?? whole).inflate(1.0, 1.0)
+    let shown = all.intersect(p.clip)
+    if shown.is_empty() { return .None }
+    let (x, y): (f64, f64) = (0.0, 0.0)
+    if map.affine() is .Some(m) {
+        x = m.e.floor()
+        y = m.f.floor()
+    }
+    let most = if all.width() * all.height() > 4.0 * p.clip.width() * p.clip.height() || all.width() > 8192.0 || all.height() > 8192.0 { shown } else { all }
+    let own = affine(geom.Affine.translate(0.0 - x, 0.0 - y)).after(map)
+    let moved = geom.Rect { x0: most.x0 - x, y0: most.y0 - y, x1: most.x1 - x, y1: most.y1 - y }
+    .Some(Place { map: own, x, y, box: moved, key: "$key ${std.json.encode(own.m[0].to_vec())} ${std.json.encode(own.m[1].to_vec())} ${std.json.encode(own.m[2].to_vec())} ${moved.x0} ${moved.y0} ${moved.x1} ${moved.y1}", scale: largest_scale(map, box) })
+}
+
+/// Draws the coverage kept under `key` in `color`; false when none is.
+priv fn Renderer.cover(mut r: Renderer, mut p: Painter, place: Place, key: scene.Hash, color: scene.Rgba) -> bool {
+    let .Some(d) = r.covers.get_cloned(key) else { return false }
+    d.used = r.clock
+    let _ = r.covers.replace(key, d)
+    let .Some(texture) = d.texture else { return true }
+    let (x, y) = (place.x + d.x, place.y + d.y)
+    let rect = geom.Rect.sized(x, y, d.width, d.height).intersect(p.clip)
+    if rect.is_empty() { return true }
+    p.out.push(native.Command { op: .Mask, rect, color: tint(color), inner: geom.Rect { x0: rect.x0 - x, y0: rect.y0 - y, x1: 0.0, y1: 0.0 }, texture })
+    true
+}
+
+/// Keeps the coverage of `shapes`, each filled by its own rule over the ones before, under `key`.
+priv fn Renderer.uncovered(mut r: Renderer, place: Place, key: scene.Hash, shapes: Vec<(Vec<Vec<geom.Point>>, bool)>) needs { native.C } {
+    let bounds: Option<geom.Rect> = .None
+    for (lines, _) in shapes { for line in lines { for q in line { bounds = .Some(if bounds is .Some(b) { b.with(q) } else { geom.Rect.of(q, q) }) } } }
+    let box = expanded(bounds ?? geom.Rect.sized(0.0, 0.0, 0.0, 0.0)).intersect(place.box)
+    if box.is_empty() {
+        let _ = r.covers.replace(key, Drawing { texture: .None, x: 0.0, y: 0.0, width: 0.0, height: 0.0, used: r.clock })
+        return
+    }
+    let w = Winding.new(box.width().to_u64(), box.height().to_u64())
+    let data: Vec<u8> = Vec.filled(w.width * w.height, 0)
+    for (lines, even_odd) in shapes {
+        w.fill(lines, 0.0 - box.x0, 0.0 - box.y0)
+        w.take(even_odd, mut data)
+    }
+    let texture = r.gpu.upload(w.width.to_u32(), w.height.to_u32(), data)
+    let _ = r.covers.replace(key, Drawing { texture: .Some(texture), x: box.x0, y: box.y0, width: box.width(), height: box.height(), used: r.clock })
+}
+
+/// Lines through a map; `None` when one reaches the horizon.
+priv fn through(lines: Vec<Vec<geom.Point>>, map: scene.Projection) -> Option<Vec<Vec<geom.Point>>> {
+    let out: Vec<Vec<geom.Point>> = []
+    for line in lines {
+        let own: Vec<geom.Point> = []
+        for q in line { own.push(map.map(q)?) }
+        out.push(own)
+    }
+    .Some(out)
+}
+
+priv fn Renderer.vector(mut r: Renderer, mut p: Painter, id: scene.Hash, v: Vector, map: scene.Projection) needs { native.C } fails { native.Failed } {
+    let .Some(place) = placed(p, id, map, v.bounds) else { return }
+    if v.fill is .Some(color) {
+        let key = scene.Hash.of("${place.key} fill")
+        if !r.cover(mut p, place, key, color) {
+            r.uncovered(place, key, [(through(v.path.flatten(STRAY / place.scale), place.map) ?? [], v.even_odd)])
+            let _ = r.cover(mut p, place, key, color)
+        }
+    }
+    if v.stroke is .Some(s) {
+        let key = scene.Hash.of("${place.key} stroke")
+        if !r.cover(mut p, place, key, s.color) {
+            let lines = geom.stroked(v.path.flatten(STRAY / place.scale), s.width / 2.0, false, STRAY / place.scale)
+            r.uncovered(place, key, [(through(lines, place.map) ?? [], false)])
+            let _ = r.cover(mut p, place, key, s.color)
+        }
+    }
+}
+
+/// A glyph's outline in font units, y up; or that it has colours of its own.
+struct Outlined { path: geom.Path, pictured: bool }
+
+priv fn Renderer.outlined(mut r: Renderer, font: u64, glyph: u32) needs { native.C } fails { native.Failed } {
+    if r.outlines.contains((font, glyph)) { return }
+    let raw = r.library.fonts[font].raw
+    let _ = r.outlines.replace((font, glyph), Outlined { path: raw.outline(glyph)?, pictured: raw.picture(glyph, 16.0)? is .Some(_) })
+}
+
+/// Strokes draw first, under every fill, as Photoshop draws an Outside stroke under its type: as the glyphs grown by the
+/// stroke's width with round joins. A face without a bold of its own grows its glyphs too.
+priv fn Renderer.lettering(mut r: Renderer, mut p: Painter, id: scene.Hash, t: Layout, map: scene.Projection) needs { native.C } fails { native.Failed } {
+    let .Some(place) = placed(p, id, map, t.bounds) else { return }
+    for stroking in [true, false] {
+        let n: u64 = 0
+        for list in [t.runs.view_of(), t.ruby.view_of(), t.emphasis.view_of()] {
+            for run in list {
+                n += 1
+                let (color, width): (scene.Rgba, f32) = if stroking {
+                    let .Some(stroke) = run.stroke else { continue }
+                    stroke
+                } else { (run.fill, 0.0) }
+                let key = scene.Hash.of("${place.key} $n $stroking")
+                if !r.cover(mut p, place, key, color) {
+                    r.uncovered(place, key, r.glyphs(run, place, (r.library.fonts[run.font].growth(run.size) + width).to_f64(), stroking)?)
+                    let _ = r.cover(mut p, place, key, color)
+                }
+                if !stroking { r.pictures(mut p, run, map)? }
+            }
+        }
+    }
+}
+
+/// A run's glyphs grown by `grow`, as lines through its place. A glyph that reaches the horizon draws nothing.
+priv fn Renderer.glyphs(mut r: Renderer, run: TextRun, place: Place, grow: f64, round: bool) -> Vec<(Vec<Vec<geom.Point>>, bool)> needs { native.C } fails { native.Failed } {
+    let (fills, strokes): (Vec<Vec<geom.Point>>, Vec<Vec<geom.Point>>) = ([], [])
+    let k = (run.size / r.library.fonts[run.font].raw.units).to_f64()
+    let turn = turn(r.library, run)
+    let stray = STRAY / place.scale
+    for g in run.glyphs {
+        r.outlined(run.font, g.id)?
+        let .Some(own) = r.outlines.get_view((run.font, g.id)) else { continue }
+        if own.pictured { continue }
+        let lines = own.path.map(geom.Affine.scale(k, 0.0 - k)).flatten(stray)
+        let at = place.map.after(affine(geom.Affine.translate(g.x.to_f64(), g.y.to_f64()).after(turn)))
+        // Grown before its turn, so a squeeze or a lean narrows or leans its stroke too.
+        let .Some(filled) = through(lines, at) else { continue }
+        if grow > 0.0 {
+            let .Some(grown) = through(geom.stroked(lines, grow, round, stray), at) else { continue }
+            strokes.append_move(grown)
+        }
+        fills.append_move(filled)
+    }
+    if grow > 0.0 { [(fills, false), (strokes, false)] } else { [(fills, false)] }
+}
+
+/// A run's colour glyphs, such as emoji, at the scale they show.
+priv fn Renderer.pictures(mut r: Renderer, mut p: Painter, run: TextRun, map: scene.Projection) needs { native.C } fails { native.Failed } {
+    let turn = turn(r.library, run)
+    for g in run.glyphs {
+        r.outlined(run.font, g.id)?
+        let .Some(own) = r.outlines.get_view((run.font, g.id)) else { continue }
+        if !own.pictured { continue }
+        let .Some(m) = map.affine() else { continue }
+        let to = m.after(geom.Affine.translate(g.x.to_f64(), g.y.to_f64())).after(turn)
+        let scale = to.determinant().abs().sqrt()
+        let size = run.size * scale.to_f32()
+        if size <= 0.0 { continue }
+        let key = scene.Hash.of("picture ${run.font} ${g.id} $size")
+        let drawing = r.covers.get_cloned(key) ?? {
+            let .Some(own) = r.library.fonts[run.font].raw.picture(g.id, size)? else { continue }
+            Drawing { texture: .Some(r.gpu.upload(own.width, own.height, own.pixels)), x: own.x.to_f64(), y: own.y.to_f64(), width: own.width.to_f64(), height: own.height.to_f64(), used: r.clock }
+        }
+        drawing.used = r.clock
+        let _ = r.covers.replace(key, drawing)
+        let .Some(texture) = drawing.texture else { continue }
+        let own = to.after(geom.Affine.scale(1.0 / scale, 1.0 / scale)).after(geom.Affine.translate(drawing.x, drawing.y))
+        let inner = geom.Rect.sized(0.0, 0.0, drawing.width, drawing.height)
+        let rect = expanded(own.map_rect(inner)).intersect(p.clip)
+        if !rect.is_empty() { p.out.push(native.Command { op: .Image, rect, map: own.inverse(), inner, texture, opacity: run.fill.a }) }
+    }
+}

@@ -3,7 +3,9 @@
 #include "result.h"
 #include <fontconfig/fontconfig.h>
 #include <hb-ot.h>
+#include <hb-raster.h>
 #include <hb.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unicode/ubidi.h>
@@ -457,6 +459,48 @@ int64_t kh_text_matches(const uint8_t *s, size_t n, const uint8_t *pattern, size
   utext_close(&rule);
   utext_close(&text);
   return U_FAILURE(e) ? kh_fail(r, (int32_t)e, u_errorName(e)) : kh_done(r);
+}
+/* A colour glyph drawn at `size` pixels an em: its left and top from its origin, right and down, its width and height, and
+   its pixels with premultiplied alpha. Nothing for a glyph without colours of its own. */
+int64_t kh_font_picture(int64_t handle, uint32_t glyph, float size) {
+  hb_font_t *font = (hb_font_t *)(intptr_t)handle;
+  hb_face_t *face = hb_font_get_face(font);
+  kh_result *r = kh_result_new();
+  bool any = hb_ot_color_glyph_has_paint(face, glyph) || hb_ot_color_glyph_get_layers(face, glyph, 0, nullptr, nullptr);
+  if (!any && hb_ot_color_has_png(face)) {
+    hb_blob_t *png = hb_ot_color_glyph_reference_png(font, glyph);
+    any = hb_blob_get_length(png);
+    hb_blob_destroy(png);
+  }
+  hb_glyph_extents_t e;
+  if (!any || !hb_font_get_glyph_extents(font, glyph, &e)) return kh_done(r);
+  float k = size / (float)hb_face_get_upem(face);
+  int x0 = (int)floorf((float)e.x_bearing * k), x1 = (int)ceilf((float)(e.x_bearing + e.width) * k);
+  int y0 = (int)floorf((float)(e.y_bearing + e.height) * k), y1 = (int)ceilf((float)e.y_bearing * k);
+  if (x1 <= x0 || y1 <= y0 || x1 - x0 > 8192 || y1 - y0 > 8192) return kh_done(r);
+  hb_raster_paint_t *paint = hb_raster_paint_create_or_fail();
+  if (!paint) return kh_done(r);
+  hb_raster_paint_set_transform(paint, k, 0, 0, k, 0, 0);
+  hb_raster_extents_t area = {x0, y0, (unsigned)(x1 - x0), (unsigned)(y1 - y0), 0};
+  hb_raster_paint_set_extents(paint, &area);
+  hb_raster_image_t *image = hb_raster_paint_glyph_or_fail(paint, font, glyph) ? hb_raster_paint_render(paint) : nullptr;
+  if (image) {
+    hb_raster_image_get_extents(image, &area);
+    const uint8_t *from = hb_raster_image_get_buffer(image);
+    kh_put_u32(r, (uint32_t)area.x_origin);
+    kh_put_u32(r, (uint32_t)(-area.y_origin - (int)area.height));
+    kh_put_u32(r, area.width);
+    kh_put_u32(r, area.height);
+    /* Rows run up. */
+    for (unsigned y = area.height; y-- > 0;)
+      for (unsigned x = 0; x < area.width; x++) {
+        const uint8_t *p = from + (size_t)y * area.stride + x * 4;
+        kh_put(r, (uint8_t[]){p[2], p[1], p[0], p[3]}, 4);
+      }
+    hb_raster_image_destroy(image);
+  }
+  hb_raster_paint_destroy(paint);
+  return kh_done(r);
 }
 static void verb(void *out, uint8_t v, int n, const float *at) {
   kh_put_u8(out, v);

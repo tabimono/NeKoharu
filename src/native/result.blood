@@ -3,7 +3,14 @@
 namespace native
 
 pub shareable extern service C {
-    fn probe(host: u64, slot: u64, w: u32, h: u32) -> u64 = "kh_probe";
+    fn gpu_open(host: u64) -> i64 = "kh_gpu_open";
+    fn gpu_close(gpu: i64) -> () = "kh_gpu_close";
+    fn gpu_largest(gpu: i64) -> u32 = "kh_gpu_largest";
+    fn gpu_upload(gpu: i64, w: u32, h: u32, pixels: [u8]) -> i64 = "kh_gpu_upload";
+    fn gpu_drop(texture: i64) -> () = "kh_gpu_drop";
+    fn gpu_draw(gpu: i64, slot: u32, w: u32, h: u32, commands: [u8]) -> u32 = "kh_gpu_draw";
+    fn gpu_show(gpu: i64, slot: u32, host: u64, external: u64) -> u64 = "kh_gpu_show";
+    fn gpu_read(gpu: i64, slot: u32) -> i64 = "kh_gpu_read";
     fn db_open(path: [u8], create: u8) -> i64 = "kh_db_open";
     fn db_close(db: i64) -> () = "kh_db_close";
     fn db_run(db: i64, sql: [u8], params: [u8]) -> i64 = "kh_db_run";
@@ -22,6 +29,7 @@ pub shareable extern service C {
     fn font_open(face: i64, axes: [u8]) -> i64 = "kh_font_open";
     fn font_glyph(font: i64, c: u32) -> u32 = "kh_font_glyph";
     fn font_shape(font: i64, text: [u8], way: u8, script: u32, feature: u32, size: f32) -> i64 = "kh_font_shape";
+    fn font_picture(font: i64, glyph: u32, size: f32) -> i64 = "kh_font_picture";
     fn font_outline(font: i64, glyph: u32) -> i64 = "kh_font_outline";
     fn res_code(res: i64) -> i32 = "kh_res_code";
     fn res_len(res: i64) -> i64 = "kh_res_len";

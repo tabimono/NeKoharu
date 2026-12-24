@@ -1,0 +1,269 @@
+/// A page as what each of its layers draws: a node for the background, each layer, and each block's clean-up and
+/// translation; and what they draw, kept by what it's built from, so an edit rebuilds only what it touched.
+namespace page
+
+/// What a node draws, in its own coordinates.
+enum Content {
+    Text(Layout)
+    Shape(Vector)
+    Pixels(Pixels)
+    /// Taken out while it draws.
+    Drawing
+}
+
+/// A shape layer's path and how it's painted: its stroke centred on the path, with miter joins and butt caps.
+struct Vector { path: geom.Path, even_odd: bool, fill: Option<scene.Rgba>, stroke: Option<scene.Stroke>, bounds: geom.Rect }
+
+/// Built content, and when a page last drew it. A picture's levels each halve the one before, and are made, and go onto the
+/// GPU, when a view first needs them.
+struct Kept { key: scene.Hash, content: Content, used: u64, levels: Vec<Level> = [], textures: Vec<Option<native.Texture>> = [] }
+
+/// What a node draws, by its place among the kept, and through what onto the page.
+@derive(Copy) struct Drawn { at: u64, map: scene.Projection }
+
+struct Node {
+    /// The layer it draws, a block's clean-up by its own id; `None` for the background and a translation.
+    layer: Option<scene.Id>
+    visible: bool
+    opacity: f32 = 1.0
+    blend: scene.Blend = .Normal
+    /// It draws its children: a group, a panel, a balloon or a block.
+    group: bool = false
+    content: Option<Drawn> = .None
+    children: Vec<Node> = []
+    masks: Vec<MaskNode> = []
+    /// What it draws, in page pixels; `None` when it draws nothing.
+    bounds: Option<geom.Rect> = .None
+}
+
+@derive(Copy) struct MaskNode { visible: bool, mode: scene.MaskMode, content: Option<Drawn> }
+
+/// A page at one revision, ready to draw.
+pub struct Frame { pub page: scene.Id, pub revision: u64, pub size: scene.Size, nodes: Vec<Node> }
+
+/// Draws pages, keeping what they're built from.
+pub struct Renderer {
+    pub library: Library
+    gpu: native.Gpu
+    largest: u32
+    kept: Vec<Kept> = []
+    places: Map<scene.Hash, u64> = Map.new()
+    outlines: Map<(u64, u32), Outlined> = Map.new()
+    covers: Map<scene.Hash, Drawing> = Map.new()
+    /// Counts what's built and drawn, to tell what's unused longest.
+    clock: u64 = 0
+}
+
+/// Coverage or a colour glyph on the GPU, none when it covers nothing; where it lies from its place; and when it last drew.
+@derive(Copy) struct Drawing { texture: Option<native.Texture>, x: f64, y: f64, width: f64, height: f64, used: u64 }
+
+/// How many bytes of pixels are kept.
+const KEPT: u64 = 2 << 30
+
+pub fn Renderer.new(gpu: native.Gpu) -> Renderer needs { native.C } fails { native.Failed } { Renderer { library: Library.open()?, gpu, largest: gpu.largest() } }
+
+pub fn Renderer.close(mut r: Renderer) needs { native.C } {
+    for k in r.kept { for level in k.textures { if level is .Some(t) { t.drop() } } }
+    for key in r.covers.keys() { if r.covers.get_cloned(key) is .Some(d) && d.texture is .Some(t) { t.drop() } }
+    r.gpu.close()
+}
+
+/// The place of what `key` was built into, now used.
+priv fn Renderer.known(mut r: Renderer, key: scene.Hash) -> Option<u64> {
+    let at = r.places.get_cloned(key)?
+    r.kept[at].used = r.clock
+    .Some(at)
+}
+
+priv fn Renderer.keep(mut r: Renderer, key: scene.Hash, move content: Content) -> u64 {
+    let _ = r.places.replace(key, r.kept.len())
+    r.kept.push(Kept { key, content, used: r.clock })
+    r.kept.len() - 1
+}
+
+priv fn Renderer.keep_pixels(mut r: Renderer, key: scene.Hash, own: Pixels, move level: Level) -> u64 {
+    let at = r.keep(key, .Pixels(own))
+    r.kept[at].levels.push(level)
+    at
+}
+
+priv fn weight(k: Kept) -> u64 {
+    let out: u64 = 1024
+    for l in k.levels { out += l.data.len() * 2 }
+    out
+}
+
+/// Lets go of what's been unused longest past `KEPT`, before a page is built: its nodes hold places among the kept.
+priv fn Renderer.tidy(mut r: Renderer) needs { native.C } {
+    let total: u64 = 0
+    for k in r.kept { total += weight(k) }
+    while total > KEPT {
+        let oldest: u64 = 0
+        for i in 1..r.kept.len() { if r.kept[i].used < r.kept[oldest].used { oldest = i } }
+        // Nothing the last page draws goes.
+        if r.kept[oldest].used == r.clock { return }
+        total -= weight(r.kept[oldest])
+        for level in r.kept[oldest].textures { if level is .Some(t) { t.drop() } }
+        let _ = r.places.remove(r.kept[oldest].key)
+        let last = r.kept.len() - 1
+        r.kept.swap(oldest, last)
+        r.kept.truncate(last)
+        if oldest < last { let _ = r.places.replace(r.kept[oldest].key, oldest) }
+    }
+}
+
+priv fn hashed(parts: Vec<str>) -> scene.Hash { scene.Hash.of(std.json.encode(parts)) }
+
+/// Page `id` as `session` holds it, each part it already built reused.
+pub fn Renderer.frame(mut r: Renderer, session: scene.Session, id: scene.Id) -> Frame needs { native.C } fails { scene.Error, native.Failed } {
+    let .Some(on) = session.project.page(id) else { fail scene.Error.NotFound("page $id") }
+    check_size(on.size.width, on.size.height)?
+    r.tidy()
+    r.clock += 1
+    let nodes: Vec<Node> = []
+    if on.background is .Some(b) {
+        let content = r.background(session, b)?
+        nodes.push(r.node(.None, b.visible, .Some(Drawn { at: content, map: scene.Projection {} })))
+    }
+    for layer in on.layers { nodes.push(r.layer(session, layer)?) }
+    Frame { page: id, revision: session.revision, size: on.size, nodes }
+}
+
+/// A node drawing `content` alone.
+priv fn Renderer.node(r: Renderer, layer: Option<scene.Id>, visible: bool, content: Option<Drawn>) -> Node {
+    Node { layer, visible, content, bounds: if content is .Some(d) { r.bounds(d) } else { .None } }
+}
+
+/// What `d` covers on the page.
+priv fn Renderer.bounds(r: Renderer, d: Drawn) -> Option<geom.Rect> {
+    let own = match r.kept[d.at].content {
+        .Text(t) => t.bounds
+        .Shape(v) => v.bounds
+        .Pixels(p) => p.bounds()
+        .Drawing => return .None
+    }
+    // A text reaching the horizon covers what of it is in front, so much that its own page limits it.
+    let mapped = d.map.map_rect(own) ?? geom.Rect { x0: -32768.0, y0: -32768.0, x1: 65536.0, y1: 65536.0 }
+    if mapped.is_empty() { .None } else { .Some(mapped) }
+}
+
+priv fn affine(m: geom.Affine) -> scene.Projection { scene.Projection.of(m) }
+priv fn moved(o: scene.Offset) -> scene.Projection { affine(geom.Affine.translate(o.x.to_f64(), o.y.to_f64())) }
+
+priv fn Renderer.layer(mut r: Renderer, session: scene.Session, layer: scene.Layer) -> Node needs { native.C } fails { scene.Error, native.Failed } {
+    let children: Vec<Node> = []
+    let masks: Vec<MaskNode> = []
+    let content: Option<Drawn> = .None
+    let group = false
+    match layer.content {
+        .Group => group = true
+        .Panel(_) => group = true
+        .Balloon(_) => group = true
+        .Block(b) => {
+            group = true
+            children = r.block(session, b.get())?
+        }
+        .Text(t) => {
+            let text = t.get()
+            if r.text(session.project.meta, text)? is .Some(at) { content = .Some(Drawn { at, map: text.transform }) }
+        }
+        .Shape(s) => content = .Some(Drawn { at: r.shape(s), map: scene.Projection {} })
+        .Image(i) => content = .Some(Drawn { at: r.picture(session, i.file)?, map: affine(i.transform.map) })
+        .Raster(p) => if r.tiles(session, layer.head.id, .Rgba8)? is .Some(at) { content = .Some(Drawn { at, map: moved(p.offset) }) }
+        .Mask(_) => fail scene.Error.Corrupt("mask ${layer.head.id} is drawn only as its parent's")
+    }
+    for child in layer.children {
+        let .Mask(m) = child.content else {
+            children.push(r.layer(session, child)?)
+            continue
+        }
+        let own: Option<Drawn> = .None
+        if r.tiles(session, child.head.id, .Gray8)? is .Some(at) { own = .Some(Drawn { at, map: moved(m.offset) }) }
+        masks.push(MaskNode { visible: child.head.visible, mode: m.mode, content: own })
+    }
+    let out = r.node(.Some(layer.head.id), layer.head.visible, content)
+    if content is .None {
+        for child in children {
+            let .Some(own) = child.bounds else { continue }
+            out.bounds = .Some(if out.bounds is .Some(all) { all.union(own) } else { own })
+        }
+    }
+    Node { opacity: layer.head.opacity, blend: layer.head.blend, group, children, masks, ..out }
+}
+
+/// A block draws its clean-up through its mask, then its translation; its source is never drawn.
+priv fn Renderer.block(mut r: Renderer, session: scene.Session, b: scene.Block) -> Vec<Node> needs { native.C } fails { scene.Error, native.Failed } {
+    let (cover, cleaned): (Option<Drawn>, Option<Drawn>) = (.None, .None)
+    if r.tiles(session, b.mask.head.id, .Gray8)? is .Some(at) { cover = .Some(Drawn { at, map: moved(b.mask.offset) }) }
+    if r.tiles(session, b.cleanup.head.id, .Rgba8)? is .Some(at) { cleaned = .Some(Drawn { at, map: moved(b.cleanup.offset) }) }
+    let head = b.cleanup.head.clone()
+    let out: Vec<Node> = []
+    out.push(Node {
+        opacity: head.opacity, blend: head.blend, masks: [MaskNode { visible: b.mask.head.visible, mode: b.mask.mode ?? .Add, content: cover }]
+        ..r.node(.Some(head.id), head.visible, cleaned)
+    })
+    if b.translation.get() is .Some(text) {
+        let set: Option<Drawn> = .None
+        if r.text(session.project.meta, text)? is .Some(at) { set = .Some(Drawn { at, map: text.transform }) }
+        out.push(r.node(.None, true, set))
+    }
+    out
+}
+
+/// `text` laid out; `None` when it has no characters. Its transform places the layout when it's drawn, so moving a text
+/// keeps its layout.
+priv fn Renderer.text(mut r: Renderer, meta: scene.Meta, text: scene.Text) -> Option<u64> needs { native.C } fails { native.Failed } {
+    let still = text.clone()
+    still.transform = scene.Projection {}
+    let key = hashed(["text", std.json.encode(still), std.json.encode(meta)])
+    if r.known(key) is .Some(at) { return .Some(at) }
+    let .Some(set) = layout(mut r.library, meta, text)? else { return .None }
+    .Some(r.keep(key, .Text(set)))
+}
+
+priv fn Renderer.shape(mut r: Renderer, s: scene.Shape) -> u64 {
+    let key = hashed(["shape", std.json.encode(s)])
+    if r.known(key) is .Some(at) { return at }
+    let path = s.path.path()
+    let bounds = path.bounds()
+    if s.stroke is .Some(stroke) { bounds = bounds.inflate(stroke.width * 2.0, stroke.width * 2.0) }
+    r.keep(key, .Shape(Vector { path, even_odd: s.fill_rule is .EvenOdd, fill: s.fill, stroke: s.stroke, bounds }))
+}
+
+priv fn Renderer.picture(mut r: Renderer, session: scene.Session, file: scene.Hash) -> u64 needs { native.C } fails { scene.Error } {
+    if r.known(file) is .Some(at) { return at }
+    let (width, height, data) = decoded(session.file(file)?)?
+    r.keep_pixels(file, Pixels { x: 0, y: 0, width, height }, premultiplied(width, height, data))
+}
+
+/// What a page shows of its imported file: all of it, or its part of a long strip.
+priv fn Renderer.background(mut r: Renderer, session: scene.Session, b: scene.Background) -> u64 needs { native.C } fails { scene.Error } {
+    let .Some(part) = b.r#region else { return r.picture(session, b.file)? }
+    let key = hashed(["part", b.file.text(), std.json.encode(part)])
+    if r.known(key) is .Some(at) { return at }
+    check_size(part.width, part.height)?
+    let (width, height, data) = decoded(session.file(b.file)?)?
+    let own: Vec<u8> = Vec.filled(part.width.to_u64() * part.height.to_u64() * 4, 0)
+    for y in 0..part.height.to_u64() {
+        for x in 0..part.width.to_u64() {
+            let (px, py) = (part.x.to_i64() + x.to_i64(), part.y.to_i64() + y.to_i64())
+            if px < 0 || py < 0 || px >= width.to_i64() || py >= height.to_i64() { continue }
+            let from = (py.to_u64() * width.to_u64() + px.to_u64()) * 4
+            for i in 0..4u64 { own[(y * part.width.to_u64() + x) * 4 + i] = data[from + i] }
+        }
+    }
+    r.keep_pixels(key, Pixels { x: 0, y: 0, width: part.width, height: part.height }, premultiplied(part.width, part.height, own))
+}
+
+/// The picture of the layer or block part `id`; `None` when it paints nothing.
+priv fn Renderer.tiles(mut r: Renderer, session: scene.Session, id: scene.Id, format: scene.PixelFormat) -> Option<u64> needs { native.C } fails { scene.Error } {
+    let held = session.project.tiles.get_view(id)?
+    let at = held.keys()
+    at.sort()
+    let parts: Vec<str> = [if format is .Rgba8 { "rgba" } else { "gray" }]
+    for (x, y) in at { if held.get_cloned((x, y)) is .Some(hash) { parts.push("$x $y $hash") } }
+    let key = hashed(parts)
+    if r.known(key) is .Some(at) { return .Some(at) }
+    let .Some((own, level)) = assembled(session, id, format)? else { return .None }
+    .Some(r.keep_pixels(key, own, level))
+}

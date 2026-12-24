@@ -191,6 +191,17 @@ pub fn Font.shape(f: Font, text: str, way: Way, script: Tag, feature: Option<Tag
     out
 }
 
+/// A colour glyph drawn at `size` pixels an em, placed from its origin with y down, with premultiplied alpha.
+pub struct Picture { pub x: i32, pub y: i32, pub width: u32, pub height: u32, pub pixels: Vec<u8> }
+
+/// `None` for a glyph without colours of its own.
+pub fn Font.picture(f: Font, glyph: u32, size: f32) -> Option<Picture> needs { C } fails { Failed } {
+    let r = taken(C.font_picture(f.handle, glyph, size))?
+    if !r.more() { return .None }
+    let (x, y, width, height) = (r.i32(), r.i32(), r.u32(), r.u32())
+    .Some(Picture { x, y, width, height, pixels: r.bytes[16..r.bytes.len()].to_vec() })
+}
+
 /// A glyph's outline, with y up from the baseline.
 pub fn Font.outline(f: Font, glyph: u32) -> geom.Path needs { C } fails { Failed } {
     let r = taken(C.font_outline(f.handle, glyph))?

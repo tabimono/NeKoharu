@@ -1,0 +1,123 @@
+/// A layer's pixels at full size and at halved levels, so a view samples the level its scale needs; and the size every
+/// surface drawn or decoded is held to.
+namespace page
+
+/// The smallest level kept: a view zoomed out further samples it.
+const SMALLEST: u32 = 512
+
+/// Fails for an empty surface, one longer than 32768 pixels, or one of more than a gigabyte of RGBA.
+fn check_size(width: u32, height: u32) fails { scene.Error } {
+    if width == 0 || height == 0 || width > 32768 || height > 32768 || width.to_u64() * height.to_u64() > 1 << 28 {
+        fail scene.Error.Rejected("a $width×$height surface is past the renderer's limits")
+    }
+}
+
+/// Pixels with premultiplied alpha, in rows.
+struct Level { width: u32, height: u32, data: Vec<u8> }
+
+/// A layer's pixels, placed at (x, y) in its own pixel space.
+@derive(Copy) struct Pixels {
+    x: i32
+    y: i32
+    width: u32
+    height: u32
+}
+
+fn Pixels.bounds(p: Pixels) -> geom.Rect { geom.Rect.sized(p.x.to_f64(), p.y.to_f64(), p.width.to_f64(), p.height.to_f64()) }
+
+/// `data`, straight-alpha RGBA, premultiplied.
+fn premultiplied(width: u32, height: u32, move data: Vec<u8>) -> Level {
+    let at: u64 = 3
+    while at < data.len() {
+        let a = data[at].to_u32()
+        if a < 255 { for i in at - 3..at { data[i] = ((data[i].to_u32() * a + 127) / 255).to_u8() } }
+        at += 4
+    }
+    Level { width, height, data }
+}
+
+/// Half a level, averaging each 2×2 block. An odd side rounds up, repeating its last column or row: a level draws at exactly
+/// half the scale of the one before, so it reaches past the image, whose own rectangle limits what draws.
+priv fn half(p: Level) -> Level {
+    let (width, height) = (p.width.to_u64(), p.height.to_u64())
+    let (w, h) = ((width + 1) / 2, (height + 1) / 2)
+    let data: Vec<u8> = Vec.filled(w * h * 4, 0)
+    for y in 0..h {
+        let (upper, lower) = (2 * y * width * 4, std.num.min(2 * y + 1, height - 1) * width * 4)
+        for x in 0..w {
+            let (left, right) = (2 * x * 4, std.num.min(2 * x + 1, width - 1) * 4)
+            for i in 0..4 {
+                let sum = p.data[upper + left + i].to_u32() + p.data[upper + right + i].to_u32() + p.data[lower + left + i].to_u32() + p.data[lower + right + i].to_u32()
+                data[(y * w + x) * 4 + i] = (sum / 4).to_u8()
+            }
+        }
+    }
+    Level { width: w.to_u32(), height: h.to_u32(), data }
+}
+
+/// Which level draws at `scale` output pixels a layer pixel, the smallest at or above it with no side past `largest`; the
+/// levels to it are made.
+fn Kept.level(mut p: Kept, scale: f64, largest: u32) -> u64 {
+    let shown = scale
+    let side = std.num.max(p.levels[0].width, p.levels[0].height)
+    let index: u64 = 0
+    // Each level shrinks a side past the last kept once more at most.
+    while side > largest || (side > SMALLEST && shown * 2.0 <= 1.0) {
+        index += 1
+        side = (side + 1) / 2
+        shown *= 2.0
+    }
+    while p.levels.len() <= index { p.levels.push(half(p.levels[p.levels.len() - 1])) }
+    while p.textures.len() <= index { p.textures.push(.None) }
+    index
+}
+
+/// The tiles of `picture` as one image, cropped to its painted pixels; a grey one becomes alpha under white. `None` when
+/// they paint nothing.
+fn assembled(session: scene.Session, picture: scene.Id, format: scene.PixelFormat) -> Option<(Pixels, Level)> needs { native.C } fails { scene.Error } {
+    let side = scene.TILE.to_i64()
+    let .Some(held) = session.project.tiles.get_view(picture) else { return .None }
+    let (left, top, right, bottom) = (std.i64.MAX, std.i64.MAX, std.i64.MIN, std.i64.MIN)
+    let tiles: Vec<scene.Tile> = []
+    let n = format.bytes()
+    for (x, y) in held.keys() {
+        let .Some(tile) = session.tile(picture, format, x, y)? else { continue }
+        let (tx, ty) = (x.to_i64() * side, y.to_i64() * side)
+        for row in 0..64u64 { for column in 0..64u64 {
+            if tile.pixels[(row * 64 + column) * n + n - 1] == 0 { continue }
+            let (px, py) = (tx + column.to_i64(), ty + row.to_i64())
+            left = std.num.min(left, px)
+            top = std.num.min(top, py)
+            right = std.num.max(right, px + 1)
+            bottom = std.num.max(bottom, py + 1)
+        } }
+        tiles.push(tile)
+    }
+    if left >= right { return .None }
+    if right - left > 32768 || bottom - top > 32768 { fail scene.Error.Rejected("a picture's tiles are spread past the renderer's limits") }
+    let (width, height) = ((right - left).to_u32(), (bottom - top).to_u32())
+    check_size(width, height)?
+    let data: Vec<u8> = Vec.filled(width.to_u64() * height.to_u64() * 4, 0)
+    for tile in tiles {
+        let (tx, ty) = (tile.x.to_i64() * side, tile.y.to_i64() * side)
+        let (x0, x1) = (std.num.max(tx, left), std.num.min(tx + side, right))
+        for y in std.num.max(ty, top)..std.num.min(ty + side, bottom) {
+            for x in x0..x1 {
+                let from = ((y - ty) * side + x - tx).to_u64() * n
+                let to = ((y - top) * (right - left) + x - left).to_u64() * 4
+                if n == 4 { for i in 0..4u64 { data[to + i] = tile.pixels[from + i] } } else { for i in 0..3u64 { data[to + i] = 255 } 
+                    data[to + 3] = tile.pixels[from] }
+            }
+        }
+    }
+    .Some((Pixels { x: left.to_i32(), y: top.to_i32(), width, height }, premultiplied(width, height, data)))
+}
+
+/// An imported file's pixels, straight-alpha RGBA, its size checked before any is decoded.
+fn decoded(bytes: Vec<u8>) -> (u32, u32, Vec<u8>) fails { scene.Error } {
+    let caps = image.Caps { max_pixels: 1 << 28 }
+    let head = try { image.inspect(bytes, caps)? } catch { _ => fail scene.Error.Rejected("not a supported image") }
+    check_size(head.w, head.h)?
+    let own = try { image.decode(bytes, caps)? } catch { _ => fail scene.Error.Rejected("not a supported image") }
+    (own.w, own.h, move own.pixels)
+}

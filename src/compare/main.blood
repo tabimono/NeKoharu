@@ -30,8 +30,52 @@ priv fn compare(dir: str) needs { native.C, std.sys.Fs, std.sys.Stdio } fails { 
         }
     }
     std.sys.Stdio.write_out("$same of ${session.project.order.len()} pages match, $tiles tiles read\n") ?? ()
+    draws(session, dir)?
     let golden = read("$dir/layout.jsonl")?
     try { layouts(session.project, golden)? } catch { e => std.sys.Stdio.eprintln("$e") }
+}
+
+/// Each page drawn, how far it is from the reference's, and both side by side with their difference in `out`.
+priv fn draws(session: scene.Session, dir: str) needs { native.C, std.sys.Fs, std.sys.Stdio } fails { scene.Error } {
+    let .Some(gpu) = native.Gpu.open(0) else {
+        std.sys.Stdio.eprintln("no GPU")
+        return
+    }
+    let r = try { page.Renderer.new(gpu)? } catch { e => fail scene.Error.Io("$e") }
+    for i in 0..session.project.order.len() {
+        let .Some(golden) = (try std.sys.Fs.read("$dir/page$i.png")).ok() else { continue }
+        let want = try { image.decode(golden, image.Caps {})? } catch { _ => continue }
+        let drawn = try {
+            let frame = r.frame(session, session.project.order[i])?
+            r.draw(frame, geom.Affine {}, 0, want.w, want.h, scene.Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })?
+            r.read(0)?
+        } catch {
+            native.Failed { message, .. } => fail scene.Error.Io("page $i: $message")
+            _ => fail scene.Error.Io("page $i isn't drawn")
+        }
+        let (off, most): (u64, u32) = (0, 0)
+        for at in 0..want.w.to_u64() * want.h.to_u64() {
+            let a = want.pixels[at * 4 + 3].to_u32()
+            let far: u32 = 0
+            for c in 0..4u64 {
+                let own = drawn[at * 4 + c].to_u32()
+                let its = if c == 3 { a } else { (want.pixels[at * 4 + c].to_u32() * a + 127) / 255 }
+                far = std.num.max(far, if own > its { own - its } else { its - own })
+            }
+            most = std.num.max(most, far)
+            if far > 32 { off += 1 }
+        }
+        std.sys.Stdio.write_out("page $i: $off pixels differ by more than 32, $most at most\n") ?? ()
+        for at in 0..want.w.to_u64() * want.h.to_u64() {
+            // Over white, as a viewer shows them.
+            let rest = 255 - drawn[at * 4 + 3]
+            for c in 0..3u64 { drawn[at * 4 + c] = drawn[at * 4 + c] + std.num.min(rest, 255 - drawn[at * 4 + c]) }
+            drawn[at * 4 + 3] = 255
+        }
+        let png = try { image.png_encode(image.Image { w: want.w, h: want.h, pixels: drawn })? } catch { _ => continue }
+        std.sys.Fs.write("out/page$i.png", png) ?? ()
+    }
+    r.close()
 }
 
 /// A run as the reference writes it.
