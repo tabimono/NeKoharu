@@ -1,0 +1,17 @@
+namespace geom
+
+test "path data round trips and curves are boxed tightly" {
+    let p = Path.from_svg("M10 10 h20 v20 q-10,10 -20,0 z")?
+    assert p.to_svg() == "M10,10 L30,10 L30,30 Q20,40 10,30 Z"
+    assert p.bounds() == Rect { x0: 10.0, y0: 10.0, x1: 30.0, y1: 35.0 }
+    let circle = Path.from_svg("M0 5 A5 5 0 1 1 10 5 A5 5 0 1 1 0 5Z")?
+    let b = circle.bounds()
+    assert b.x0.abs() < 0.01 && b.y0.abs() < 0.01 && (b.y1 - 10.0).abs() < 0.01
+    for line in circle.flatten(0.01) { for q in line { assert (q.to(Point { x: 5.0, y: 5.0 }).length() - 5.0).abs() < 0.02 } }
+}
+
+test "a map after its inverse changes nothing" {
+    let m = Affine.rotate(0.3).after(Affine.scale(2.0, 3.0)).after(Affine.translate(5.0, 7.0))
+    let p = m.after(m.inverse()).map(Point { x: 3.0, y: 4.0 })
+    assert (p.x - 3.0).abs() < 0.000001 && (p.y - 4.0).abs() < 0.000001
+}

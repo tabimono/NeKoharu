@@ -1,0 +1,9 @@
+/// Points, boxes, maps, and vector paths, in the terms of kurbo, which the project format was made with.
+Package {
+    name: "geom"
+    caps: []
+    batches: [
+        Batch { name: "geom", include: ["src/geom/*.blood"], exclude: ["src/geom/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["src/geom/*_tests.blood"] }
+    ]
+}

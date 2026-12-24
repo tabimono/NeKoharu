@@ -1,0 +1,297 @@
+/// Vector paths, and SVG path data as kurbo reads it.
+namespace geom
+
+@derive(Copy, Eq, Show) pub enum El {
+    Move(Point)
+    Line(Point)
+    Quad(Point, Point)
+    Cubic(Point, Point, Point)
+    Close
+}
+
+@derive(Eq, Show) pub struct Path { pub els: Vec<El> = [] }
+
+pub fn Path.rect(r: Rect) -> Path {
+    let c = r.corners()
+    Path { els: [.Move(c[0]), .Line(c[1]), .Line(c[2]), .Line(c[3]), .Close] }
+}
+
+pub fn Path.map(p: Path, m: Affine) -> Path {
+    Path { els: [match el {
+        .Move(a) => .Move(m.map(a))
+        .Line(a) => .Line(m.map(a))
+        .Quad(a, b) => .Quad(m.map(a), m.map(b))
+        .Cubic(a, b, c) => .Cubic(m.map(a), m.map(b), m.map(c))
+        .Close => El.Close
+    } for el in p.els] }
+}
+
+priv struct Reader { at: u64 = 0 }
+
+priv fn skip(src: [u8], mut r: Reader) {
+    while r.at < src.len() && (src[r.at] == ' ' || src[r.at] == ',' || src[r.at] == '\n' || src[r.at] == '\t' || src[r.at] == '\r') { r.at += 1 }
+}
+
+priv fn number(src: [u8], mut r: Reader) -> f64 fails { std.Malformed } {
+    skip(src, mut r)
+    let from = r.at
+    if r.at < src.len() && (src[r.at] == '-' || src[r.at] == '+') { r.at += 1 }
+    let dot = false
+    while r.at < src.len() && (std.text.is_ascii_digit(src[r.at]) || (src[r.at] == '.' && !dot)) {
+        dot = dot || src[r.at] == '.'
+        r.at += 1
+    }
+    if r.at < src.len() && (src[r.at] == 'e' || src[r.at] == 'E') {
+        r.at += 1
+        if r.at < src.len() && (src[r.at] == '-' || src[r.at] == '+') { r.at += 1 }
+        while r.at < src.len() && std.text.is_ascii_digit(src[r.at]) { r.at += 1 }
+    }
+    let begin = if from < r.at && src[from] == '+' { from + 1 } else { from }
+    std.num.parse_f64_bytes(src[begin..r.at])?
+}
+
+priv fn flag(src: [u8], mut r: Reader) -> bool fails { std.Malformed } {
+    skip(src, mut r)
+    if r.at >= src.len() || (src[r.at] != '0' && src[r.at] != '1') { fail std.Malformed { at: r.at } }
+    r.at += 1
+    src[r.at - 1] == '1'
+}
+
+/// An SVG arc as cubics, by the specification's change to a centre.
+priv fn arc(mut out: Vec<El>, from: Point, rx0: f64, ry0: f64, turn: f64, large: bool, sweep: bool, to: Point) {
+    let (rx, ry) = (rx0.abs(), ry0.abs())
+    if from == to { return }
+    if rx <= 0.00001 || ry <= 0.00001 {
+        out.push(.Line(to))
+        return
+    }
+    let phi = turn * std.f64.PI / 180.0
+    let (s, c) = (phi.sin(), phi.cos())
+    let (hx, hy) = ((from.x - to.x) / 2.0, (from.y - to.y) / 2.0)
+    let (x, y) = (c * hx + s * hy, c * hy - s * hx)
+    let over = x * x / (rx * rx) + y * y / (ry * ry)
+    if over > 1.0 {
+        rx = rx * over.sqrt()
+        ry = ry * over.sqrt()
+    }
+    let below = rx * rx * y * y + ry * ry * x * x
+    let k = ((rx * rx * ry * ry - below) / below).max(0.0).sqrt() * (if large == sweep { -1.0 } else { 1.0 })
+    let (cx, cy) = (k * rx * y / ry, 0.0 - k * ry * x / rx)
+    let start = ((y - cy) / ry).atan2((x - cx) / rx)
+    let end = ((0.0 - y - cy) / ry).atan2((0.0 - x - cx) / rx)
+    let full = 2.0 * std.f64.PI
+    let span = end - start
+    if sweep && span < 0.0 { span += full }
+    if !sweep && span > 0.0 { span -= full }
+    let steps = (span.abs() / (std.f64.PI / 2.0) - 0.000000001).ceil().max(1.0)
+    let step = span / steps
+    let arm = 4.0 / 3.0 * (step / 4.0).tan()
+    let centre = Point { x: c * cx - s * cy + (from.x + to.x) / 2.0, y: s * cx + c * cy + (from.y + to.y) / 2.0 }
+    let onto = Affine { a: c * rx, b: s * rx, c: 0.0 - s * ry, d: c * ry, e: centre.x, f: centre.y }
+    for i in 0..steps.to_u64() {
+        let a = start + step * i.to_f64()
+        let b = a + step
+        let p = onto.map(Point { x: a.cos() - arm * a.sin(), y: a.sin() + arm * a.cos() })
+        let q = onto.map(Point { x: b.cos() + arm * b.sin(), y: b.sin() - arm * b.cos() })
+        let end_point = if i + 1 == steps.to_u64() { to } else { onto.map(Point { x: b.cos(), y: b.sin() }) }
+        out.push(.Cubic(p, q, end_point))
+    }
+}
+
+/// The path `text` spells as SVG path data.
+pub fn Path.from_svg(text: str) -> Path fails { std.Malformed } {
+    let src: [u8] = text
+    let r = Reader {}
+    let out: Vec<El> = []
+    let zero = Point { x: 0.0, y: 0.0 }
+    let (at, start, control) = (zero, zero, zero)
+    let (command, last): (u8, u8) = (0, 0)
+    loop {
+        skip(src, mut r)
+        if r.at >= src.len() { break }
+        if std.text.is_ascii_alpha(src[r.at]) {
+            command = src[r.at]
+            r.at += 1
+        } else if command == 0 || command == 'z' || command == 'Z' { fail std.Malformed { at: r.at } }
+        if out.len() == 0 && command != 'M' && command != 'm' { fail std.Malformed { at: r.at } }
+        let relative = std.text.is_ascii_lower(command)
+        let from = if relative { at } else { zero }
+        let kind = std.text.ascii_upper(command)
+        match kind {
+            'M' => {
+                at = from.plus(Point { x: number(src, mut r)?, y: number(src, mut r)? })
+                start = at
+                out.push(.Move(at))
+                command = if relative { 'l' } else { 'L' }
+            }
+            'L' => {
+                at = from.plus(Point { x: number(src, mut r)?, y: number(src, mut r)? })
+                out.push(.Line(at))
+            }
+            'H' => {
+                at = Point { x: from.x + number(src, mut r)?, y: at.y }
+                out.push(.Line(at))
+            }
+            'V' => {
+                at = Point { x: at.x, y: from.y + number(src, mut r)? }
+                out.push(.Line(at))
+            }
+            'C' | 'S' => {
+                let a = if kind == 'C' { from.plus(Point { x: number(src, mut r)?, y: number(src, mut r)? }) }
+                    else if last == 'C' || last == 'S' { at.plus(control.to(at)) } else { at }
+                let b = from.plus(Point { x: number(src, mut r)?, y: number(src, mut r)? })
+                at = from.plus(Point { x: number(src, mut r)?, y: number(src, mut r)? })
+                control = b
+                out.push(.Cubic(a, b, at))
+            }
+            'Q' | 'T' => {
+                let a = if kind == 'Q' { from.plus(Point { x: number(src, mut r)?, y: number(src, mut r)? }) }
+                    else if last == 'Q' || last == 'T' { at.plus(control.to(at)) } else { at }
+                at = from.plus(Point { x: number(src, mut r)?, y: number(src, mut r)? })
+                control = a
+                out.push(.Quad(a, at))
+            }
+            'A' => {
+                let (rx, ry, turn) = (number(src, mut r)?, number(src, mut r)?, number(src, mut r)?)
+                let (large, sweep) = (flag(src, mut r)?, flag(src, mut r)?)
+                let to = from.plus(Point { x: number(src, mut r)?, y: number(src, mut r)? })
+                arc(mut out, at, rx, ry, turn, large, sweep, to)
+                at = to
+            }
+            'Z' => {
+                out.push(.Close)
+                at = start
+            }
+            _ => fail std.Malformed { at: r.at }
+        }
+        last = kind
+    }
+    Path { els: out }
+}
+
+/// `p` as SVG path data, as kurbo writes it.
+pub fn Path.to_svg(p: Path) -> str {
+    let s = ""
+    let put: u64 = 0
+    for el in p.els {
+        if put > 0 { s.push(" ") }
+        put += 1
+        match el {
+            .Move(a) => s.push("M${show(a)}")
+            .Line(a) => s.push("L${show(a)}")
+            .Quad(a, b) => s.push("Q${show(a)} ${show(b)}")
+            .Cubic(a, b, c) => s.push("C${show(a)} ${show(b)} ${show(c)}")
+            .Close => s.push("Z")
+        }
+    }
+    s
+}
+
+priv fn show(p: Point) -> str {
+    let s = ""
+    std.text.push_f64_shortest_compact(mut s, p.x)
+    s.push(",")
+    std.text.push_f64_shortest_compact(mut s, p.y)
+    s
+}
+
+/// Where a cubic's one coordinate stops moving, inside it.
+priv fn turns(a: f64, b: f64, c: f64, d: f64) -> Vec<f64> {
+    let (i, j, k) = (b - a, c - b, d - c)
+    let (p, q, r) = (i - 2.0 * j + k, 2.0 * (j - i), i)
+    let out: Vec<f64> = []
+    if p.abs() < 0.000000000001 {
+        if q != 0.0 { out.push((0.0 - r) / q) }
+    } else {
+        let under = q * q - 4.0 * p * r
+        if under >= 0.0 {
+            out.push((0.0 - q + under.sqrt()) / (2.0 * p))
+            out.push((0.0 - q - under.sqrt()) / (2.0 * p))
+        }
+    }
+    out.retain { t => t > 0.0 && t < 1.0 }
+    out
+}
+
+pub fn quad_at(a: Point, b: Point, c: Point, t: f64) -> Point { a.lerp(b, t).lerp(b.lerp(c, t), t) }
+pub fn cubic_at(a: Point, b: Point, c: Point, d: Point, t: f64) -> Point {
+    quad_at(a, b, c, t).lerp(quad_at(b, c, d, t), t)
+}
+
+/// The smallest box around the path itself, not its handles.
+pub fn Path.bounds(p: Path) -> Rect {
+    let (at, start) = (Point { x: 0.0, y: 0.0 }, Point { x: 0.0, y: 0.0 })
+    let box: Option<Rect> = .None
+    for el in p.els {
+        let (to, tops): (Point, Vec<Point>) = match el {
+            .Move(a) => {
+                at = a
+                start = a
+                continue
+            }
+            .Line(a) => (a, [])
+            .Close => (start, [])
+            .Quad(b, c) => {
+                let c1 = at.lerp(b, 2.0 / 3.0)
+                let c2 = c.lerp(b, 2.0 / 3.0)
+                let ts = turns(at.x, c1.x, c2.x, c.x)
+                ts.append_move(turns(at.y, c1.y, c2.y, c.y))
+                (c, [quad_at(at, b, c, t) for t in ts])
+            }
+            .Cubic(b, c, d) => {
+                let ts = turns(at.x, b.x, c.x, d.x)
+                ts.append_move(turns(at.y, b.y, c.y, d.y))
+                (d, [cubic_at(at, b, c, d, t) for t in ts])
+            }
+        }
+        let r = (if box is .Some(have) { have.with(at) } else { Rect.of(at, at) }).with(to)
+        for top in tops { r = r.with(top) }
+        box = .Some(r)
+        at = to
+    }
+    box ?? Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+}
+
+/// The path as lines no further than `tolerance` from it, one list of points for each part.
+pub fn Path.flatten(p: Path, tolerance: f64) -> Vec<Vec<Point>> {
+    let out: Vec<Vec<Point>> = []
+    let line: Vec<Point> = []
+    let at = Point { x: 0.0, y: 0.0 }
+    for el in p.els {
+        match el {
+            .Move(a) => {
+                if line.len() > 1 { out.push(std.mem.replace(mut line, [])) } else { line.clear() }
+                line.push(a)
+                at = a
+            }
+            .Line(a) => {
+                line.push(a)
+                at = a
+            }
+            .Quad(b, c) => {
+                let bend = at.lerp(c, 0.5).to(b).length()
+                let n = (bend / (2.0 * tolerance)).sqrt().ceil().max(1.0).to_u64()
+                for i in 1..n + 1 { line.push(quad_at(at, b, c, i.to_f64() / n.to_f64())) }
+                at = c
+            }
+            .Cubic(b, c, d) => {
+                let u = Point { x: at.x - 2.0 * b.x + c.x, y: at.y - 2.0 * b.y + c.y }.length()
+                let v = Point { x: b.x - 2.0 * c.x + d.x, y: b.y - 2.0 * c.y + d.y }.length()
+                let n = (u.max(v) * 0.75 / tolerance).sqrt().ceil().max(1.0).to_u64()
+                for i in 1..n + 1 { line.push(cubic_at(at, b, c, d, i.to_f64() / n.to_f64())) }
+                at = d
+            }
+            .Close => {
+                if line.len() > 0 {
+                    let first = line[0]
+                    if at != first { line.push(first) }
+                    out.push(std.mem.replace(mut line, []))
+                    line.push(first)
+                    at = first
+                }
+            }
+        }
+    }
+    if line.len() > 1 { out.push(move line) }
+    out
+}

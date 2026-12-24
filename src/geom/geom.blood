@@ -1,0 +1,76 @@
+namespace geom
+
+@derive(Copy, Eq, Show) pub struct Point { pub x: f64, pub y: f64 }
+
+pub fn Point.to(a: Point, b: Point) -> Point { Point { x: b.x - a.x, y: b.y - a.y } }
+pub fn Point.plus(a: Point, b: Point) -> Point { Point { x: a.x + b.x, y: a.y + b.y } }
+pub fn Point.times(a: Point, k: f64) -> Point { Point { x: a.x * k, y: a.y * k } }
+pub fn Point.cross(a: Point, b: Point) -> f64 { a.x * b.y - a.y * b.x }
+pub fn Point.length(a: Point) -> f64 { (a.x * a.x + a.y * a.y).sqrt() }
+pub fn Point.lerp(a: Point, b: Point, t: f64) -> Point { Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t } }
+
+@derive(Copy, Eq, Show) pub struct Rect { pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64 }
+
+pub fn Rect.of(a: Point, b: Point) -> Rect {
+    Rect { x0: a.x.min(b.x), y0: a.y.min(b.y), x1: a.x.max(b.x), y1: a.y.max(b.y) }
+}
+pub fn Rect.sized(x: f64, y: f64, width: f64, height: f64) -> Rect { Rect { x0: x, y0: y, x1: x + width, y1: y + height } }
+pub fn Rect.width(r: Rect) -> f64 { r.x1 - r.x0 }
+pub fn Rect.height(r: Rect) -> f64 { r.y1 - r.y0 }
+pub fn Rect.center(r: Rect) -> Point { Point { x: (r.x0 + r.x1) / 2.0, y: (r.y0 + r.y1) / 2.0 } }
+pub fn Rect.is_empty(r: Rect) -> bool { r.x1 <= r.x0 || r.y1 <= r.y0 }
+pub fn Rect.with(r: Rect, p: Point) -> Rect {
+    Rect { x0: r.x0.min(p.x), y0: r.y0.min(p.y), x1: r.x1.max(p.x), y1: r.y1.max(p.y) }
+}
+pub fn Rect.union(a: Rect, b: Rect) -> Rect {
+    Rect { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) }
+}
+pub fn Rect.intersect(a: Rect, b: Rect) -> Rect {
+    let x0 = a.x0.max(b.x0)
+    let y0 = a.y0.max(b.y0)
+    Rect { x0, y0, x1: a.x1.min(b.x1).max(x0), y1: a.y1.min(b.y1).max(y0) }
+}
+pub fn Rect.inflate(r: Rect, x: f64, y: f64) -> Rect { Rect { x0: r.x0 - x, y0: r.y0 - y, x1: r.x1 + x, y1: r.y1 + y } }
+pub fn Rect.contains(r: Rect, p: Point) -> bool { p.x >= r.x0 && p.x < r.x1 && p.y >= r.y0 && p.y < r.y1 }
+pub fn Rect.corners(r: Rect) -> [Point; 4] {
+    [Point { x: r.x0, y: r.y0 }, Point { x: r.x1, y: r.y0 }, Point { x: r.x1, y: r.y1 }, Point { x: r.x0, y: r.y1 }]
+}
+
+/// Takes `(x, y)` to `(a x + c y + e, b x + d y + f)`, as SVG's `matrix`.
+@derive(Copy, Eq, Show) pub struct Affine { pub a: f64 = 1.0, pub b: f64 = 0.0, pub c: f64 = 0.0, pub d: f64 = 1.0, pub e: f64 = 0.0, pub f: f64 = 0.0 }
+
+pub fn Affine.translate(x: f64, y: f64) -> Affine { Affine { e: x, f: y } }
+pub fn Affine.scale(x: f64, y: f64) -> Affine { Affine { a: x, d: y } }
+/// Clockwise by `angle` radians where y points down.
+pub fn Affine.rotate(angle: f64) -> Affine {
+    let (s, c) = (angle.sin(), angle.cos())
+    Affine { a: c, b: s, c: -s, d: c }
+}
+/// `m` after `n`.
+pub fn Affine.after(m: Affine, n: Affine) -> Affine {
+    Affine {
+        a: m.a * n.a + m.c * n.b
+        b: m.b * n.a + m.d * n.b
+        c: m.a * n.c + m.c * n.d
+        d: m.b * n.c + m.d * n.d
+        e: m.a * n.e + m.c * n.f + m.e
+        f: m.b * n.e + m.d * n.f + m.f
+    }
+}
+pub fn Affine.map(m: Affine, p: Point) -> Point { Point { x: m.a * p.x + m.c * p.y + m.e, y: m.b * p.x + m.d * p.y + m.f } }
+pub fn Affine.determinant(m: Affine) -> f64 { m.a * m.d - m.b * m.c }
+pub fn Affine.inverse(m: Affine) -> Affine {
+    let k = 1.0 / m.determinant()
+    Affine {
+        a: k * m.d
+        b: 0.0 - k * m.b
+        c: 0.0 - k * m.c
+        d: k * m.a
+        e: k * (m.c * m.f - m.d * m.e)
+        f: k * (m.b * m.e - m.a * m.f)
+    }
+}
+pub fn Affine.map_rect(m: Affine, r: Rect) -> Rect {
+    let c = r.corners()
+    Rect.of(m.map(c[0]), m.map(c[1])).with(m.map(c[2])).with(m.map(c[3]))
+}
