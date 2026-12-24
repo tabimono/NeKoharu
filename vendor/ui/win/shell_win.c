@@ -2406,6 +2406,8 @@ uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
         case UI_CURSOR_POINTER:   win_kind = UI_WIN_CURSOR_HAND; break;
         case UI_CURSOR_TEXT:      win_kind = UI_WIN_CURSOR_IBEAM; break;
         case UI_CURSOR_RESIZE_EW: win_kind = UI_WIN_CURSOR_SIZE_WE; break;
+        case UI_CURSOR_GRAB:
+        case UI_CURSOR_GRABBING:  win_kind = UI_WIN_CURSOR_HAND; break;
         case UI_CURSOR_RESIZE_NS: win_kind = UI_WIN_CURSOR_SIZE_NS; break;
         default:                  return 0uLL;
     }

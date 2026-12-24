@@ -52,7 +52,7 @@ priv enum RunStage {
 /// Drives the standard desktop event loop (`poll_inputs` -> `step_host` -> `present`) as a
 /// sans-I/O state machine so `Window.run_with` and `ui.run` each keep a single `draw` and `on`
 /// call site when spliced inline.
-struct RunDriver {
+pub struct RunDriver {
     ev: buf<HostEvent>
     route: RouteDriver = RouteDriver.idle()
     step_ctx: ui.StepCtx = ui.StepCtx {}
@@ -133,7 +133,7 @@ fn RunDriver.begin_measured<Msg: std.Clone>(mut sh: ui.Window, mut w: ui.Scene<M
     run_advance(move d, mut sh, mut w, wait_ms, true)
 }
 
-fn RunDriver.begin<Msg: std.Clone>(mut sh: ui.Window, mut w: ui.Scene<Msg>, wait_ms: u64) -> (RunDriver, Pump<Msg>) needs { ui.WindowHost } {
+pub fn RunDriver.begin<Msg: std.Clone>(mut sh: ui.Window, mut w: ui.Scene<Msg>, wait_ms: u64) -> (RunDriver, Pump<Msg>) needs { ui.WindowHost } {
     provide { LiveMeasureTextHost } { RunDriver.begin_measured(mut sh, mut w, wait_ms) }
 }
 
@@ -167,7 +167,7 @@ fn RunDriver.after_draw_measured<Msg: std.Clone>(move d: RunDriver, mut sh: ui.W
     }
 }
 
-fn RunDriver.after_draw<Msg: std.Clone>(move d: RunDriver, mut sh: ui.Window, mut w: ui.Scene<Msg>, wait_ms: u64) -> (RunDriver, Pump<Msg>) needs { ui.WindowHost } {
+pub fn RunDriver.after_draw<Msg: std.Clone>(move d: RunDriver, mut sh: ui.Window, mut w: ui.Scene<Msg>, wait_ms: u64) -> (RunDriver, Pump<Msg>) needs { ui.WindowHost } {
     provide { LiveMeasureTextHost } { RunDriver.after_draw_measured(move d, mut sh, mut w, wait_ms) }
 }
 
@@ -209,43 +209,6 @@ pub fn Window.run_with<S, Msg: std.Clone + std.Storable>(
         match move pump {
             .Done => break
             .Draw => {
-                draw(state, mut w.draft)
-                let (next_d, next_p) = ui.engine.RunDriver.after_draw(move drv, mut sh, mut w, wait_ms)
-                drv = move next_d
-                pump = move next_p
-            }
-            .On { msg } => {
-                let sink = dispatch_prepare(mut w)
-                let sink2 = on(mut state, move msg, move sink)
-                dispatch_commit(mut w, move sink2)
-                pump = .Draw
-            }
-        }
-    }
-    done = true
-}
-
-/// `Window.run_with` for a scene that shows its own textures: `paint` runs before each `draw`, with
-/// the window at hand to bind external slots.
-@inline
-pub fn Window.run_painted<S, Msg: std.Clone + std.Storable>(
-    mut sh: ui.Window,
-    mut w: ui.Scene<Msg>,
-    mut state: S,
-    wait_ms: u64,
-    paint: |mut S, mut ui.Window| -> (),
-    draw: |S, mut ui.View<Msg>| -> () from { draw },
-    on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },
-) needs { ui.WindowHost } {
-    if !sh.is_open() { return }
-    let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut w, wait_ms)
-    let done = false
-    defer { if !done { drv.abort(mut w) } }
-    loop {
-        match move pump {
-            .Done => break
-            .Draw => {
-                paint(mut state, mut sh)
                 draw(state, mut w.draft)
                 let (next_d, next_p) = ui.engine.RunDriver.after_draw(move drv, mut sh, mut w, wait_ms)
                 drv = move next_d

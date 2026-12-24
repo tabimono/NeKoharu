@@ -185,6 +185,21 @@ float          ui_text_measure(UiText *t, float scale, const uint8_t *text, uint
 // out[0..4] = ascent, descent (positive), leading, cap height in points.
 bool           ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]);
 
+// A face with a character the run's and the fallback lack, or UI_NO_HELPER, and its file.
+#define UI_NO_HELPER UINT32_MAX
+uint32_t       ui_helper_face(uint32_t ch);
+const char    *ui_helper_file(uint32_t helper, int *index);
+
+// Shapes a line, each character in the first face that has it: 'font' answers face 0 (the run's), 1 (the fallback, or
+// NULL) and 2 + a helper, and 'put' takes the glyphs of each piece in the order they are drawn.
+struct hb_font_t;
+struct hb_buffer_t;
+struct hb_glyph_info_t;
+struct hb_glyph_position_t;
+typedef struct hb_font_t *(*UiFontOf)(void *ctx, uint32_t which);
+typedef void (*UiShaped)(void *ctx, uint32_t which, const struct hb_glyph_info_t *info, const struct hb_glyph_position_t *pos, unsigned int n);
+void           ui_shape_mixed(struct hb_buffer_t *buf, const uint8_t *s, uint32_t len, void *ctx, UiFontOf font, UiShaped put);
+
 // The surface the renderer presents to: none (headless, an offscreen target), a Wayland
 // wl_surface, or an X11 window.
 typedef enum { UI_SURFACE_HEADLESS = 0, UI_SURFACE_WAYLAND = 1, UI_SURFACE_XCB = 2 } UiSurfaceKind;

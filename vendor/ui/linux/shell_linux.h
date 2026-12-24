@@ -11,6 +11,8 @@
 #include "third_party/xdg-shell-client-protocol.h"
 #include "third_party/xdg-decoration-unstable-v1-client-protocol.h"
 #include "third_party/cursor-shape-v1-client-protocol.h"
+#include "third_party/viewporter-client-protocol.h"
+#include "third_party/fractional-scale-v1-client-protocol.h"
 #if UI_LINUX_HAS_TEXT_INPUT
 #include "third_party/text-input-unstable-v3-client-protocol.h"
 #endif
@@ -78,6 +80,7 @@
 #define EV_BLUR   12u
 #define EV_FOCUS  13u
 #define EV_MODS   14u
+#define EV_KEY_UP 18u
 
 // HostEvent.mods, as the Mac host sends them.
 #define MOD_PRIMARY 1u
@@ -145,6 +148,11 @@ typedef struct LinuxShell {
     struct wl_keyboard   *wl_kbd;
     struct wl_pointer    *wl_ptr;
     struct wp_cursor_shape_manager_v1 *cur_mgr;
+    // With both, the surface draws at the compositor's exact scale instead of an integer one.
+    struct wp_viewporter *vp_mgr;
+    struct wp_fractional_scale_manager_v1 *frac_mgr;
+    struct wp_viewport   *viewport;
+    struct wp_fractional_scale_v1 *frac;
     struct wp_cursor_shape_device_v1 *cur_dev;
     uint32_t              cur_kind;
     uint32_t              ptr_serial;
@@ -304,6 +312,7 @@ UI_LINUX_INTERNAL void     shell_die(LinuxShell *s);
 UI_LINUX_INTERNAL uint32_t xkb_mods(struct xkb_state *st);
 UI_LINUX_INTERNAL void     compose_reset(LinuxShell *s);
 UI_LINUX_INTERNAL void     key_down(LinuxShell *s, uint32_t key);
+UI_LINUX_INTERNAL void     key_up(LinuxShell *s, uint32_t key);
 UI_LINUX_INTERNAL void     key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint32_t text_ch, bool is_repeat);
 UI_LINUX_INTERNAL void     key_down_repeat(LinuxShell *s, uint32_t key, bool is_repeat);
 #if UI_LINUX_HAS_TEXT_INPUT

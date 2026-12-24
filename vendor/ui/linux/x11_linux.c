@@ -1156,6 +1156,12 @@ static uint32_t x11_pointer_mods(const LinuxShell *s, uint16_t state) {
          | ((mods & XCB_MOD_MASK_4) ? MOD_SUPER : 0u);
 }
 
+// A release is a key let go unless its repeat's press follows it.
+static void x11_flush_release(LinuxShell *s) {
+    if (s->x11_has_rel) key_up(s, s->x11_last_rel_detail);
+    s->x11_has_rel = false;
+}
+
 UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
     X11ClipState *cs = x11_clip_find(s);
     xcb_generic_event_t *ev;
@@ -1179,6 +1185,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
             }
         } else if (type == XCB_KEY_PRESS) {
             const xcb_key_press_event_t *kp = (const xcb_key_press_event_t *)ev;
+            if (s->x11_last_rel_detail != kp->detail || s->x11_last_rel_time != kp->time) x11_flush_release(s);
             bool is_rep = x11_repeat_consume_press(
                 &s->x11_has_rel, s->x11_last_rel_detail, s->x11_last_rel_time,
                 synthetic, (uint8_t)kp->detail, (uint32_t)kp->time, (uint32_t)XCB_CURRENT_TIME);
@@ -1198,6 +1205,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
             }
         } else if (type == XCB_KEY_RELEASE) {
             const xcb_key_release_event_t *kr = (const xcb_key_release_event_t *)ev;
+            x11_flush_release(s);
             x11_repeat_record_release(
                 &s->x11_has_rel, &s->x11_last_rel_detail, &s->x11_last_rel_time,
                 s->no_key, synthetic, (uint8_t)kr->detail, (uint32_t)kr->time, (uint32_t)XCB_CURRENT_TIME);
@@ -1314,6 +1322,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
         }
         free(ev);
     }
+    x11_flush_release(s);
     if (exposed) ui_linux_request_repaint(s);
 }
 

@@ -1605,8 +1605,11 @@ priv fn drain_sink<Msg>(mut sink: ui.Cmds<Msg>, mut dst: Vec<ui.Effect<Msg>>) {
     }
 }
 
+/// Sends `msg` on the loop's next turn, as from outside it, before the loop has begun.
+pub fn Scene.send<Msg>(mut w: ui.Scene<Msg>, move msg: Msg) { w.later.push(ui.engine.Later<Msg> { due_ns: w.now_ns, msg: move msg }) }
+
 /// Internal to `pkg/ui`: marks a rebuild and takes the reusable `Cmds` sink before calling `on`.
-fn dispatch_prepare<Msg>(mut w: ui.Scene<Msg>) -> ui.Cmds<Msg> {
+pub fn dispatch_prepare<Msg>(mut w: ui.Scene<Msg>) -> ui.Cmds<Msg> {
     w.hover_only_paint = false
     w.pending = w.pending.join(ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg })
     let sink = move w.cmd_buf
@@ -1616,7 +1619,7 @@ fn dispatch_prepare<Msg>(mut w: ui.Scene<Msg>) -> ui.Cmds<Msg> {
 
 /// Internal to `pkg/ui`: moves `sink`'s effects onto `w.cmd_pending`, returns `sink` to `w`,
 /// and prepares `w.draft` for `draw(app, mut w.draft)`.
-fn dispatch_commit<Msg>(mut w: ui.Scene<Msg>, move sink: ui.Cmds<Msg>) {
+pub fn dispatch_commit<Msg>(mut w: ui.Scene<Msg>, move sink: ui.Cmds<Msg>) {
     drain_sink(mut sink, mut w.cmd_pending)
     w.cmd_buf = move sink
     begin_draft(mut w)
@@ -1677,7 +1680,7 @@ priv fn abort_dispatch_state<Msg>(mut w: ui.Scene<Msg>, floor: u64, clear_clip: 
 namespace ui.engine
 
 @derive(Copy)
-enum Pump<Msg> {
+pub enum Pump<Msg> {
     Done
     Draw
     On { msg: Msg }

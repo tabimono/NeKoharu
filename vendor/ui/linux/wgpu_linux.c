@@ -1894,11 +1894,11 @@ static bool read_rows(UiGpu *g, uint8_t *dst, uint32_t y, uint32_t rows) {
 }
 
 uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
-    if (!g || !g->device || is_device_lost(g) || !g->headless || !g->target_tex || g->px_w == 0 || g->px_h == 0) return 0uLL;
+    if (!g || !g->device || is_device_lost(g) || g->px_w == 0 || g->px_h == 0) return 0uLL;
     if (dst_cap == 0uLL) {
         return ((uint64_t)g->px_w << 32) | (uint64_t)g->px_h;
     }
-    if (!dst) return 0uLL;
+    if (!dst || !g->headless || !g->target_tex) return 0uLL;
     uint64_t tight_bpr = (uint64_t)g->px_w * 4uLL;
     if ((uint64_t)g->px_h > UINT64_MAX / tight_bpr) return 0uLL;
     uint64_t tight_total = tight_bpr * (uint64_t)g->px_h;
@@ -2342,6 +2342,28 @@ static MeasureSizedFont *ui_measure_get_sized_locked(const MeasureFaceFile *ff, 
     return slot;
 }
 
+// A run ui_shape_mixed measures.
+typedef struct {
+    MeasureSizedFont *f, *fb;
+    uint32_t          px_q4;
+    double            w;
+} Measuring;
+
+static hb_font_t *measuring_font(void *ctx, uint32_t which) {
+    Measuring *g = ctx;
+    if (which == 0u) return g->f->hb;
+    if (which == 1u) return g->fb ? g->fb->hb : NULL;
+    MeasureFaceFile ff = { .set = true };
+    snprintf(ff.path, sizeof(ff.path), "%s", ui_helper_file(which - 2u, &ff.face_ix));
+    MeasureSizedFont *f = ui_measure_get_sized_locked(&ff, g->px_q4);
+    return f ? f->hb : NULL;
+}
+
+static void measuring_put(void *ctx, uint32_t which, const hb_glyph_info_t *info, const hb_glyph_position_t *pos, unsigned int n) {
+    (void)which; (void)info;
+    for (unsigned int i = 0; i < n; i++) ((Measuring *)ctx)->w += (double)pos[i].x_advance / 64.0;
+}
+
 #if UI_LINUX_HAS_WGPU
 static void ui_measure_clear_widths_for_locked(const UiText *t) {
     for (uint32_t i = 0; i < MEASURE_WIDTH_CAP; i++) {
@@ -2487,24 +2509,9 @@ float ui_text_measure(
     }
     if (fb == f) fb = NULL;
 
-    hb_buffer_clear_contents(g_measure.buf);
-    hb_buffer_add_utf8(g_measure.buf, (const char *)text, (int)text_len, 0, (int)text_len);
-    hb_buffer_guess_segment_properties(g_measure.buf);
-    hb_shape(f->hb, g_measure.buf, NULL, 0);
-    unsigned int count = 0;
-    const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(g_measure.buf, &count);
-    const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
-    double w_px = 0.0;
-    for (unsigned int i = 0; i < count; i++) {
-        if (info[i].codepoint == 0u && fb && fb->used) {
-            FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster));
-            if (fg != 0u && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
-                w_px += (double)fb->ft->glyph->advance.x / 64.0;
-                continue;
-            }
-        }
-        w_px += (double)pos[i].x_advance / 64.0;
-    }
+    Measuring g = { .f = f, .fb = fb, .px_q4 = px_q4 };
+    ui_shape_mixed(g_measure.buf, text, (uint32_t)text_len, &g, measuring_font, measuring_put);
+    double w_px = g.w;
     float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
     if (cacheable) {
         MeasureWidthEntry *we = &g_measure.widths[wslot];

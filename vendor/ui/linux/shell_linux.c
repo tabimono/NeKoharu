@@ -450,6 +450,13 @@ static void compute_wayland_gpu_dims(
 
 static void wayland_gpu_dims(LinuxShell *s, float es, uint32_t *gw_out, uint32_t *gh_out, float *es_out) {
     int32_t want_bs = 1;
+    if (s->viewport) {
+        float ui_sc = ui_scale_of(s);
+        wp_viewport_set_destination(s->viewport, (int32_t)fmaxf(lroundf((float)s->w_pt * ui_sc), 1.0f), (int32_t)fmaxf(lroundf((float)s->h_pt * ui_sc), 1.0f));
+        *gw_out = s->w_pt, *gh_out = s->h_pt, *es_out = es;
+        s->wl_scale_pending = true;
+        return;
+    }
     compute_wayland_gpu_dims(s->w_pt, s->h_pt, es, s->wl_comp_ver, s->scale, ui_gpu_max_dim(s->gpu), gw_out, gh_out, es_out, &want_bs);
     if (s->wl_surf && s->wl_comp_ver >= 3u && s->wl_buffer_scale != want_bs) {
         wl_surface_set_buffer_scale(s->wl_surf, want_bs);
@@ -690,6 +697,16 @@ UI_LINUX_INTERNAL void key_down_repeat(LinuxShell *s, uint32_t key, bool is_repe
 
 UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {
     key_down_repeat(s, key, false);
+}
+
+// One released key, named as its press without Shift.
+UI_LINUX_INTERNAL void key_up(LinuxShell *s, uint32_t key) {
+    if (!s->xkb_st) return;
+    xkb_keysym_t sym = xkb_state_key_get_one_sym(s->xkb_st, key);
+    uint32_t ch = (uint32_t)named_key_code(sym);
+    if (!ch) ch = xkb_keysym_to_utf32(sym);
+    if (ch >= 'A' && ch <= 'Z') ch += 32u;
+    if (ch) push(s, (HostEvent){ .kind = EV_KEY_UP, .mods = xkb_mods(s->xkb_st), .a = (int32_t)ch, .t_ns = mono_ns() });
 }
 
 #ifdef UI_LINUX_SHELL_UNITY
@@ -2091,7 +2108,7 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
 }
 
 uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
-    if (kind > UI_CURSOR_RESIZE_NS) return 0u;
+    if (kind > UI_CURSOR_GRABBING) return 0u;
     BORROW_SHELL(s, host);
     if (!s || s->dead) return 0u;
     if (s->kind == UI_SURFACE_WAYLAND) return wayland_set_cursor(s, kind);
