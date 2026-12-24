@@ -83,3 +83,37 @@ pub fn recognized(page: scene.Page, model: Recognizer, texts: Vec<(scene.Id, str
     }
     ops
 }
+
+/// PaddleOCR-VL, sorryhyun's manga fine-tune of 1.8, a language model of the catalog, used as its card has it
+/// (https://huggingface.co/sorryhyun/paddleocr-vl-1.8-manga-ft/blob/f5dd948d65cc616b2f19ceb039a4b7a0c7bfa049/README.md): a
+/// crop at a time, as most of its time is the vision encoder's, which llama.cpp runs on one image at a time.
+pub const PADDLE: str = "paddleocr-vl-1.8-manga"
+/// The largest image takes 1,280 tokens, which leaves a long caption room.
+pub const PADDLE_ROOM: i64 = 4096
+/// Asks for the crop's main text, where `OCR2:` asks for the smaller text beside it.
+pub fn paddle_asks(crop: pix.Grid<pix.Rgb>) -> llm.Request fails { native.Failed } {
+    let pixels: Vec<u8> = Vec.with_capacity(crop.data.len() * 4)
+    for c in crop.data {
+        pixels.push(c.r)
+        pixels.push(c.g)
+        pixels.push(c.b)
+        pixels.push(255)
+    }
+    let png = try { image.png_encode(image.Image { w: crop.w.to_u32(), h: crop.h.to_u32(), pixels })? } catch { _ => fail native.Failed { code: 1, message: "a crop can't be written as a PNG" } }
+    llm.Request { messages: [llm.Message { role: .User, text: "${llm.image_mark()}OCR:" }], images: [png] }
+}
+/// What it `read` as plain text on one line. It writes furigana as `<rt>…</rt>` after its kanji, which goes, and a line for
+/// each one printed: Japanese and Chinese lines join with nothing between them, and Korean and English ones with a space.
+pub fn paddle_read(read: str) -> str needs { native.C } {
+    let bare = ""
+    let first = true
+    for part in read.split("<rt>") {
+        if first { bare.push(part) } else if (try part.split_once("</rt>")) is .Ok(both) { bare.push(both.after) }
+        first = false
+    }
+    let unspaced = false
+    for c in native.chars(bare) { if c.script == native.Tag.of("Hani") || c.script == native.Tag.of("Hira") || c.script == native.Tag.of("Kana") { unspaced = true } }
+    let lines: Vec<str> = [native.trimmed(l) for l in bare.split("\n")]
+    if bare == "" || bare.ends_with("\n") { let _ = lines.try_pop() }
+    std.text.join(lines, if unspaced { "" } else { " " })
+}

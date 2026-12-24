@@ -1,0 +1,155 @@
+/// Transfers into the store: a file in 64 MiB ranges over several connections when its server takes them, each retried on its
+/// own, and as one stream otherwise.
+namespace runtime
+
+/// One transfer's whole state.
+@derive(Eq, Show) pub struct Transfer {
+    /// The same for every state of one transfer.
+    pub id: u64
+    /// The file's name.
+    pub name: str
+    pub completed: u64 = 0
+    /// 0 while the size isn't known.
+    pub total: u64 = 0
+    pub state: State = .Running
+}
+@derive(Eq, Show) pub enum State { Running, Finished, Failed(str) }
+
+/// The user agent every transfer sends.
+priv const AGENT: str = "koharu/0.128.0"
+priv const RANGE: u64 = 67108864
+/// How often a part that breaks off is asked for again.
+priv const TRIES: u32 = 3
+/// How often progress is told, in nanoseconds.
+priv const TELLING: u64 = 50_000_000
+
+/// A part of a file on its way, or waiting until `at` to be asked for again.
+@derive(Copy) priv struct Part { from: u64, to: u64, tries: u32, at: u64, request: Option<native.Request> }
+
+/// Fetches `url` to `path`, which nothing holds yet, telling `tell` as it goes, whose false stops it.
+fn fetch(url: str, path: str, id: u64, tell: Transfer -> bool) needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
+    let t = Transfer { id, name: name_of(path) }
+    let _ = tell(t)
+    let net = native.Net.open()
+    let parts: Vec<Part> = []
+    let broken = ""
+    try { transfer(net, mut parts, url, path, mut t, tell)? } catch {
+        native.Failed { message, .. } => broken = message.clone()
+        e => broken = "$e"
+    }
+    for p in parts { if p.request is .Some(q) { q.end() } }
+    net.close()
+    if broken != "" {
+        let _ = tell(Transfer { state: .Failed(broken.clone()), ..t })
+        fail native.Failed { code: 1, message: "$url: $broken" }
+    }
+    let _ = tell(Transfer { state: .Finished, ..t })
+}
+
+priv fn transfer(net: native.Net, mut parts: Vec<Part>, url: str, path: str, mut t: Transfer, tell: Transfer -> bool) needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
+    std.sys.Fs.write(path, [])?
+    let total = size(net, url)?
+    let left: Vec<Part> = []
+    if total is .Some(all) {
+        t.total = all
+        for i in 0..(all + RANGE - 1) / RANGE { left.push(Part { from: i * RANGE, to: std.num.min((i + 1) * RANGE, all), tries: 0, at: 0, request: .None }) }
+    } else { left.push(Part { from: 0, to: 0, tries: 0, at: 0, request: .None }) }
+    left.reverse()
+    let lines = std.num.min(std.num.max(native.cores().to_u64() * 4, 8u64), 32u64)
+    let (done, told): (u64, u64) = (0, 0)
+    while parts.len() > 0 || left.len() > 0 {
+        while parts.len() < lines && left.len() > 0 { parts.push(left.pop() ?? break) }
+        let now = std.sys.Clock.now()
+        for i in 0..parts.len() {
+            if parts[i].request is .Some(_) || parts[i].at > now { continue }
+            let headers: Vec<(str, str)> = [("User-Agent", AGENT), ("Accept-Encoding", "identity")]
+            if total is .Some(_) { headers.push(("Range", "bytes=${parts[i].from}-${parts[i].to - 1}")) }
+            parts[i].request = .Some(net.fetch(url, headers, path, parts[i].from))
+        }
+        net.wait(50)
+        let (going, on, over): (Vec<Part>, u64, str) = ([], 0, "")
+        for p in parts {
+            let .Some(q) = p.request else {
+                going.push(p)
+                continue
+            }
+            let state = q.progress()
+            if state is .Running {
+                if q.status() < 300 { on += q.received() }
+                if total is .None { t.total = if q.header("content-length") is .Some(n) { (n.parse_i64() ?? 0i64).to_u64() } else { 0 } }
+                going.push(p)
+                continue
+            }
+            let why = wrong(q, p, total)
+            if why is .None { done += q.received() }
+            let again = p.tries < TRIES && (state is .Broken || q.status() < 400 || q.status() >= 500 || q.status() == 429)
+            q.end()
+            if why is .Some(message) {
+                if !again {
+                    over = message
+                    continue
+                }
+                going.push(Part { tries: p.tries + 1, at: std.sys.Clock.now() + pause(p.tries), request: .None, ..p })
+            }
+        }
+        parts = going
+        if over != "" { fail native.Failed { code: 1, message: over } }
+        t.completed = done + on
+        if std.sys.Clock.now() >= told + TELLING {
+            told = std.sys.Clock.now()
+            if !tell(t) { fail native.Failed { code: 1, message: "stopped" } }
+        }
+    }
+}
+
+/// What a request that ended got wrong.
+priv fn wrong(q: native.Request, p: Part, total: Option<u64>) -> Option<str> needs { native.C } {
+    if q.progress() is .Broken { return .Some(q.error()) }
+    if q.status() >= 400 { return .Some("the server answered ${q.status()}") }
+    let .Some(all) = total else { return .None }
+    let (want, have) = ("bytes ${p.from}-${p.to - 1}/$all", q.header("content-range") ?? "no range")
+    if have != want { return .Some("asked for $want, got $have") }
+    if q.received() != p.to - p.from { .Some("a range ended after ${q.received()} bytes") } else { .None }
+}
+
+/// Between a quarter of a second and five, twice as long each time, and up to as long again at random.
+priv fn pause(tries: u32) -> u64 needs { std.sys.Random } {
+    let base = std.num.min(250_000_000u64 << tries.to_u64(), 5_000_000_000u64)
+    base + chance() % base
+}
+
+/// The file's size, when the server answers a one-byte range with its part, or `None` when it takes no ranges.
+priv fn size(net: native.Net, url: str) -> Option<u64> needs { native.C, std.sys.Clock, std.sys.Random } fails { native.Failed } {
+    for tries in 0..TRIES + 1 {
+        let q = net.send("GET", url, [("User-Agent", AGENT), ("Accept-Encoding", "identity"), ("Range", "bytes=0-0")], "", 0)
+        // A server that takes no ranges sends the whole file, which this doesn't wait for.
+        while q.progress() is .Running && q.received() < 2 { net.wait(100) }
+        let (state, status, why) = (q.progress(), q.status(), q.error())
+        let range = q.header("content-range")
+        q.end()
+        if state is .Broken || status >= 500 || status == 429 {
+            if tries == TRIES { fail native.Failed { code: 1, message: if state is .Broken { why } else { "the server answered $status" } } }
+            std.sys.Clock.sleep(std.time.nanos(pause(tries)))
+            continue
+        }
+        if status >= 400 { fail native.Failed { code: 1, message: "the server answered $status" } }
+        if status != 206 { return .None }
+        if range is .Some(line) && line.starts_with("bytes 0-0/") {
+            let n: Option<i64> = try line[10..line.len()].parse_i64()
+            if n is .Some(all) { return .Some(all.to_u64()) }
+        }
+        fail native.Failed { code: 1, message: "the server took a range but didn't say which" }
+    }
+    .None
+}
+
+fn name_of(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+/// A number nobody can guess, or 0 when the system gives none, which only costs its callers the randomness.
+fn chance() -> u64 needs { std.sys.Random } {
+    let n = 0u64
+    for b in (try std.sys.Random.bytes(8)).ok() ?? [] { n = n << 8 | b.to_u64() }
+    n
+}

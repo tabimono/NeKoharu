@@ -5,7 +5,7 @@
 /// so it keeps its own lettering.
 namespace pipeline
 
-@derive(Eq, Show, std.Json) pub struct TranslatorConfig {
+@derive(Eq, Show, Default, std.Json) pub struct TranslatorConfig {
     /// A `vendor/model` reference.
     pub model: str = "koharu/index-translate-9b"
     /// A language CLDR names in English, as a BCP 47 tag.

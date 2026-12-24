@@ -15,7 +15,14 @@ pub fn Db.open(path: str, create: bool) -> Db needs { C } fails { Failed } {
     let r = taken(C.db_open(path, if create { 1 } else { 0 }))?
     Db { handle: r.i64() }
 }
+/// Closes the file for everyone who shares it.
 pub fn Db.close(db: Db) needs { C } { C.db_close(db.handle) }
+/// The same database for another thread to read, which fails once its owner closes it; `leave` it.
+pub fn Db.shared(db: Db) -> Db needs { C } {
+    C.db_share(db.handle)
+    db
+}
+pub fn Db.leave(db: Db) needs { C } { C.db_leave(db.handle) }
 
 /// Runs statements that take and return nothing.
 pub fn Db.script(db: Db, sql: str) needs { C } fails { Failed } { let _ = taken(C.db_script(db.handle, sql))? }

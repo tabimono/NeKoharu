@@ -1,0 +1,147 @@
+/// The runs and their jobs, a page's stage each. A job waits for what it needs of its run: detection comes before the page's
+/// other stages, recognition before translation, and each page's translation before the next page's.
+namespace work
+
+/// What a run works on. It runs every stage it's given on everything it names, replacing what's there, and never a stage it
+/// isn't given.
+pub enum Target {
+    Project
+    Pages(Vec<scene.Id>)
+    /// Recognition, inpainting, or translation on blocks, which goes ahead of runs on pages.
+    Blocks(Vec<scene.Id>)
+}
+
+/// Why a run can't be.
+@derive(Eq, Show) pub struct Refused { pub message: str }
+
+/// A stage of a page, as a thread takes it on.
+pub struct Job {
+    pub run: u64
+    pub page: scene.Id
+    pub stage: pipeline.Stage
+    /// The page's place in the run.
+    index: u64
+    /// The blocks the run is limited to.
+    blocks: Option<Vec<scene.Id>>
+    config: pipeline.PipelineConfig
+    running: bool = false
+}
+
+@derive(Copy, Eq, Show) pub enum Standing { Running, Done, Failed, Stopped }
+
+/// A run as the window shows it.
+pub struct Run {
+    pub id: u64
+    pub standing: Standing = .Running
+    /// The page stages done, of `total`.
+    pub completed: u64 = 0
+    pub total: u64
+    /// What's worked on now.
+    pub stage: Option<pipeline.Stage> = .None
+    pub page: Option<scene.Id> = .None
+    /// Why the last stage that failed did, and the pages stages failed on.
+    pub error: str = ""
+    pub failed: Vec<scene.Id> = []
+    interactive: bool
+    /// Those still to do.
+    jobs: Vec<Job>
+}
+
+/// Every run, in the order they were asked for.
+pub struct Runs { pub all: Vec<Run> = [], last: u64 = 0 }
+
+/// The run of `stages` on `target`, or why it can't be. One with nothing to do is done at once.
+pub fn Runs.start(mut r: Runs, project: scene.Project, target: Target, stages: Vec<pipeline.Stage>, config: pipeline.PipelineConfig) -> u64 fails { Refused } {
+    if stages.len() == 0 { fail Refused { message: "a run needs a stage" } }
+    let pages: Vec<(scene.Id, Option<Vec<scene.Id>>)> = match target {
+        .Project => [(id, .None) for id in project.order]
+        .Pages(chosen) => {
+            for id in chosen { if project.page(id) is .None { fail Refused { message: "page ${id.text()} isn't in the project" } } }
+            [(id, .None) for id in project.order if chosen.contains(id)]
+        }
+        .Blocks(blocks) => {
+            if stages.contains(.Detect) { fail Refused { message: "detection doesn't run on blocks" } }
+            let out: Vec<(scene.Id, Option<Vec<scene.Id>>)> = []
+            let found: u64 = 0
+            for id in project.order {
+                let .Some(page) = project.page(id) else { continue }
+                let held = [b for b in blocks if is_block(page, b)]
+                found += held.len()
+                if held.len() > 0 { out.push((id, .Some(held))) }
+            }
+            if found != blocks.len() { fail Refused { message: "a layer isn't a block" } }
+            out
+        }
+    }
+    r.last += 1
+    let run = Run { id: r.last, total: pages.len() * stages.len(), interactive: target is .Blocks(_), jobs: [] }
+    for i in 0..pages.len() { for stage in pipeline.STAGES { if stages.contains(stage) {
+        run.jobs.push(Job { run: r.last, page: pages[i].0, stage, index: i, blocks: pages[i].1.clone(), config: config.clone() })
+    } } }
+    if run.jobs.len() == 0 { run.standing = .Done }
+    r.all.push(move run)
+    r.last
+}
+priv fn is_block(page: scene.Page, id: scene.Id) -> bool { page.layer(id) is .Some(l) && l.content is .Block(_) }
+
+/// Whether `job` waits for another of its run's.
+priv fn Run.waits(r: Run, job: Job) -> bool {
+    for j in r.jobs {
+        if j.page == job.page && (j.stage == .Detect && job.stage != .Detect || j.stage == .Recognize && job.stage == .Translate) { return true }
+        if j.stage == .Translate && job.stage == .Translate && j.index < job.index { return true }
+    }
+    false
+}
+
+/// The job that `lane` takes on next, now running: of the runs on blocks before those on pages, then the first run's, its
+/// earliest page's, and that page's first stage.
+pub fn Runs.next(mut r: Runs, lane: Lane) -> Option<Job> {
+    for interactive in [true, false] { for at in 0..r.all.len() {
+        if r.all[at].interactive != interactive || r.all[at].standing != .Running { continue }
+        // In page order and each page's stages in theirs.
+        for i in 0..r.all[at].jobs.len() {
+            if r.all[at].jobs[i].running || r.all[at].jobs[i].lane() != lane || r.all[at].waits(r.all[at].jobs[i]) { continue }
+            r.all[at].jobs[i].running = true
+            return .Some(r.all[at].jobs[i].clone())
+        }
+    } }
+    .None
+}
+
+/// The run `id`, while it runs.
+priv fn Runs.at(r: Runs, id: u64) -> Option<u64> {
+    for i in 0..r.all.len() { if r.all[i].id == id && r.all[i].standing == .Running { return .Some(i) } }
+    .None
+}
+pub fn Runs.running(r: Runs, id: u64) -> bool { r.at(id) is .Some(_) }
+/// The run that's under way, the first of them.
+pub fn Runs.current(r: Runs) -> Option<u64> {
+    for i in 0..r.all.len() { if r.all[i].standing == .Running { return .Some(i) } }
+    .None
+}
+
+pub fn Runs.started(mut r: Runs, job: Job) {
+    let .Some(at) = r.at(job.run) else { return }
+    r.all[at].stage = .Some(job.stage)
+    r.all[at].page = .Some(job.page)
+}
+/// `job` ended: done, or failed for `reason`, which ends the run unless it's the page's `alone`.
+pub fn Runs.ended(mut r: Runs, job: Job, reason: str, alone: bool) {
+    let .Some(at) = r.at(job.run) else { return }
+    r.all[at].jobs.retain { j => !(j.page == job.page && j.stage == job.stage) }
+    if reason != "" {
+        r.all[at].error = "${job.stage.name()} failed: $reason"
+        r.all[at].failed.push(job.page)
+        if !alone { r.all[at].jobs.clear() }
+    }
+    if reason == "" || alone { r.all[at].completed += 1 }
+    if r.all[at].jobs.len() == 0 { r.all[at].standing = if r.all[at].failed.len() > 0 { .Failed } else { .Done } }
+}
+/// Ends every run. What's done stays.
+pub fn Runs.stop(mut r: Runs) {
+    for i in 0..r.all.len() { if r.all[i].standing == .Running {
+        r.all[i].jobs.clear()
+        r.all[i].standing = if r.all[i].failed.len() > 0 { .Failed } else { .Stopped }
+    } }
+}
+pub fn Runs.dismiss(mut r: Runs, id: u64) { r.all.retain { run => run.id != id } }

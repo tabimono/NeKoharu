@@ -1,0 +1,105 @@
+/// libtorch's networks: the detector, three recognizers, and LaMa, each loaded when a page first needs it.
+namespace work
+
+struct Networks {
+    opened: bool = false
+    /// One, or none, of each.
+    detector: Vec<layout.Detector> = []
+    styles: Vec<ocr.FontReader> = []
+    manga: Vec<ocr.Manga> = []
+    baberu: Vec<ocr.Baberu> = []
+    hayai: Vec<ocr.Hayai> = []
+    lama: Vec<inpaint.Lama> = []
+}
+
+/// How many crops a recognizer reads at once, which bounds the memory a page takes.
+priv const CROPS: u64 = 8
+
+fn Networks.settle(mut n: Networks, config: Option<pipeline.PipelineConfig>) needs { native.Torch } {
+    let recognizer: Option<pipeline.Recognizer> = if config is .Some(c) { .Some(c.recognizer.model) } else { .None }
+    if config is .None { while move n.detector.try_pop() is .Some(m) { m.drop() } }
+    if !(config is .Some(c) && c.detector.style) { while move n.styles.try_pop() is .Some(m) { m.drop() } }
+    if recognizer != .Some(.MangaOcrAr) { while move n.manga.try_pop() is .Some(m) { m.drop() } }
+    if recognizer != .Some(.BaberuOcr) { while move n.baberu.try_pop() is .Some(m) { m.drop() } }
+    if recognizer != .Some(.HayaiOcr) { while move n.hayai.try_pop() is .Some(m) { m.drop() } }
+    if !(config is .Some(c) && c.inpainter.model == .Lama) { while move n.lama.try_pop() is .Some(m) { m.drop() } }
+}
+
+/// The folder of the model's `files` once they're here, and libtorch loaded.
+priv fn Networks.files(mut n: Networks, l: Lanes, mut store: runtime.Store, job: Job, id: str, commit: str, files: Vec<str>) -> str needs { native.Torch, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
+    if !n.opened {
+        store.torch({ t => l.moved(t, job.run) })?
+        n.opened = true
+    }
+    store.files(runtime.Repository { id: id.clone(), commit: commit.clone() }, files, { t => l.moved(t, job.run) })?
+}
+
+fn Networks.detect(mut n: Networks, l: Lanes, mut store: runtime.Store, job: Job, mut s: scene.Session) needs { native.Torch, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError, std.json.Bad, std.Malformed, scene.Error, Stopped } {
+    let config = job.config.detector.clone()
+    let .Some(picture) = pipeline.scan(s, job.page)? else { return }
+    l.tell(.Started(job.clone()))
+    if n.detector.len() == 0 {
+        let at = n.files(l, mut store, job, layout.REPOSITORY, layout.REVISION, ["config.json", "model.safetensors"])?
+        n.detector.push(layout.Detector.load(std.sys.Fs.read_text("$at/config.json")?, "$at/model.safetensors", native.CPU, native.FLOAT)?)
+    }
+    if config.style && n.styles.len() == 0 {
+        let at = n.files(l, mut store, job, ocr.FONTS_REPOSITORY, ocr.FONTS_REVISION, ["kernels.json", "model.safetensors"])?
+        n.styles.push(ocr.FontReader.load(std.sys.Fs.read_text("$at/kernels.json")?, "$at/model.safetensors", native.CPU, native.FLOAT)?)
+    }
+    let found = pipeline.detected(n.detector[0].run(picture, config.over(n.detector[0].thresholds))?, picture, config)
+    let kernels: Vec<Vec<f32>> = if config.style {
+        let crops = found.crops(picture)
+        found.averaged(crops, n.styles[0].read([c.1.clone() for c in crops])?)
+    } else { [] }
+    l.hand(.Networks, job, mut s, { now => if now.project.page(job.page) is .Some(p) { found.ops(p, kernels, config.model.name()) } else { [] } })?
+}
+
+fn Networks.recognize(mut n: Networks, l: Lanes, mut store: runtime.Store, job: Job, mut s: scene.Session) needs { native.Torch, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError, std.json.Bad, std.Malformed, scene.Error, Stopped } {
+    let model = job.config.recognizer.model
+    let crops = pipeline.block_crops(s, job.page, job.blocks)?
+    if crops.len() == 0 { return }
+    l.tell(.Started(job.clone()))
+    if model == .MangaOcrAr && n.manga.len() == 0 {
+        let at = n.files(l, mut store, job, ocr.MANGA_REPOSITORY, ocr.MANGA_REVISION, ["vocab.json", "model.safetensors"])?
+        n.manga.push(ocr.Manga.load(std.sys.Fs.read_text("$at/vocab.json")?, "$at/model.safetensors", native.CPU, native.FLOAT)?)
+    }
+    if model == .BaberuOcr && n.baberu.len() == 0 {
+        let at = n.files(l, mut store, job, ocr.BABERU_REPOSITORY, ocr.BABERU_REVISION, ["tokenizer/vocab.json", "model.safetensors"])?
+        n.baberu.push(ocr.Baberu.load(std.sys.Fs.read_text("$at/tokenizer/vocab.json")?, "$at/model.safetensors", native.CPU, native.FLOAT)?)
+    }
+    if model == .HayaiOcr && n.hayai.len() == 0 {
+        let at = n.files(l, mut store, job, ocr.HAYAI_REPOSITORY, ocr.HAYAI_REVISION, ["config.json", "tokenizer.json", "model.safetensors"])?
+        n.hayai.push(ocr.Hayai.load(std.sys.Fs.read_text("$at/config.json")?, std.sys.Fs.read_text("$at/tokenizer.json")?, "$at/model.safetensors", native.CPU, native.FLOAT)?)
+    }
+    let texts: Vec<(scene.Id, str)> = []
+    for from in 0..(crops.len() + CROPS - 1) / CROPS {
+        if !l.goes(job.run) { fail Stopped {} }
+        let some = [crops[i].1.clone() for i in from * CROPS..std.num.min((from + 1) * CROPS, crops.len())]
+        let read = match model {
+            .MangaOcrAr => n.manga[0].read(some)?
+            .BaberuOcr => n.baberu[0].read(some)?
+            _ => n.hayai[0].read(some)?
+        }
+        for text in read { texts.push((crops[texts.len()].0, text.clone())) }
+    }
+    l.hand(.Networks, job, mut s, { now => if now.project.page(job.page) is .Some(p) { pipeline.recognized(p, model, texts) } else { [] } })?
+}
+
+fn Networks.inpaint(mut n: Networks, l: Lanes, mut store: runtime.Store, job: Job, mut s: scene.Session) needs { native.Torch, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError, scene.Error, Stopped } {
+    let config = job.config.inpainter.clone()
+    let .Some(work) = pipeline.cleaning(s, job.page, job.blocks)? else { return }
+    l.tell(.Started(job.clone()))
+    if work.needs_model() {
+        if config.model != .Lama { fail native.Failed { code: 1, message: "${config.model.name()} doesn't run in this version yet" } }
+        if n.lama.len() == 0 {
+            let at = n.files(l, mut store, job, inpaint.LAMA_REPOSITORY, inpaint.LAMA_REVISION, ["lama-manga.safetensors"])?
+            n.lama.push(inpaint.Lama.load("$at/lama-manga.safetensors", native.CPU, native.FLOAT)?)
+        }
+        for window in work.windows(config.model) {
+            if !l.goes(job.run) { fail Stopped {} }
+            let .Some((picture, mask)) = work.shown(window) else { continue }
+            work.paste(window, config.model, n.lama[0].run(picture, mask)?)
+        }
+    }
+    l.hand(.Networks, job, mut s, { now => if now.project.page(job.page) is .Some(p) { work.ops(p, config.model, config.prompt) } else { [] } })?
+}

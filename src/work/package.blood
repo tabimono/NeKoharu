@@ -1,0 +1,18 @@
+/// Runs of the pipeline's stages: what's ready to run and in what order, kept by the window's thread, and the threads the
+/// models work on, which take a page's stage at a time and answer the ops that write it.
+Package {
+    name: "work"
+    caps: [.Fs, .Clock, .Random, .Env]
+    deps: [
+        Dep { name: "inpaint", allow_ffi: true },
+        Dep { name: "layout", allow_ffi: true },
+        Dep { name: "llm", allow_ffi: true, caps: [.Fs] },
+        Dep { name: "native", allow_ffi: true },
+        Dep { name: "ocr", allow_ffi: true },
+        Dep { name: "page", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "pipeline", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "pix" },
+        Dep { name: "runtime", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env] },
+        Dep { name: "scene", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+    ]
+}

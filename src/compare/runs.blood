@@ -1,0 +1,54 @@
+/// A run of the pipeline on its threads, as the window has them run it, on the pages of KHR: `compare run KHR CONFIG STAGES`, with
+/// CONFIG the settings' `[pipeline]` as JSON. What it writes is compared with the reference's by the other modes.
+namespace compare
+
+pub fn run(path: str, config: str, stages: str) needs { native.Torch, native.Llama, native.C, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let config = std.json.decode<pipeline.PipelineConfig>(config) ?? pipeline.PipelineConfig {}
+    let wanted = [s for s in pipeline.STAGES if stages.split(",").contains(s.name())]
+    let s = try { scene.Session.open(path, scene.Meta {})? } catch { e => {
+        std.sys.Stdio.eprintln("$e")
+        return
+    } }
+    let lanes = work.Lanes.new(runtime.store_folder())
+    {
+        scope {
+            let a = fork { lanes.run(.Networks) }
+            let b = fork { lanes.run(.Words) }
+            let runs = work.Runs {}
+            try { let _ = runs.start(s.project, .Project, wanted, config)? } catch { e => std.sys.Stdio.eprintln("$e") }
+            let idle: Vec<work.Lane> = [.Networks, .Words]
+            let start = std.sys.Clock.now()
+            while runs.current() is .Some(_) {
+                for lane in idle.clone() { if runs.next(lane) is .Some(job) {
+                    idle.retain { l => l != lane }
+                    lanes.order(lane, .Do { job, project: s.snapshot() })
+                } }
+                std.sys.Clock.sleep(std.time.millis(5))
+                for news in lanes.heard() {
+                    match news {
+                        .Started(job) => std.sys.Stdio.eprintln("${(std.sys.Clock.now() - start) / 1000000} ms: ${job.stage.name()} starts on ${job.page.text()}")
+                        .Made { job, seen, ops } => {
+                            let same = s.project.page(job.page) is .Some(p) && p == seen
+                            if same { try { let _ = s.edit(job.stage.name(), ops.clone())? } catch { e => std.sys.Stdio.eprintln("$e") } }
+                            lanes.answer(job.lane(), if same { .Kept } else { .Again(s.snapshot()) })
+                        }
+                        .Ended { job, reason, alone } => {
+                            if reason != "" { std.sys.Stdio.eprintln("${job.stage.name()} failed: $reason") }
+                            runs.ended(job, reason, alone)
+                            idle.push(job.lane())
+                        }
+                        .Moved(t) => if t.state != .Running { std.sys.Stdio.eprintln("$t") }
+                        .Fonts { .. } => {}
+                    }
+                }
+            }
+            let r = runs.all[0]
+            std.sys.Stdio.eprintln("${r.standing}: ${r.completed} of ${r.total} after ${(std.sys.Clock.now() - start) / 1000000} ms ${r.error}")
+            lanes.close()
+            let _ = std.tasks.Task.join(move a)
+            let _ = std.tasks.Task.join(move b)
+        }
+    }
+    lanes.release()
+    s.close()
+}

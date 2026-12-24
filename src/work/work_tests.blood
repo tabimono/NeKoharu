@@ -1,0 +1,63 @@
+namespace work
+
+priv fn chapter(pages: u64) -> scene.Project {
+    let p = scene.Project { id: scene.Id.none(), meta: scene.Meta {} }
+    for i in 0..pages {
+        let id = scene.Id.parse("00000000-0000-7000-8000-00000000000${i + 1}") ?? scene.Id.none()
+        p.order.push(id)
+        let _ = p.pages.replace(id, scene.Page { id, size: scene.Size { width: 10, height: 10 }, background: .None, name: .None, layers: [] })
+    }
+    p
+}
+/// What a lane takes on next, as its page's place and its stage.
+priv fn taken(mut r: Runs, lane: Lane) -> str { if r.next(lane) is .Some(j) { "${j.index} ${j.stage.name()}" } else { "nothing" } }
+priv fn end(mut r: Runs, project: scene.Project, page: u64, stage: pipeline.Stage, reason: str, alone: bool) {
+    r.ended(Job { run: 1, page: project.order[page], stage, index: page, blocks: .None, config: pipeline.PipelineConfig {} }, reason, alone)
+}
+
+test "a page waits for its detection, and a translation for its recognition and the page before" {
+    let p = chapter(2)
+    let r = Runs {}
+    let _ = r.start(p, .Project, [.Translate, .Recognize, .Detect], pipeline.PipelineConfig {})?
+    assert taken(mut r, .Words) == "nothing"
+    assert taken(mut r, .Networks) == "0 detect"
+    assert taken(mut r, .Networks) == "1 detect"
+    assert taken(mut r, .Networks) == "nothing"
+    end(mut r, p, 1, .Detect, "", false)
+    assert taken(mut r, .Networks) == "1 recognize"
+    end(mut r, p, 1, .Recognize, "", false)
+    assert taken(mut r, .Words) == "nothing"
+    end(mut r, p, 0, .Detect, "", false)
+    assert taken(mut r, .Networks) == "0 recognize"
+    end(mut r, p, 0, .Recognize, "", false)
+    assert taken(mut r, .Words) == "0 translate"
+    assert taken(mut r, .Words) == "nothing"
+    // A page that failed alone doesn't hold the next one.
+    end(mut r, p, 0, .Translate, "no answer", true)
+    assert taken(mut r, .Words) == "1 translate"
+    end(mut r, p, 1, .Translate, "", false)
+    assert r.all[0].standing == .Failed
+    assert r.all[0].completed == 6 && r.all[0].error == "translate failed: no answer" && r.all[0].failed == [p.order[0]]
+}
+
+test "a failure any page would have ends the run, and a stop every run" {
+    let p = chapter(2)
+    let r = Runs {}
+    let _ = r.start(p, .Project, [.Detect], pipeline.PipelineConfig {})?
+    let _ = r.start(p, .Pages([p.order[1]]), [.Detect], pipeline.PipelineConfig {})?
+    assert taken(mut r, .Networks) == "0 detect"
+    end(mut r, p, 0, .Detect, "no memory", false)
+    assert r.all[0].standing == .Failed && r.all[0].completed == 0
+    assert r.current() == .Some(1)
+    r.stop()
+    assert r.all[1].standing == .Stopped && r.current() is .None
+    assert taken(mut r, .Networks) == "nothing"
+}
+
+test "what PaddleOCR-VL read loses its furigana and its lines" {
+    provide { native.C } {
+        assert pipeline.paddle_read("漢<rt>かん</rt>字<rt>じ</rt>\n です\n") == "漢字です"
+        assert pipeline.paddle_read("HELLO \n THERE") == "HELLO THERE"
+        assert pipeline.paddle_read("") == ""
+    }
+}

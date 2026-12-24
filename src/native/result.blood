@@ -13,6 +13,8 @@ pub shareable extern service C {
     fn gpu_read(gpu: i64, slot: u32) -> i64 = "kh_gpu_read";
     fn db_open(path: [u8], create: u8) -> i64 = "kh_db_open";
     fn db_close(db: i64) -> () = "kh_db_close";
+    fn db_share(db: i64) -> () = "kh_db_share";
+    fn db_leave(db: i64) -> () = "kh_db_leave";
     fn db_run(db: i64, sql: [u8], params: [u8]) -> i64 = "kh_db_run";
     fn db_script(db: i64, sql: [u8]) -> i64 = "kh_db_script";
     fn text_chars(text: [u8]) -> i64 = "kh_text_chars";

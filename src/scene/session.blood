@@ -39,6 +39,10 @@ pub fn Session.open(path: str, move meta: Meta) -> Session needs { native.C } fa
     Session { project, path: path.clone(), db }
 }
 pub fn Session.close(move s: Session) needs { native.C } { s.db.close() }
+/// The project as it is now, for another thread to read while this one goes on editing: its files and tiles can't be read once
+/// the project closes. `leave` it.
+pub fn Session.snapshot(s: Session) -> Session needs { native.C } { Session { project: s.project.clone(), path: s.path.clone(), revision: s.revision, db: s.db.shared() } }
+pub fn Session.leave(move s: Session) needs { native.C } { s.db.leave() }
 
 /// Writes `patch` to the file, or changes nothing.
 priv fn persist(s: Session, patch: Patch) needs { native.C } fails { Error } {

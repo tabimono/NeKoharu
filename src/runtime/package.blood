@@ -1,0 +1,7 @@
+/// Gets this machine ready to run models: the native libraries its GPU takes and the models' files, each pinned to a version
+/// and downloaded once into the store the released app fills too.
+Package {
+    name: "runtime"
+    caps: [.Fs, .Clock, .Random, .Env]
+    deps: [Dep { name: "native", allow_ffi: true }]
+}

@@ -82,7 +82,7 @@ int64_t kh_text_chars(const uint8_t *s, size_t n) {
 /* The byte offsets of the boundaries of `kind`, 0 graphemes and 1 lines, both ends included. */
 int64_t kh_text_breaks(const uint8_t *s, size_t n, uint8_t kind) {
   static const struct { UBreakIteratorType type; const char *locale; } rules[] = {{UBRK_CHARACTER, "en"}, {UBRK_LINE, "en@lb=strict"}, {UBRK_WORD, "en"}};
-  static UBreakIterator *kinds[3];
+  static thread_local UBreakIterator *kinds[3];
   kh_result *r = kh_result_new();
   UErrorCode e = U_ZERO_ERROR;
   if (!kinds[kind]) kinds[kind] = ubrk_open(rules[kind].type, rules[kind].locale, nullptr, 0, &e);
@@ -177,7 +177,7 @@ int64_t kh_text_language(const uint8_t *s, size_t n) {
 }
 
 static FcConfig *config(void) {
-  static FcConfig *loaded;
+  static thread_local FcConfig *loaded;
   if (!loaded) loaded = FcInitLoadConfigAndFonts();
   return loaded;
 }
@@ -419,7 +419,7 @@ uint32_t kh_font_glyph(int64_t font, uint32_t c) {
    offsets up and right, and whether breaking there changes its shaping. `way` is 0 rightward, 1 leftward, 2 down;
    `script` 0 is guessed, and `feature` 0 turns none on. */
 int64_t kh_font_shape(int64_t handle, const uint8_t *s, size_t n, uint8_t way, uint32_t script, uint32_t feature, float size) {
-  static hb_buffer_t *buffer;
+  static thread_local hb_buffer_t *buffer;
   if (!buffer) buffer = hb_buffer_create();
   hb_font_t *font = hb_font_create_sub_font((hb_font_t *)(intptr_t)handle);
   hb_font_set_ptem(font, size);
@@ -532,7 +532,7 @@ static void cubic(hb_draw_funcs_t *, void *r, hb_draw_state_t *, float a, float 
 static void closed(hb_draw_funcs_t *, void *r, hb_draw_state_t *, void *) { verb(r, 5, 0, nullptr); }
 /* A glyph's outline, y up from the baseline: 1 moves, 2 lines, 3 quadratics, 4 cubics, 5 closes. */
 int64_t kh_font_outline(int64_t font, uint32_t glyph) {
-  static hb_draw_funcs_t *pen;
+  static thread_local hb_draw_funcs_t *pen;
   if (!pen) {
     pen = hb_draw_funcs_create();
     hb_draw_funcs_set_move_to_func(pen, move, nullptr, nullptr);

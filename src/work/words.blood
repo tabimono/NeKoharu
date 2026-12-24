@@ -1,0 +1,99 @@
+/// llama.cpp's models: translation, and the recognizer that's a language model. Both stay loaded side by side while the
+/// settings use them.
+namespace work
+
+struct Words {
+    /// The GPU, once llama.cpp is loaded.
+    device: Option<runtime.Device> = .None
+    /// Each model, by its name in the settings and whether it sees images.
+    models: Vec<(str, bool, llm.Local)> = []
+    /// One once a page was translated.
+    library: Vec<page.Library> = []
+    /// Of the project translated last.
+    conversation: pipeline.Conversation = pipeline.Conversation {}
+    project: Option<scene.Id> = .None
+}
+
+/// The provider of the models that run here.
+priv const KOHARU: str = "koharu/"
+
+fn Words.settle(mut w: Words, config: Option<pipeline.PipelineConfig>) needs { native.Llama } {
+    let kept: Vec<(str, bool, llm.Local)> = []
+    while move w.models.try_pop() is .Some((name, eyes, local)) {
+        let used = config is .Some(c) && (if name == "$KOHARU${pipeline.PADDLE}" { c.recognizer.model == .PaddleOcrVl } else { name == c.translator.model && eyes == c.translator.vision })
+        if used { kept.push((name, eyes, move local)) } else { local.close() }
+    }
+    w.models = move kept
+}
+
+/// The model `reference` names, `koharu/ID` with a size after a colon or in its default one, loaded with `room` for tokens,
+/// and with `eyes` its projector, if it reads images: where it is in `models`.
+priv fn Words.model(mut w: Words, l: Lanes, mut store: runtime.Store, job: Job, reference: str, eyes: bool, room: i64) -> u64 needs { native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
+    for i in 0..w.models.len() { if w.models[i].0 == reference && w.models[i].1 == eyes { return i } }
+    if !reference.starts_with(KOHARU) { fail native.Failed { code: 1, message: "$reference doesn't run in this version yet" } }
+    let own = reference[KOHARU.len()..reference.len()].clone()
+    let named = own.split(":")
+    let size = if named.len() > 1 { named[1].clone() } else { "" }
+    let .Some(entry) = llm.entry_of(named[0]) else { fail native.Failed { code: 1, message: "Koharu has no model ${named[0]}" } }
+    let .Some(q) = entry.quantization(size) else { fail native.Failed { code: 1, message: "${named[0]} has no $size quantization" } }
+    let sees = eyes && entry.projector != ""
+    if w.device is .None { w.device = .Some(store.llama({ t => l.moved(t, job.run) })?) }
+    let files = q.files.clone()
+    if sees { files.push(entry.projector.clone()) }
+    let at = store.files(runtime.Repository { id: entry.repository.clone(), commit: entry.commit.clone() }, files, { t => l.moved(t, job.run) })?
+    let device: i32 = if w.device is .Some(d) { d.index } else { 0 }
+    w.models.push((reference.clone(), eyes, llm.load(entry, llm.Files { model: "$at/${files[0]}", projector: if sees { "$at/${entry.projector}" } else { "" }, device }, room)?))
+    w.models.len() - 1
+}
+
+/// It takes so long over a page that the other stages go on meanwhile, as they do beside a translation.
+fn Words.recognize(mut w: Words, l: Lanes, mut store: runtime.Store, job: Job, mut s: scene.Session) needs { native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError, scene.Error, llm.TooLong, Stopped } {
+    let crops = pipeline.block_crops(s, job.page, job.blocks)?
+    if crops.len() == 0 { return }
+    l.tell(.Started(job.clone()))
+    let m = w.model(l, mut store, job, "$KOHARU${pipeline.PADDLE}", true, pipeline.PADDLE_ROOM)?
+    let texts: Vec<(scene.Id, str)> = []
+    for (id, crop) in crops {
+        let a = w.models[m].2.ask(pipeline.paddle_asks(crop)?, { _ => l.goes(job.run) })?
+        if !l.goes(job.run) { fail Stopped {} }
+        texts.push((id, pipeline.paddle_read(a.text)))
+    }
+    l.hand(.Words, job, mut s, { now => if now.project.page(job.page) is .Some(p) { pipeline.recognized(p, .PaddleOcrVl, texts) } else { [] } })?
+}
+
+fn Words.translate(mut w: Words, l: Lanes, mut store: runtime.Store, job: Job, mut s: scene.Session) needs { native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError, scene.Error, pipeline.Missed, Stopped } {
+    let config = job.config.translator.clone()
+    // Before the model loads, so a page with nothing to translate doesn't wait for it.
+    if pipeline.turn(s, job.page, job.blocks, config, false)? is .None { return }
+    l.tell(.Started(job.clone()))
+    let m = w.model(l, mut store, job, config.model, config.vision, pipeline.ROOM)?
+    let talker = pipeline.Talker { local: true, images: w.models[m].2.images, limit: .Some(w.models[m].2.context) }
+    let .Some(turn) = pipeline.turn(s, job.page, job.blocks, config, talker.images)? else { return }
+    if w.project != .Some(s.project.id) {
+        w.project = .Some(s.project.id)
+        w.conversation = pipeline.Conversation {}
+    }
+    let talk = std.mem.replace(mut w.conversation, pipeline.Conversation {})
+    let got = turn.take(mut talk, talker, { q => try { pipeline.Reply.Answer(w.models[m].2.ask(q, { _ => l.goes(job.run) })?) } catch {
+        llm.TooLong { message } => pipeline.Reply.TooLong(message.clone())
+        native.Failed { message, .. } => pipeline.Reply.Failed(message.clone())
+    } })?
+    w.conversation = talk
+    if w.library.len() == 0 { w.library.push(page.Library.open()?) }
+    l.hand(.Words, job, mut s, { now => w.placed(l, mut store, job, turn, now.project, got)? })?
+}
+
+/// The ops that set `translations` on the page, once the fonts their styles ask for are here.
+priv fn Words.placed(mut w: Words, l: Lanes, mut store: runtime.Store, job: Job, turn: pipeline.Turn, project: scene.Project, translations: Vec<str>) -> Vec<scene.Op> needs { native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, scene.Error } {
+    let r = runtime.Repository { id: page.FONTS_REPOSITORY, commit: page.FONTS_REVISION, dataset: true }
+    loop {
+        let ops = turn.ops(mut w.library[0], project, job.page, translations)?
+        if w.library[0].wanted.len() == 0 { return ops }
+        for (file, _) in w.library[0].wanted.clone() {
+            let got: Option<str> = try store.files(r, [file.clone()], { t => l.moved(t, job.run) })
+            if !l.goes(job.run) { return ops }
+            if got is .None { w.library[0].forgo(file) }
+        }
+        if !w.library[0].gather(store.folder(r))? { return ops }
+    }
+}

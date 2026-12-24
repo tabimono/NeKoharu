@@ -1,0 +1,31 @@
+/// The device models run on, and the libraries it takes. libtorch has no Vulkan build, so its networks run on the CPU beside a
+/// Vulkan device, which llama.cpp and stable-diffusion.cpp compute on.
+namespace runtime
+
+@derive(Eq, Show) pub struct Device { pub index: i32, pub name: str, pub description: str, pub free: u64, pub total: u64 }
+
+priv const LIBTORCH: Release = Release { repository: "koharu-rs/torch", package: "torch", tag: "2.16.0+libtorch.1" }
+priv const SHIM: Release = Release { repository: "koharu-rs/torch", package: "koharu-torch", tag: "2.16.0+koharu.1" }
+priv const LLAMA: Release = Release { repository: "koharu-rs/llama", package: "llama", tag: "b13569" }
+
+/// Loads libtorch for the life of the process, downloading it first.
+pub fn Store.torch(mut s: Store, tell: Transfer -> bool) needs { native.Torch, native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
+    // Its own libraries in load order, its OpenMP runtime first.
+    let names: Vec<str> = ["libgomp.so.1", "libc10.so", "libtorch_global_deps.so", "libtorch_cpu.so", "libtorch.so"]
+    let at = s.release(LIBTORCH, "cpu", names, tell)?
+    let shim = s.release(SHIM, "cpu", ["libkoharu-torch.so"], tell)?
+    native.torch_open([("$at/$name", false) for name in names], "$shim/libkoharu-torch.so", "$at/libtorch_cpu.so", false)?
+}
+
+/// Loads llama.cpp for the life of the process, downloading it first, and finds the GPU it runs on.
+pub fn Store.llama(mut s: Store, tell: Transfer -> bool) -> Device needs { native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
+    let at = s.release(LLAMA, "vulkan", ["libllama.so", "libllama-common.so", "libmtmd.so"], tell)?
+    native.llama_open("$at/libllama.so", "$at/libllama-common.so", "$at/libmtmd.so")?
+    // A Vulkan loader on disk without a Vulkan device doesn't count.
+    let index: i32 = 0
+    for d in native.ggml_devices()? {
+        if d.name == "Vulkan0" { return Device { index, name: d.name.clone(), description: d.description.clone(), free: d.free.to_u64(), total: d.total.to_u64() } }
+        index += 1
+    }
+    fail native.Failed { code: 1, message: "GPU is not available" }
+}

@@ -1,0 +1,159 @@
+/// The threads the models work on. libtorch's networks run on one, llama.cpp's models on another beside it, and the last
+/// fetches fonts for the window, so none of them waits for the others' downloads. A lane reads its page from a snapshot and
+/// makes the ops of what it found against that; if the page changed meanwhile, the window sends the project as it is now, and
+/// the ops are made again, so an edit made while a model works is never written over.
+namespace work
+
+@derive(Copy, Eq, Show) pub enum Lane { Networks, Words, Files }
+
+/// Where a job's model runs.
+pub fn Job.lane(job: Job) -> Lane { if job.stage == .Translate || job.stage == .Recognize && job.config.recognizer.model == .PaddleOcrVl { .Words } else { .Networks } }
+
+/// What the window asks of a lane.
+pub enum Order {
+    Do { job: Job, project: scene.Session }
+    /// Files of the font catalog a text asked for.
+    Fonts(Vec<str>)
+    /// Unloads the models these settings don't use; every model without them.
+    Settle(Option<pipeline.PipelineConfig>)
+}
+/// What the window makes of a lane's ops: they're written, or the run is gone, or the page isn't what they were made for.
+pub enum Answer { Kept, Again(scene.Session) }
+
+/// What a lane tells the window.
+pub enum News {
+    /// The model starts on the page.
+    Started(Job)
+    /// The ops that write what it made on the page as `seen`, which the lane waits on an answer to.
+    Made { job: Job, seen: scene.Page, ops: Vec<scene.Op> }
+    /// The job is over: `reason` is empty, or why it failed, on its page alone or as it would on any.
+    Ended { job: Job, reason: str, alone: bool }
+    Moved(runtime.Transfer)
+    /// The font files asked for are in the store, but these, which couldn't be.
+    Fonts { folder: str, missing: Vec<str> }
+}
+
+/// The lanes and what they and the window tell each other. `close` it for them to end, and `release` it once they have.
+pub struct Lanes {
+    /// The folder of what they download.
+    store: str
+    networks: Way
+    words: Way
+    files: Way
+    news: std.sync.Channel<News>
+    /// The last run that was stopped, which no lane goes on with.
+    stopped: std.sync.Atomic<u64>
+}
+struct Way { orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer> }
+priv fn Way.new() -> Way { Way { orders: std.sync.Channel.unbounded<Order>(), answers: std.sync.Channel.unbounded<Answer>() } }
+priv fn Way.close(w: Way) {
+    w.orders.close()
+    w.answers.close()
+}
+priv fn Way.release(move w: Way) {
+    let Way { orders, answers } = move w
+    std.sync.Channel.release<Order>(move orders)
+    std.sync.Channel.release<Answer>(move answers)
+}
+
+pub fn Lanes.new(store: str) -> Lanes { Lanes { store: store.clone(), networks: Way.new(), words: Way.new(), files: Way.new(), news: std.sync.Channel.unbounded<News>(), stopped: std.sync.Atomic.new<u64>(0) } }
+priv fn Lanes.way(l: Lanes, lane: Lane) -> view Way { match lane { .Networks => l.networks, .Words => l.words, .Files => l.files } }
+pub fn Lanes.order(l: Lanes, lane: Lane, move order: Order) { let _ = l.way(lane).orders.send(move order) }
+pub fn Lanes.answer(l: Lanes, lane: Lane, move answer: Answer) { let _ = l.way(lane).answers.send(move answer) }
+/// What the lanes told since it was last asked.
+pub fn Lanes.heard(l: Lanes) -> Vec<News> {
+    let out: Vec<News> = []
+    let _ = l.news.drain(mut out)
+    out
+}
+/// Runs up to `run` don't go on: a model that can stop midway does, and a download.
+pub fn Lanes.stop(l: Lanes, run: u64) { l.stopped.store(run, .SeqCst) }
+pub fn Lanes.close(l: Lanes) {
+    l.stop(std.u64.MAX)
+    for lane in [Lane.Networks, Lane.Words, Lane.Files] { l.way(lane).close() }
+}
+pub fn Lanes.release(move l: Lanes) {
+    let Lanes { networks, words, files, news, .. } = move l
+    networks.release()
+    words.release()
+    files.release()
+    std.sync.Channel.release<News>(move news)
+}
+fn Lanes.tell(l: Lanes, move news: News) { let _ = l.news.send(move news) }
+fn Lanes.goes(l: Lanes, run: u64) -> bool { l.stopped.load(.SeqCst) < run }
+
+/// The run was stopped, which isn't a failure.
+@derive(Eq, Show) struct Stopped {}
+
+/// Writes what `make` makes of the page through the window, made again while the page isn't what it was made for.
+fn Lanes.hand(l: Lanes, lane: Lane, job: Job, mut s: scene.Session, make: scene.Session -> Vec<scene.Op> fails E) needs { native.C } fails { E, Stopped } {
+    loop {
+        if !l.goes(job.run) { fail Stopped {} }
+        let .Some(own) = s.project.page(job.page) else { return }
+        l.tell(.Made { job: job.clone(), seen: own.to_owned(), ops: make(s)? })
+        match move (l.way(lane).answers.recv() ?? .Kept) {
+            .Kept => return
+            .Again(now) => std.mem.replace(mut s, move now).leave()
+        }
+    }
+}
+
+/// Runs `lane` until the lanes close.
+pub fn Lanes.run(l: Lanes, lane: Lane) needs { native.Torch, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let store = runtime.Store.at(l.store, match lane { .Networks => 1_000_000, .Words => 2_000_000, .Files => 3_000_000 })
+    let (networks, words) = (Networks {}, Words {})
+    loop {
+        match move (l.way(lane).orders.recv() ?? break) {
+            .Do { job, project } => {
+                let s = move project
+                let (reason, alone) = if l.goes(job.run) { l.worked(lane, mut store, mut networks, mut words, job, mut s) } else { ("", false) }
+                s.leave()
+                l.tell(.Ended { job, reason, alone })
+            }
+            .Fonts(files) => {
+                let missing = files.clone()
+                let r = runtime.Repository { id: page.FONTS_REPOSITORY, commit: page.FONTS_REVISION, dataset: true }
+                for file in files {
+                    let got: Option<str> = try store.files(r, [file.clone()], { t => l.moved(t, 0) })
+                    if got is .Some(_) { missing.retain { m => m != file } }
+                }
+                l.tell(.Fonts { folder: store.folder(r), missing })
+            }
+            .Settle(config) => {
+                networks.settle(config)
+                words.settle(config)
+            }
+        }
+    }
+    networks.settle(.None)
+    words.settle(.None)
+}
+/// Tells how far a file's download for `run` is, or for the window with 0, and says whether to go on.
+fn Lanes.moved(l: Lanes, t: runtime.Transfer, run: u64) -> bool {
+    l.tell(.Moved(t.clone()))
+    if run == 0 { l.stopped.load(.SeqCst) != std.u64.MAX } else { l.goes(run) }
+}
+
+/// Does `job`, and says why it failed, or nothing, and whether that's the page's alone.
+priv fn Lanes.worked(l: Lanes, lane: Lane, mut store: runtime.Store, mut networks: Networks, mut words: Words, job: Job, mut s: scene.Session) -> (str, bool) needs { native.Torch, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let why = try {
+        match job.stage {
+            .Detect => networks.detect(l, mut store, job, mut s)?
+            .Recognize => if lane == .Words { words.recognize(l, mut store, job, mut s)? } else { networks.recognize(l, mut store, job, mut s)? }
+            .Inpaint => networks.inpaint(l, mut store, job, mut s)?
+            .Translate => words.translate(l, mut store, job, mut s)?
+        }
+        return ("", false)
+    } catch {
+        Stopped {} => return ("", false)
+        pipeline.Missed { alone, message } => return if l.goes(job.run) { (message.clone(), alone) } else { ("", false) }
+        native.Failed { message, .. } => message.clone()
+        std.json.Bad { at, expected, .. } => "a model's file isn't what it should be: it wants $expected at $at"
+        std.Malformed { at } => "a model's file isn't text at $at"
+        std.sys.IoError { kind, .. } => "$kind"
+        scene.Error.Io(message) => message.clone()
+        llm.TooLong { message } => message.clone()
+        e => "$e"
+    }
+    (if l.goes(job.run) { why } else { "" }, false)
+}

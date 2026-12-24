@@ -6,6 +6,18 @@ pub const VERSION: str = "0.128.0"
 
 @derive(Copy, Eq, Ord, std.Hash, std.Json) @std.Json(rename_all: "snake_case") pub enum Stage { Detect, Recognize, Inpaint, Translate }
 
+pub const STAGES: [Stage; 4] = [Stage.Detect, Stage.Recognize, Stage.Inpaint, Stage.Translate]
+/// Its name in the project's history and the interface's words.
+pub fn Stage.name(s: Stage) -> str { match s { .Detect => "detect", .Recognize => "recognize", .Inpaint => "inpaint", .Translate => "translate" } }
+
+/// The settings' `[pipeline]`: each stage's section, with its model and that model's options.
+@derive(Eq, Default, std.Json) pub struct PipelineConfig {
+    pub detector: DetectorConfig = DetectorConfig {}
+    pub recognizer: RecognizerConfig = RecognizerConfig {}
+    pub inpainter: InpainterConfig = InpainterConfig {}
+    pub translator: TranslatorConfig = TranslatorConfig {}
+}
+
 /// The page's scan, or the region of it the page shows; `None` when the page is gone or has no scan.
 pub fn scan(s: scene.Session, id: scene.Id) -> Option<pix.Grid<pix.Rgb>> needs { native.C } fails { scene.Error } {
     let .Some(held) = s.project.page(id) else { return .None }

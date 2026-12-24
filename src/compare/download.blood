@@ -1,0 +1,23 @@
+/// Downloads into an empty store, to be compared with the reference's by hand: `compare download REPOSITORY@COMMIT FILES`, then
+/// the native libraries, which have to load.
+namespace compare
+
+pub fn downloads(repository: str, files: Vec<str>) needs { native.C, native.Torch, native.Llama, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
+    let store = runtime.Store.at(runtime.store_folder(), 0)
+    let start = std.sys.Clock.now()
+    try {
+        let at = repository.split("@")
+        let folder = store.files(runtime.Repository { id: at[0].clone(), commit: at[1].clone() }, files, { t => said(t) })?
+        std.sys.Stdio.eprintln("$folder after ${(std.sys.Clock.now() - start) / 1000000} ms")
+        store.torch({ t => said(t) })?
+        let d = store.llama({ t => said(t) })?
+        std.sys.Stdio.eprintln("$d after ${(std.sys.Clock.now() - start) / 1000000} ms")
+    } catch {
+        native.Failed { message, .. } => std.sys.Stdio.eprintln(message)
+        e => std.sys.Stdio.eprintln("$e")
+    }
+}
+priv fn said(t: runtime.Transfer) -> bool needs { std.sys.Stdio } {
+    if t.state != .Running || t.completed == 0 { std.sys.Stdio.eprintln("$t") }
+    true
+}

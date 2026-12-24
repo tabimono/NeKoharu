@@ -1,13 +1,14 @@
-/* SQLite: a statement runs to the end and returns all its rows at once. Only one thread at a time may
- * use a database, which its owner in Blood, the open project, sees to. */
+/* SQLite: a statement runs to the end and returns all its rows at once. Its owner in Blood, the open
+ * project, writes; the threads that share it only read, and find it closed once the owner closes it. */
 #include "result.h"
+#include <pthread.h>
 #include <sqlite3.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define CACHE 32
 typedef struct { char *sql; size_t n; sqlite3_stmt *stmt; uint64_t used; } cached;
-typedef struct { sqlite3 *db; cached cache[CACHE]; uint64_t clock; } kh_db;
+typedef struct { sqlite3 *db; cached cache[CACHE]; uint64_t clock; pthread_mutex_t lock; int holders; } kh_db;
 static kh_db *dbh(int64_t h) { return (kh_db *)(intptr_t)h; }
 
 static char *text_of(const uint8_t *s, size_t n) {
@@ -33,14 +34,35 @@ int64_t kh_db_open(const uint8_t *path, size_t n, uint8_t create) {
     return kh_done(r);
   }
   sqlite3_extended_result_codes(d->db, 1);
+  pthread_mutex_init(&d->lock, NULL);
+  d->holders = 1;
   kh_put_i64(r, (int64_t)(intptr_t)d);
   return kh_done(r);
 }
+void kh_db_share(int64_t h) {
+  kh_db *d = dbh(h);
+  pthread_mutex_lock(&d->lock);
+  d->holders++;
+  pthread_mutex_unlock(&d->lock);
+}
+void kh_db_leave(int64_t h) {
+  kh_db *d = dbh(h);
+  pthread_mutex_lock(&d->lock);
+  int left = --d->holders;
+  pthread_mutex_unlock(&d->lock);
+  if (left) return;
+  pthread_mutex_destroy(&d->lock);
+  free(d);
+}
+/* Closes the file for everyone who shares it. */
 void kh_db_close(int64_t h) {
   kh_db *d = dbh(h);
+  pthread_mutex_lock(&d->lock);
   for (int i = 0; i < CACHE; i++) { sqlite3_finalize(d->cache[i].stmt); free(d->cache[i].sql); }
   sqlite3_close(d->db);
-  free(d);
+  d->db = NULL;
+  pthread_mutex_unlock(&d->lock);
+  kh_db_leave(h);
 }
 
 static int prepare(kh_db *d, const char *sql, size_t n, sqlite3_stmt **out) {
@@ -99,9 +121,9 @@ static void put_cell(kh_result *r, sqlite3_stmt *st, int c) {
 }
 
 /* Payload: u32 columns, their names, then per row a 1 byte and its cells, and a 0 byte at the end. */
-int64_t kh_db_run(int64_t h, const uint8_t *sql, size_t sql_n, const uint8_t *params, size_t params_n) {
-  kh_db *d = dbh(h);
+static int64_t run(kh_db *d, const uint8_t *sql, size_t sql_n, const uint8_t *params, size_t params_n) {
   kh_result *r = kh_result_new();
+  if (!d->db) return kh_fail(r, SQLITE_MISUSE, "the project is closed");
   sqlite3_stmt *st = NULL;
   int rc = prepare(d, (const char *)sql, sql_n, &st);
   if (rc != SQLITE_OK) return kh_fail(r, rc, sqlite3_errmsg(d->db));
@@ -130,12 +152,22 @@ int64_t kh_db_run(int64_t h, const uint8_t *sql, size_t sql_n, const uint8_t *pa
   return kh_done(r);
 }
 
+int64_t kh_db_run(int64_t h, const uint8_t *sql, size_t sql_n, const uint8_t *params, size_t params_n) {
+  kh_db *d = dbh(h);
+  pthread_mutex_lock(&d->lock);
+  int64_t out = run(d, sql, sql_n, params, params_n);
+  pthread_mutex_unlock(&d->lock);
+  return out;
+}
+
 int64_t kh_db_script(int64_t h, const uint8_t *sql, size_t n) {
   kh_db *d = dbh(h);
   kh_result *r = kh_result_new();
   char *text = text_of(sql, n);
+  pthread_mutex_lock(&d->lock);
   int rc = sqlite3_exec(d->db, text, NULL, NULL, NULL);
   if (rc != SQLITE_OK) kh_fail(r, rc, sqlite3_errmsg(d->db));
+  pthread_mutex_unlock(&d->lock);
   free(text);
   return kh_done(r);
 }

@@ -17,18 +17,7 @@ pub fn stages_match(path: str, store: str, folder: str) needs { native.Torch, na
         found_on(mut have, pages, store)?
         read_on(mut have, pages, store)?
         cleaned_on(mut have, pages, store)?
-        let (same, all): (u64, u64) = (0, 0)
-        for i in 0..pages.len() {
-            let (.Some(a), .Some(b)) = (want.project.page(want.project.order[i]), have.project.page(pages[i])) else { continue }
-            let (theirs, ours) = (flat_layers(a.layers), flat_layers(b.layers))
-            all += std.num.max(theirs.len(), ours.len())
-            for n in 0..std.num.min(theirs.len(), ours.len()) {
-                let (p, q) = (told_layer(theirs[n]), told_layer(ours[n]))
-                let off = pixels_apart(want, theirs[n], have, ours[n])?
-                if lines_alike(p, q, 0.011) && off.is_empty() { same += 1 } else { std.sys.Stdio.eprintln("page $i layer $n $off\n  want $p\n  have $q") }
-            }
-        }
-        std.sys.Stdio.eprintln("$same of $all layers alike")
+        pages_match(want, have)?
         want.close()
         have.close()
     } catch {
@@ -95,7 +84,7 @@ priv fn told_layer(l: scene.Layer) -> str {
         block.cleanup.head.id = scene.Id.none()
         own.content = scene.Content.Block(Box.new(block))
     }
-    std.json.encode(own).replace(":", ",").replace("{", ",").replace("}", ",")
+    std.json.encode(own).replace("\"M", "M,").replace(" L", ",L,").replace(" C", ",C,").replace(" Q", ",Q,").replace(" Z", ",Z").replace(" ", ",").replace(":", ",").replace("{", ",").replace("}", ",")
 }
 /// How far a block's pictures are from the reference's; empty when they're alike.
 priv fn pixels_apart(want: scene.Session, a: scene.Layer, have: scene.Session, b: scene.Layer) -> str needs { native.C } fails { scene.Error } {
@@ -117,4 +106,29 @@ priv fn pixels_apart(want: scene.Session, a: scene.Layer, have: scene.Session, b
         if off > 0 { out.push("$name: $off values differ by $most at most;") }
     }
     std.text.join(out, " ")
+}
+
+/// Every layer of `have` that isn't as in `want`, and its pictures.
+priv fn pages_match(want: scene.Session, have: scene.Session) needs { native.C, std.sys.Stdio } fails { scene.Error } {
+    let (same, all): (u64, u64) = (0, 0)
+    for i in 0..have.project.order.len() {
+        let (.Some(a), .Some(b)) = (want.project.page(want.project.order[i]), have.project.page(have.project.order[i])) else { continue }
+        let (theirs, ours) = (flat_layers(a.layers), flat_layers(b.layers))
+        all += std.num.max(theirs.len(), ours.len())
+        for n in 0..std.num.min(theirs.len(), ours.len()) {
+            let (p, q) = (told_layer(theirs[n]), told_layer(ours[n]))
+            let off = pixels_apart(want, theirs[n], have, ours[n])?
+            if lines_alike(p, q, 0.011) && off.is_empty() { same += 1 } else { std.sys.Stdio.eprintln("page $i layer $n $off\n  want $p\n  have $q") }
+        }
+    }
+    std.sys.Stdio.eprintln("$same of $all layers alike")
+}
+/// `compare alike WANT HAVE`: two projects of the same pages.
+pub fn projects_match(want: str, have: str) needs { native.C, std.sys.Stdio } {
+    try {
+        let (a, b) = (scene.Session.open(want, scene.Meta {})?, scene.Session.open(have, scene.Meta {})?)
+        pages_match(a, b)?
+        a.close()
+        b.close()
+    } catch { e => std.sys.Stdio.eprintln("$e") }
 }

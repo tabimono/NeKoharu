@@ -1,0 +1,96 @@
+/// The store packages and models download into, one version folder each.
+namespace runtime
+
+pub struct Store { pub root: str, priv sent: u64 = 0 }
+
+/// The released app's store, so what it downloaded isn't downloaded again.
+pub fn store_folder() -> str needs { std.sys.Env } { "${std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.cache"}/koharu/store" }
+/// The store at `root`, its transfers numbered after `from`.
+pub fn Store.at(root: str, from: u64) -> Store { Store { root: root.clone(), sent: from } }
+
+/// A Hugging Face repository at a pinned commit.
+@derive(Eq) pub struct Repository { pub id: str, pub commit: str, pub dataset: bool = false }
+
+/// The folder of a repository's files.
+pub fn Store.folder(s: Store, r: Repository) -> str { "${s.root}/huggingface/${if r.dataset { "datasets" } else { "models" }}/${r.id.replace("/", "--")}/snapshots/${r.commit}" }
+
+/// The folder of a repository's files, once `names` are in it, each fetched first if it isn't.
+pub fn Store.files(mut s: Store, r: Repository, names: Vec<str>, tell: Transfer -> bool) -> str needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
+    let at = s.folder(r)
+    for name in names {
+        let path = "$at/$name"
+        s.sent += 1
+        let id = s.sent
+        let url = "https://huggingface.co/${if r.dataset { "datasets/" } else { "" }}${r.id}/resolve/${r.commit}"
+        for part in name.split("/") {
+            url.push("/")
+            std.url.encode_component(mut url, part)
+        }
+        put(path, path, { _ => true }, { staged => fetch(url, staged, id, tell)? })?
+    }
+    at
+}
+
+/// One of Koharu's own builds of a native library, released on GitHub as an archive per platform and backend.
+struct Release { repository: str, package: str, tag: str }
+
+/// The folder of a release's archive for `variant`, once its files, of which `needed` says what it must hold, are there.
+fn Store.release(mut s: Store, r: Release, variant: str, needed: Vec<str>, tell: Transfer -> bool) -> str needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
+    let version = "${s.root}/${r.package}/${r.tag}"
+    let at = "$version/$PLATFORM-$variant"
+    s.sent += 1
+    let id = s.sent
+    put(version, at, { folder => holds(folder, needed) }, { staged => {
+        let archive = "$staged/$PLATFORM-$variant.tar.gz"
+        std.sys.Fs.make_dir_all(staged)?
+        fetch("https://github.com/${r.repository}/releases/download/${r.tag}/$PLATFORM-$variant.tar.gz", archive, id, tell)?
+        unpack(archive, staged)?
+        std.sys.Fs.remove(archive)?
+    } })?
+    at
+}
+/// The platform Koharu's releases name this one.
+const PLATFORM: str = "x86_64-unknown-linux-gnu"
+
+priv fn holds(folder: str, needed: Vec<str>) -> bool needs { std.sys.Fs } {
+    for name in needed { if !((try std.sys.Fs.exists("$folder/$name")).ok() ?? false) { return false } }
+    true
+}
+
+/// Puts `target`, a file or a folder, in the store once: `write` makes it at a path in a folder of its own on the store's
+/// volume, and it moves into place once `whole` says it's complete. A lock beside `scope`, which is `target` or the version
+/// folder it's in, holds off every other download into it, in this process or another.
+priv fn put(scope: str, target: str, whole: str -> bool, write: str -> () fails E) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError, E } {
+    if std.sys.Fs.exists(target)? && whole(target) { return }
+    let (above, parent) = (folder_of(scope), folder_of(target))
+    std.sys.Fs.make_dir_all(parent)?
+    std.sys.Fs.with_lock("$above/.${name_of(scope)}.lock", .Exclusive) { =>
+        if std.sys.Fs.exists(target)? {
+            if whole(target) { return }
+            // What's left of an incomplete one.
+            std.sys.Fs.remove_tree(target)?
+        }
+        let stage = "$parent/.stage-${chance()}"
+        std.sys.Fs.make_dir_all(stage)?
+        defer { let _ = try std.sys.Fs.remove_tree(stage) }
+        let staged = "$stage/${name_of(target)}"
+        write(staged)?
+        if !whole(staged) { fail native.Failed { code: 1, message: "the download of ${name_of(target)} isn't complete" } }
+        std.sys.Fs.rename(staged, target)?
+    }?
+}
+priv fn folder_of(path: str) -> str { path[..path.len() - name_of(path).len() - 1].clone() }
+
+/// Writes the libraries of `archive` into `folder`. A path that leaves it is left out.
+priv fn unpack(archive: str, folder: str) needs { native.C, std.sys.Fs } fails { native.Failed, std.sys.IoError } {
+    let a = native.Archive.open(archive)?
+    defer a.close()
+    while a.next()? is .Some(file) {
+        let path = if file.path.starts_with("./") { file.path[2..file.path.len()].clone() } else { file.path.clone() }
+        let name = name_of(path)
+        if path.starts_with("/") || path.split("/").contains("..") || !(name.ends_with(".so") || name.contains(".so.")) { continue }
+        let at = "$folder/$path"
+        std.sys.Fs.make_dir_all(folder_of(at))?
+        if file.link == "" { a.save(at)? } else if !file.link.contains("/") { std.sys.Fs.symlink(file.link, at)? }
+    }
+}
