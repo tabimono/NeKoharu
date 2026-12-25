@@ -1,0 +1,6 @@
+namespace native
+
+/// Logs to the end of the file at `path` from here on, whatever the app's libraries say and a crash among it, with `name` first.
+pub fn log_to(path: str, name: str) needs { C } { C.log_open(path, name) }
+/// A line of the log.
+pub fn log(text: str) needs { C } { C.log(text) }

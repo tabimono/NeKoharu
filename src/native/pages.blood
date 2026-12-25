@@ -58,3 +58,5 @@ pub fn pick_new(name: str, glob: str, file: str) -> Option<str> needs { C } fail
 
 /// Opens `url`, a web page's, in the user's browser, without waiting for it.
 pub fn browse(url: str) needs { C } { if url.starts_with("https://") || url.starts_with("http://") { C.browse(url) } }
+/// Opens the file at `path`, which the app itself wrote, in the program the user opens such files with.
+pub fn reveal(path: str) needs { C } { C.browse(path) }

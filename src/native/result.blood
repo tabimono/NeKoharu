@@ -101,6 +101,8 @@ pub shareable extern service C {
     fn awake() -> i32 = "kh_awake";
     fn awake_end(held: i32) -> () = "kh_awake_end";
     fn browse(url: [u8]) -> () = "kh_browse";
+    fn log_open(path: [u8], name: [u8]) -> () = "kh_log_open";
+    fn log(text: [u8]) -> () = "kh_log";
     fn pick(folder: u8, name: [u8], globs: [u8], file: [u8]) -> i64 = "kh_pick";
     fn res_code(res: i64) -> i32 = "kh_res_code";
     fn res_len(res: i64) -> i64 = "kh_res_len";

@@ -107,3 +107,4 @@ Tsurugi, NeKoharu before it, is a local-first manga translator: a native desktop
 - The app updates itself from GitHub's latest release (`src/work/release.blood`): it takes `Tsurugi-x86_64.AppImage` and `Tsurugi-setup.exe` by those names, with GitHub's own `digest`, so a release has both under them, and its tag is `v` and `VERSION` of `src/pipeline/stages.blood`. The user agent in `src/runtime` and Antigravity's `clientInfo` have the version too.
 - To try an update, build an older `VERSION` whose `LATEST` is a local server's `latest.json`. An AppImage in a sandbox without FUSE needs `APPIMAGE_EXTRACT_AND_RUN=1`.
 - What still says `koharu` has to: the `koharu/…` model references, the `koharu` attributes and `.khr` of projects, and upstream's repositories.
+- The app logs to `tsurugi.log` in its data folder, with a trace where it crashes and what libraries say on stderr, unless it runs in a terminal.

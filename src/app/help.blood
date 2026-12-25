@@ -11,6 +11,8 @@ enum HelpMsg {
     Check
     Close
     Visit(str)
+    /// Opens the app's log.
+    Log
     /// Downloads the newer version, gives that up, and starts it in this one's place.
     Renew
     Leave
@@ -37,6 +39,7 @@ fn State.on_help(mut s: State, lanes: work.Lanes, msg: HelpMsg, mut c: ui.Cmds<M
             s.update = .None
             native.browse(url)
         }
+        .Log => native.reveal(s.library.log())
         .Renew => if s.update is .Some(.Newer(own, _)) {
             lanes.renew(own)
             s.awaited += 1

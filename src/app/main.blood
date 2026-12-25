@@ -85,6 +85,7 @@ priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, talker: Talke
     state.check_newer(lanes, false)
     w.send(.Hear)
     if first.len() > 0 { w.send(.Opened(first)) }
+    let failed = ""
     let (driver, turn) = ui.engine.RunDriver.begin(mut sh, mut w, 16)
     loop {
         match move turn {
@@ -129,6 +130,10 @@ priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, talker: Talke
                 state.lay_gallery(sh.host_handle(), w.scroll_of(shelves_id()))
                 state.ask_gallery(gallery)
                 state.lay_names(sh.host_text())
+                if state.failure != failed {
+                    failed = state.failure.clone()
+                    if failed != "" { native.log(failed) }
+                }
                 state.maximized = sh.maximized()
                 frame.maximized = state.maximized
                 if !frame.maximized && state.size.w >= LEAST.0 && state.size.h >= LEAST.1 {
@@ -174,6 +179,7 @@ priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, talker: Talke
     state.keep()
     let file: Option<str> = if state.open.len() > 0 { .Some(state.open[0].session.path.clone()) } else { .None }
     state.end()
+    native.log("closed")
     if state.restarts { try { lanes.restart(file)? } catch { e => std.sys.Stdio.eprintln("the new version can't be started: $e") } }
     state.rest(lanes, talker, gallery)
     0
@@ -210,6 +216,8 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, 
     let home = "${runtime.home_folder()}/.tsurugi"
     let settings: Result<config.File, config.Bad> = try config.File.open(home)
     provide { ui.WindowHost, ui.WakeHost, native.C, native.Torch, native.Sd, native.Llama, std.tasks.PoolTasks } {
+        library.trim_log()
+        native.log_to(library.log(), "Tsurugi ${pipeline.VERSION}")
         let night = prefers_dark()
         let chosen = Workspace.open(library.workspace())
         let state = State { words: Words.load(chosen.language ?? nearest((try native.desktop_language()).ok() ?? "")), theme: Theme.of(night), night, dressed: night, kept: chosen.clone(), chosen, library, names: (try library.names()).ok() ?? [], pipeline: pipeline.PipelineConfig {}, store: runtime.store_folder() }

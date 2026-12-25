@@ -25,6 +25,14 @@ fn Library.path(l: Library, name: str) -> str { "${l.root}/$name.khr" }
 /// The file the window's choices are kept in, beside the projects.
 fn Library.workspace(l: Library) -> str { "${l.root[..l.root.len() - "/projects".len()]}/workspace.json" }
 
+/// What the app says of itself goes to the end of this file, where a crash is found afterwards.
+fn Library.log(l: Library) -> str { "${l.root[..l.root.len() - "/projects".len()]}/tsurugi.log" }
+/// Drops the oldest of a long log.
+fn Library.trim_log(l: Library) needs { std.sys.Fs } {
+    let held: Option<Vec<u8>> = try std.sys.Fs.read(l.log())
+    if held is .Some(bytes) && bytes.len() > 1_000_000 { let _ = try std.sys.Fs.write(l.log(), bytes[bytes.len() - 250_000..].to_vec()) }
+}
+
 /// Whether `name` is a file name on every system.
 fn is_file_name(name: str) -> bool {
     if name.trim() == "" || name.len() > 240 || name.ends_with(".") || name.ends_with(" ") { return false }
