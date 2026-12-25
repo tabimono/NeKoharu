@@ -87,6 +87,7 @@ pub fn Library.gather(mut lib: Library, folder: str) -> bool needs { std.sys.Fs,
         } else { lib.register(path, family)? }
     }
     lib.wanted = rest
+    if found { lib.gathered += 1 }
     found
 }
 /// Takes in the catalog's index from `folder`.

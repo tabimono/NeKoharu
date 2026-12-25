@@ -213,11 +213,11 @@ priv fn Renderer.block(mut r: Renderer, session: scene.Session, id: scene.Id, b:
 }
 
 /// `text` laid out; `None` when it has no characters. Its transform places the layout when it's drawn, so moving a text
-/// keeps its layout.
+/// keeps its layout; a font that came since may set it otherwise.
 priv fn Renderer.text(mut r: Renderer, meta: scene.Meta, text: scene.Text) -> Option<u64> needs { native.C } fails { native.Failed } {
     let still = text.clone()
     still.transform = scene.Projection {}
-    let key = hashed(["text", std.json.encode(still), std.json.encode(meta)])
+    let key = hashed(["text", std.json.encode(still), std.json.encode(meta), "${r.library.gathered}"])
     if r.known(key) is .Some(at) { return .Some(at) }
     let .Some(set) = layout(mut r.library, meta, text)? else { return .None }
     .Some(r.keep(key, .Text(set)))

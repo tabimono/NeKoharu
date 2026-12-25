@@ -37,6 +37,8 @@ pub struct Library {
     /// The catalog's files that texts have asked for so far, and those still to come, each with the family it's for.
     asked: Vec<str> = []
     pub wanted: Vec<(str, str)> = []
+    /// How many times fonts came from it.
+    gathered: u64 = 0
 }
 
 /// A family's name as they're matched: trimmed, in any case.
