@@ -1,0 +1,110 @@
+# Builds the app for Linux and Windows, starts each build, and, for a tag, releases them: `git tag -a v1.2.3 --cleanup=whitespace -F notes.md`,
+# whose message is the release's notes. Run by hand, it stops before the release.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  BLOOD: https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-linux-x86_64.tar.gz
+  BLOOD_SUM: 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - &blood
+        name: Blood
+        run: |
+          curl -fsSL "$BLOOD" -o "$RUNNER_TEMP/blood.tar.gz"
+          echo "$BLOOD_SUM  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c
+          version=$(sed -n 's/^version=//p' scripts/blood)
+          mkdir -p "$HOME/.blood/toolchains/v$version"
+          tar xf "$RUNNER_TEMP/blood.tar.gz" -C "$HOME/.blood/toolchains/v$version"
+      - name: The tag is the app's version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"/\1/p' src/pipeline/stages.blood)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "$GITHUB_REF_NAME isn't v$version"; exit 1; }
+      - run: scripts/blood --in true
+      - run: scripts/blood test
+      - run: scripts/blood build app.main -o out/tsurugi
+      - run: scripts/appimage
+      - name: It starts
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xdotool imagemagick mesa-vulkan-drivers libvulkan1
+          Xvfb :9 -screen 0 1600x1000x24 & sleep 2
+          export DISPLAY=:9 APPIMAGE_EXTRACT_AND_RUN=1
+          out/Tsurugi-x86_64.AppImage > start.txt 2>&1 & app=$!
+          timeout 60 xdotool search --sync --name '^Tsurugi$'
+          sleep 10
+          import -window root start.png
+          cat start.txt ~/.local/share/Tsurugi/tsurugi.log
+          kill -0 $app && ! grep -q crashed ~/.local/share/Tsurugi/tsurugi.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: linux-start, path: start.png }
+      - uses: actions/upload-artifact@v7
+        with: { name: linux, path: out/Tsurugi-x86_64.AppImage, compression-level: 0 }
+
+  windows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - *blood
+      # The image has Microsoft's SDK, so it's made here each time and kept nowhere.
+      - run: scripts/windows --in true
+      - run: scripts/windows
+      - uses: actions/upload-artifact@v7
+        with: { name: windows, path: out/Tsurugi-setup.exe, compression-level: 0 }
+
+  windows-start:
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: windows }
+      - name: It installs and starts
+        shell: pwsh
+        run: |
+          Start-Process .\Tsurugi-setup.exe -ArgumentList '/S' -Wait
+          $app = Start-Process "$env:LOCALAPPDATA\Programs\Tsurugi\tsurugi.exe" -PassThru
+          Start-Sleep 25
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $size = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $shot = [System.Drawing.Bitmap]::new($size.Width, $size.Height)
+          [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen(0, 0, 0, 0, $shot.Size)
+          $shot.Save("$PWD\start.png")
+          $log = Get-Content "$env:LOCALAPPDATA\Tsurugi\tsurugi.log"
+          $log
+          $app.Refresh()
+          if ($app.HasExited) { throw "it ended with $($app.ExitCode)" }
+          if ($app.MainWindowTitle -ne 'Tsurugi') { throw "its window is '$($app.MainWindowTitle)'" }
+          if ($log -match 'crashed') { throw 'it crashed' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: windows-start, path: start.png }
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [linux, windows, windows-start]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { pattern: "{linux,windows}", merge-multiple: true, path: out }
+      - run: |
+          # The checkout has the commit under the tag, without its message.
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > notes.md
+          gh release create "$GITHUB_REF_NAME" out/Tsurugi-x86_64.AppImage out/Tsurugi-setup.exe --verify-tag --title "Tsurugi ${GITHUB_REF_NAME#v}" --notes-file notes.md
