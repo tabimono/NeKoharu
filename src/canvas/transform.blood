@@ -204,13 +204,13 @@ fn resized(on: scene.Page, control: Control, local: geom.Rect) -> Option<scene.O
     if layer.content is .Image(_) || layer.content is .Shape(_) {
         return .Some(.TransformLayer { layer: id, by: control.transform.after(scene.Projection.of(stretch)).after(control.transform.inverse()?) })
     }
-    let (_, text) = lettered(layer)?
+    let (part, text) = lettered(layer)?
     let frame: scene.Frame = match text.frame {
         .Box { fit, anchor, .. } => .Box { bounds: scene.Bounds { x: local.x0, y: local.y0, width: local.width(), height: local.height() }, fit, anchor }
         .Path { path, fit, anchor, inset } => .Path { path: scene.Outline.of(path.path().map(stretch)), fit, anchor, inset }
         .Point => return .None
     }
-    .Some(framed(layer, std.json.encode(frame))?)
+    .Some(framed(control.layer, part, std.json.encode(frame)))
 }
 
 /// The text a layer draws, and where it lies among the layer's values: a block's source while it has no translation.
@@ -221,9 +221,8 @@ fn lettered(layer: scene.Layer) -> Option<(str, scene.Text)> {
         _ => .None
     }
 }
-/// The op that gives the text `layer` draws the frame `frame` patches it with, in JSON.
-fn framed(layer: scene.Layer, frame: str) -> Option<scene.Op> {
-    let (part, _) = lettered(layer)?
+/// The op that gives the text at `part` of `layer`'s values the frame `frame` patches it with, in JSON.
+fn framed(layer: scene.Id, part: str, frame: str) -> scene.Op {
     let own = "{\"frame\":$frame}"
-    .Some(.UpdateLayer { layer: layer.head.id.text(), patch: scene.value_of(if part == "" { own } else { "{\"$part\":$own}" }) })
+    .UpdateLayer { layer: layer.text(), patch: scene.value_of(if part == "" { own } else { "{\"$part\":$own}" }) }
 }

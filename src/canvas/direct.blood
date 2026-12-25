@@ -1,0 +1,260 @@
+/// The direct selection tool: a text's frame reshaped by its anchors, as Photoshop's Direct Selection tool reshapes a text's
+/// path, the text fitting the new shape once the drag ends. A press on an anchor or a segment drags what it picks, Shift adding
+/// to the picked anchors, and a marquee picks the anchors it encloses. A frame stays closed: removing anchors joins their
+/// neighbours, as Photoshop's Delete Anchor Point tool does, where its Delete key would open the path.
+namespace canvas
+
+/// How finely a perspective flattens a frame's curves, in its own units, and how finely one is measured.
+priv const TOLERANCE: f64 = 0.1
+
+/// The segment reaching an anchor from the one before it; a ring's first anchor's is the one that closes the ring.
+@derive(Copy, Eq) priv enum Reach { Line, Quad(geom.Point), Cubic(geom.Point, geom.Point) }
+/// One closed subpath: its anchors, each with the segment reaching it.
+priv struct Ring { all: Vec<(geom.Point, Reach)> = [] }
+
+/// A text's frame as the tool edits it: its rings in the text's own coordinates, the map that puts them on the page, and the
+/// frame they came from, whose fit and anchor an edit keeps. `part` is where the text lies among its layer's values.
+struct Shape { layer: scene.Id, part: str, frame: scene.Frame, transform: scene.Projection, rings: Vec<Ring> }
+
+/// The frame of the text `layer` draws, when the tool can edit it: a path, or a box that becomes one, but not a growing box,
+/// which has no path form, nor point text, nor a frame that reaches its horizon.
+fn Shape.of(layer: scene.Layer) -> Option<Shape> {
+    let (part, text) = lettered(layer)?
+    let path: geom.Path = match text.frame {
+        .Path { path, .. } => path.path()
+        .Box { bounds, fit, .. } => if fit is .Grow { return .None } else { geom.Path.rect(bounds.geom()) }
+        .Point => return .None
+    }
+    let _ = text.transform.map_path(path, TOLERANCE)?
+    let rings = rings(path)
+    if rings.len() == 0 { .None } else { .Some(Shape { layer: layer.head.id, part, frame: text.frame.clone(), transform: text.transform, rings }) }
+}
+
+/// Its anchors on the page, ring by ring. Each is in front of the horizon: `of` takes only a frame that is, and a drag moves one
+/// only to where the inverse map reaches.
+fn Shape.anchors(s: Shape) -> Vec<geom.Point> {
+    let out: Vec<geom.Point> = []
+    for ring in s.rings { for (at, _) in ring.all { if s.transform.map(at) is .Some(p) { out.push(p) } } }
+    out
+}
+/// Its outline on the page.
+fn Shape.outline(s: Shape) -> geom.Path { s.transform.map_path(path_of(s.rings), TOLERANCE) ?? geom.Path {} }
+
+/// The anchor nearest `at` on the page, within a handle's reach.
+priv fn Shape.anchor_at(s: Shape, at: geom.Point, view: View) -> Option<u64> {
+    let (best, off): (Option<u64>, f64) = (.None, view.length(REACH))
+    let all = s.anchors()
+    for i in 0..all.len() {
+        let d = all[i].to(at).length()
+        if d < off || d == off && best is .None {
+            best = .Some(i)
+            off = d
+        }
+    }
+    best
+}
+/// The anchors at both ends of the segment nearest `at` on the page, within a handle's reach.
+priv fn Shape.segment_at(s: Shape, at: geom.Point, view: View) -> Option<(u64, u64)> {
+    let (first, best, off): (u64, Option<(u64, u64)>, f64) = (0, .None, view.length(REACH))
+    for ring in s.rings {
+        let n = ring.all.len()
+        for i in 0..n {
+            let before = (i + n - 1) % n
+            let curve = geom.Path { els: [.Move(ring.all[before].0)] }
+            bend(mut curve, ring.all[i].1, ring.all[i].0)
+            let .Some(own) = s.transform.map_path(curve, TOLERANCE) else { continue }
+            for part in own.segments() {
+                let d = part.distance_squared(at, 0.000001).sqrt()
+                if d < off || d == off && best is .None {
+                    best = .Some((first + before, first + i))
+                    off = d
+                }
+            }
+        }
+        first += n
+    }
+    best
+}
+/// It with `anchors` moved by `by` on the page, a cubic's handles going with the anchor they leave or reach.
+fn Shape.moved(s: Shape, anchors: Vec<u64>, by: geom.Point) -> Shape {
+    let out = s.clone()
+    let .Some(back) = s.transform.inverse() else { return out }
+    let first: u64 = 0
+    for r in 0..s.rings.len() {
+        let old: view Vec<(geom.Point, Reach)> = s.rings[r].all
+        let n = old.len()
+        // Each anchor's move in the text's own coordinates, its map undone where it lies, as a perspective moves each place
+        // differently.
+        let shifts: Vec<geom.Point> = [if anchors.contains(first + i) && s.transform.map(old[i].0) is .Some(on) && back.map(on.plus(by)) is .Some(to) { old[i].0.to(to) } else { geom.Point { x: 0.0, y: 0.0 } } for i in 0..n]
+        for i in 0..n {
+            let (at, own) = old[i]
+            out.rings[r].all[i] = (at.plus(shifts[i]), match own { .Cubic(a, b) => Reach.Cubic(a.plus(shifts[(i + n - 1) % n]), b.plus(shifts[i])), other => other })
+        }
+        first += n
+    }
+    out
+}
+
+/// It without `anchors`, each removed one's neighbours joined; `None` when a ring would keep fewer than three, so Delete never
+/// opens or loses a frame.
+fn Shape.removed(s: Shape, anchors: Vec<u64>) -> Option<Shape> {
+    let out = s.clone()
+    let first: u64 = 0
+    for r in 0..s.rings.len() {
+        let n = s.rings[r].all.len()
+        let picked = [i for i in 0..n if anchors.contains(first + i)]
+        first += n
+        if picked.len() == 0 { continue }
+        if n - picked.len() < 3 { return .None }
+        // From the last, so the ones before keep their places.
+        for k in 0..picked.len() {
+            let i = picked[picked.len() - 1 - k]
+            let kept = out.rings[r].all.clone()
+            let count = kept.len()
+            let next = (i + 1) % count
+            kept[next] = (kept[next].0, joined(kept[(i + count - 1) % count].0, kept[i].1, kept[next].0, kept[next].1))
+            out.rings[r].all = [kept[j] for j in 0..count if j != i]
+        }
+    }
+    .Some(out)
+}
+/// The one segment from `from` that replaces the two meeting at a removed anchor, the first reaching it and the second leaving
+/// it for `next`: a line where both were lines, else a cubic through their outer handles.
+priv fn joined(from: geom.Point, first: Reach, next: geom.Point, second: Reach) -> Reach {
+    if first is .Line && second is .Line { return .Line }
+    .Cubic(match first { .Line => from, .Quad(c) => c, .Cubic(c, _) => c }, match second { .Line => next, .Quad(c) => c, .Cubic(_, c) => c })
+}
+
+/// The edit giving the text it as its frame: a path keeps its fit, anchor and inset; a box becomes a path with its fit and
+/// anchor and no inset.
+priv fn Shape.edit(s: Shape) -> Vec<Effect> {
+    let path = scene.Outline.of(path_of(s.rings))
+    let frame: scene.Frame = match s.frame {
+        .Path { fit, anchor, inset, .. } => .Path { path, fit, anchor, inset }
+        .Box { fit, anchor, .. } => .Path { path, fit: match fit { .Shrink => .Shrink, .Best => .Best, _ => .None }, anchor, inset: 0.0 }
+        .Point => return []
+    }
+    // A merge patch switches a box to a path by clearing the box.
+    let patch: str = std.json.encode(frame)
+    [.Edit { label: "edit_frame", ops: [framed(s.layer, s.part, "{\"box\":null,${patch[1..]}")], selects: [] }]
+}
+
+/// `path`'s closed subpaths as rings. A last anchor back on its ring's first is the first itself, and its segment the one
+/// closing the ring.
+priv fn rings(path: geom.Path) -> Vec<Ring> {
+    let (out, own): (Vec<Ring>, Vec<(geom.Point, Reach)>) = ([], [])
+    for el in path.els {
+        match el {
+            .Move(p) => {
+                closed(mut own, mut out)
+                own.push((p, Reach.Line))
+            }
+            .Line(p) => own.push((p, Reach.Line))
+            .Quad(c, p) => own.push((p, Reach.Quad(c)))
+            .Cubic(a, b, p) => own.push((p, Reach.Cubic(a, b)))
+            .Close => closed(mut own, mut out)
+        }
+    }
+    closed(mut own, mut out)
+    out
+}
+priv fn closed(mut own: Vec<(geom.Point, Reach)>, mut out: Vec<Ring>) {
+    if own.len() > 1 && own[own.len() - 1].0 == own[0].0 {
+        own[0] = (own[0].0, own[own.len() - 1].1)
+        own.truncate(own.len() - 1)
+    }
+    if own.len() > 0 { out.push(Ring { all: own.clone() }) }
+    own.clear()
+}
+/// `rings` as a path, each closed.
+priv fn path_of(rings: Vec<Ring>) -> geom.Path {
+    let out = geom.Path {}
+    for ring in rings {
+        out.els.push(.Move(ring.all[0].0))
+        for i in 1..ring.all.len() { bend(mut out, ring.all[i].1, ring.all[i].0) }
+        if ring.all[0].1 != .Line { bend(mut out, ring.all[0].1, ring.all[0].0) }
+        out.els.push(.Close)
+    }
+    out
+}
+priv fn bend(mut path: geom.Path, by: Reach, to: geom.Point) { path.els.push(match by { .Line => .Line(to), .Quad(c) => .Quad(c, to), .Cubic(a, b) => .Cubic(a, b, to) }) }
+
+/// Picked anchors dragged from `start` to `current` on the page.
+struct Reshape { shape: Shape, anchors: Vec<u64>, start: geom.Point, current: geom.Point }
+fn Reshape.shaped(r: Reshape) -> Shape { r.shape.moved(r.anchors, r.start.to(r.current)) }
+/// The edit the drag leaves, if it moved.
+fn Reshape.finish(r: Reshape) -> Vec<Effect> { if r.current == r.start { [] } else { r.shaped().edit() } }
+
+/// A marquee over the selected text's anchors, with those kept while Shift is held; a click outside the text drops the text.
+struct Gather { shape: Shape, start: geom.Point, current: geom.Point, before: Vec<u64>, inside: bool }
+/// The anchors it encloses, with those kept.
+fn Gather.picked(g: Gather) -> Vec<u64> {
+    let (rect, all, out) = (geom.Rect.of(g.start, g.current), g.shape.anchors(), g.before.clone())
+    for i in 0..all.len() { if rect.contains(all[i]) && !out.contains(i) { out.push(i) } }
+    out
+}
+fn Gather.drops(g: Gather, view: View) -> bool {
+    let rect = geom.Rect.of(g.start, g.current)
+    rect.width().max(rect.height()) <= view.length(REACH) * 0.5 && !g.inside
+}
+
+/// The anchors picked on the one selected text's frame; another selection drops them.
+fn Canvas.picked(c: Canvas) -> Vec<u64> { if c.single() is .Some(id) && c.anchored == .Some(id) { c.anchors.clone() } else { [] } }
+/// The one selected text's frame.
+fn Canvas.shape(c: Canvas) -> Option<Shape> {
+    let id = c.single()?
+    for s in c.shapes { if s.layer == id { return .Some(s.clone()) } }
+    .None
+}
+
+/// A press: on the selected text's anchor or segment, a drag of what it picks; on another text, that text selected; else a
+/// marquee over the selected text's anchors.
+fn Canvas.reshape(mut c: Canvas, at: Sample) {
+    let (own, current) = (c.shape(), c.picked())
+    let kept: Vec<u64> = if at.keys.shift { current.clone() } else { [] }
+    if own is .Some(shape) {
+        let more: Vec<u64> = []
+        if shape.anchor_at(at.page, c.view) is .Some(i) {
+            if !at.keys.shift && current.contains(i) { kept = current.clone() }
+            more.push(i)
+        } else if shape.segment_at(at.page, c.view) is .Some((a, b)) {
+            more.push(a)
+            more.push(b)
+        }
+        if more.len() > 0 {
+            for i in more { if !kept.contains(i) { kept.push(i) } }
+            c.anchors = kept.clone()
+            c.anchored = .Some(shape.layer)
+            c.gesture = .Reshape(Reshape { shape: shape.clone(), anchors: kept, start: at.page, current: at.page })
+            return
+        }
+    }
+    let inside = own is .Some(shape) && geom.winding(shape.outline().flatten(0.1), at.page) != 0
+    if !inside {
+        for i in 0..c.controls.len() {
+            let on: view Control = c.controls[c.controls.len() - 1 - i]
+            if !on.picks || on.locked || !on.contains(at.page) || c.single() == .Some(on.layer) { continue }
+            if [true for s in c.shapes if s.layer == on.layer].len() > 0 {
+                c.selection = [on.layer]
+                return
+            }
+        }
+    }
+    if own is .Some(shape) { c.gesture = .Gather(Gather { shape: shape.clone(), start: at.page, current: at.page, before: kept, inside }) } else { c.selection.clear() }
+}
+
+/// Removes the picked anchors from the selected text's frame, as Delete does; `None` when none is picked.
+pub fn Canvas.delete_anchors(mut c: Canvas) -> Option<Vec<Effect>> {
+    let picked = c.picked()
+    if picked.len() == 0 { return .None }
+    c.anchors.clear()
+    let out: Vec<Effect> = if c.shape()?.removed(picked) is .Some(shape) { shape.edit() } else { [] }
+    .Some(out)
+}
+
+/// A frame's outline and its anchors, as Photoshop draws a path's: hollow squares, and the picked ones filled.
+fn Pen.anchored(p: Pen, s: Shape, picked: Vec<u64>, mut out: Vec<page.Part>) {
+    p.outline(s.outline(), mut out)
+    let all = s.anchors()
+    for i in 0..all.len() { p.square(p.map.map(all[i]), ANCHOR, if picked.contains(i) { p.color } else { WHITE }, p.color, mut out) }
+}

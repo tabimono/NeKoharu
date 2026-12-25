@@ -563,7 +563,7 @@ priv fn State.act(mut s: State, lanes: work.Lanes, act: Act, mut c: ui.Cmds<Msg>
             every(on.layers, mut all)
             s.open[0].canvas.select(all)
         }
-        .Delete => if s.open[0].page is .Some(id) && s.open[0].session.project.page(id) is .Some(on) {
+        .Delete => if s.chosen.canvas.tool is .DirectSelect && s.open[0].canvas.delete_anchors() is .Some(made) { s.carry(lanes, made, mut c)? } else if s.open[0].page is .Some(id) && s.open[0].session.project.page(id) is .Some(on) {
             let gone: Vec<scene.Id> = []
             removable(on.layers, s.open[0].canvas.selection.clone(), mut gone)
             if gone.len() == 0 { return }
@@ -640,6 +640,10 @@ fn State.build(mut s: State) needs { native.C } {
     try {
         let frame = s.renderer[0].frame(s.open[0].session, id)?
         if s.open[0].session.project.page(id) is .Some(on) { s.open[0].canvas.show(s.renderer[0], move frame, on) }
+        if s.open[0].canvas.typing.len() > 0 && s.open[0].canvas.typing[0].layer is .Some(own) && s.lettered_as(own) is .Some(text) {
+            let meta = s.open[0].session.project.meta.clone()
+            s.open[0].canvas.typing[0].rebase(mut s.renderer[0].library, meta, text)?
+        }
     } catch {
         native.Failed { message, .. } => s.fail(message)
         e => s.fail("$e")

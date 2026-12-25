@@ -38,7 +38,7 @@ priv fn prefers_dark() -> bool needs { std.sys.Process } {
 }
 
 /// Keeps what is being typed, for the window closed.
-priv fn State.end(mut s: State) needs { native.C, std.sys.Stdio } {
+priv fn State.end(mut s: State) needs { native.C, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     try { s.finish()? } catch { e => std.sys.Stdio.eprintln("the text being typed can't be saved: $e") }
     s.close()
 }

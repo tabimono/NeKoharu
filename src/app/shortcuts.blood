@@ -2,17 +2,17 @@
 namespace app
 
 /// What a key can be given to.
-@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") enum Shortcut { Undo, Redo, Paste, SelectAll, Delete, ZoomIn, ZoomOut, Fit, ActualSize, Original, Rulers, Grid, Snap, Deselect, Select, Marquee, Lasso, MagicWand, Text, Draw, Eraser, ColorPicker, Remove, CloneStamp, Pan, Rotate, SmallerBrush, BiggerBrush }
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") enum Shortcut { Undo, Redo, Paste, SelectAll, Delete, ZoomIn, ZoomOut, Fit, ActualSize, Original, Rulers, Grid, Snap, Deselect, Select, DirectSelect, Marquee, Lasso, MagicWand, Text, Block, Draw, Eraser, ColorPicker, Remove, CloneStamp, Pan, Rotate, SmallerBrush, BiggerBrush }
 
 /// The shortcuts as the menus and the bars group them, each with its name and its key: what's held with it, then a letter, what a
 /// US layout types there, or a key's name.
-priv const COMMANDS: [(str, Shortcut, str, str); 28] = [
+priv const COMMANDS: [(str, Shortcut, str, str); 30] = [
     ("menu.edit", Shortcut.Undo, "menu.undo", "Ctrl+z"), ("menu.edit", Shortcut.Redo, "menu.redo", "Ctrl+Shift+z"), ("menu.edit", Shortcut.Paste, "menu.paste", "Ctrl+v")
     ("menu.edit", Shortcut.SelectAll, "menu.selectAllLayers", "Ctrl+a"), ("menu.edit", Shortcut.Deselect, "fill.deselect", "Ctrl+d"), ("menu.edit", Shortcut.Delete, "menu.delete", "Delete")
     ("menu.view", Shortcut.ZoomIn, "menu.zoomIn", "Ctrl+="), ("menu.view", Shortcut.ZoomOut, "menu.zoomOut", "Ctrl+-"), ("menu.view", Shortcut.Fit, "menu.fit", "Ctrl+0"), ("menu.view", Shortcut.ActualSize, "menu.actualSize", "Ctrl+1")
     ("menu.view", Shortcut.Original, "menu.original", "\\"), ("menu.view", Shortcut.Rulers, "menu.rulers", "Ctrl+r"), ("menu.view", Shortcut.Grid, "menu.grid", "Ctrl+'"), ("menu.view", Shortcut.Snap, "menu.snapToGrid", "Ctrl+Shift+;")
-    ("settings.keyboard.tools", Shortcut.Select, "tools.select", "v"), ("settings.keyboard.tools", Shortcut.Marquee, "tools.marquee", "m"), ("settings.keyboard.tools", Shortcut.Lasso, "tools.lasso", "l"), ("settings.keyboard.tools", Shortcut.MagicWand, "tools.magic_wand", "w")
-    ("settings.keyboard.tools", Shortcut.Text, "tools.text", "t"), ("settings.keyboard.tools", Shortcut.Draw, "tools.draw", "b"), ("settings.keyboard.tools", Shortcut.Eraser, "tools.eraser", "e"), ("settings.keyboard.tools", Shortcut.ColorPicker, "tools.color_picker", "i")
+    ("settings.keyboard.tools", Shortcut.Select, "tools.select", "v"), ("settings.keyboard.tools", Shortcut.DirectSelect, "tools.direct_select", "a"), ("settings.keyboard.tools", Shortcut.Marquee, "tools.marquee", "m"), ("settings.keyboard.tools", Shortcut.Lasso, "tools.lasso", "l"), ("settings.keyboard.tools", Shortcut.MagicWand, "tools.magic_wand", "w")
+    ("settings.keyboard.tools", Shortcut.Text, "tools.text", "t"), ("settings.keyboard.tools", Shortcut.Block, "tools.block", "k"), ("settings.keyboard.tools", Shortcut.Draw, "tools.draw", "b"), ("settings.keyboard.tools", Shortcut.Eraser, "tools.eraser", "e"), ("settings.keyboard.tools", Shortcut.ColorPicker, "tools.color_picker", "i")
     ("settings.keyboard.tools", Shortcut.Remove, "tools.remove", "j"), ("settings.keyboard.tools", Shortcut.CloneStamp, "tools.clone_stamp", "s"), ("settings.keyboard.tools", Shortcut.Pan, "tools.pan", "h"), ("settings.keyboard.tools", Shortcut.Rotate, "tools.rotate", "r")
     ("settings.keyboard.tools", Shortcut.SmallerBrush, "tools.decreaseBrushSize", "["), ("settings.keyboard.tools", Shortcut.BiggerBrush, "tools.increaseBrushSize", "]")
 ]

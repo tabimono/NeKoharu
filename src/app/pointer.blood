@@ -53,7 +53,7 @@ fn State.on_canvas(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
         .Move { x, y, keys } => {
             if s.renderer.len() == 0 { return }
             let was = if s.open[0].canvas.typing.len() > 0 { s.open[0].canvas.typing[0].version } else { 0 }
-            s.open[0].canvas.moved(s.renderer[0], with, s.open[0].canvas.sample(x, y, keys, 1))
+            s.open[0].canvas.moved(mut s.renderer[0], with, s.open[0].canvas.sample(x, y, keys, 1))?
             if s.open[0].canvas.typing.len() > 0 && s.open[0].canvas.typing[0].version != was { s.shown(mut c) }
         }
         .Up { x, y, keys } => {
@@ -65,11 +65,16 @@ fn State.on_canvas(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
                 s.open[0].canvas = move own
                 fail e
             } }
+            let drafted = own.typing.len() > 0 && own.typing[0].layer is .None
             s.open[0].canvas = move own
             s.carry(lanes, made, mut c)?
+            if drafted {
+                s.shown(mut c)
+                c.focus(canvas_id())
+            }
         }
         .Cancel => s.open[0].canvas.cancel()
-        .Held(keys) => if s.renderer.len() > 0 { s.open[0].canvas.held(s.renderer[0], with, keys) }
+        .Held(keys) => if s.renderer.len() > 0 { s.open[0].canvas.held(mut s.renderer[0], with, keys)? }
         .Leave => s.open[0].canvas.leave()
         .Wheel { x, y, dx, dy, keys } => {
             let k = SCROLL / NOTCH
@@ -97,11 +102,11 @@ fn State.on_canvas(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
             }
         }
         .Text(text) => if s.open[0].canvas.typing.len() > 0 {
-            s.open[0].canvas.typing[0].insert(mut s.renderer[0].library, s.meta(), text)?
+            s.open[0].canvas.typing[0].insert(mut s.renderer[0].library, text)?
             s.shown(mut c)
         }
         .Composing { text, caret } => if s.open[0].canvas.typing.len() > 0 {
-            s.open[0].canvas.typing[0].compose(mut s.renderer[0].library, s.meta(), text, caret)?
+            s.open[0].canvas.typing[0].compose(mut s.renderer[0].library, text, caret)?
             s.shown(mut c)
         }
         _ => ()
@@ -110,17 +115,17 @@ fn State.on_canvas(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
 
 /// Whether a press at `at` goes into a text: the one typed into, which it ends elsewhere, or one the Text tool or a double click
 /// opens.
-priv fn State.letters_at(mut s: State, at: canvas.Sample, mut c: ui.Cmds<Msg>) -> bool needs { native.C } fails { scene.Error, native.Failed } {
-    if s.open[0].canvas.typing.len() > 0 && s.open[0].canvas.typing[0].covers(at.page, s.open[0].canvas.view.length(canvas.AROUND)) {
-        s.open[0].canvas.typing[0].press(mut s.renderer[0].library, s.meta(), at.page, at.keys.shift, at.clicks)?
-        s.open[0].canvas.hold_text()
-        s.shown(mut c)
+priv fn State.letters_at(mut s: State, at: canvas.Sample, mut c: ui.Cmds<Msg>) -> bool needs { native.C, std.sys.Clock, std.sys.Random } fails { scene.Error, native.Failed } {
+    if s.open[0].canvas.typing.len() > 0 {
+        if s.open[0].canvas.press_text(mut s.renderer[0].library, at)? { s.shown(mut c) } else {
+            s.finish()?
+            s.touched(mut c)
+        }
         return true
     }
-    s.finish()?
-    s.build()
     let tool = s.chosen.canvas.tool
-    if !(tool is .Text) && !(tool is .Select && at.clicks == 2) { return false }
+    // With Shift it starts a new text over one, as Photoshop's does.
+    if !(tool is .Text && !at.keys.shift) && !(tool is .Select && at.clicks >= 2) { return false }
     if canvas.hit(s.renderer[0], s.open[0].canvas.frame[0], s.open[0].canvas.controls, at.page) is .Some(on) && (on.kind is .Text || on.kind is .Block) {
         s.letter(on.layer, .Some(at.page), if tool is .Select { 1 } else { at.clicks }, mut c)?
         s.open[0].canvas.hold_text()
@@ -129,14 +134,18 @@ priv fn State.letters_at(mut s: State, at: canvas.Sample, mut c: ui.Cmds<Msg>) -
     false
 }
 
+/// Makes an edit of the canvas's, one undo step, and selects what it asks.
+priv fn State.edits(mut s: State, label: str, ops: Vec<scene.Op>, selects: Vec<str>) needs { native.C, std.sys.Clock, std.sys.Random } fails { scene.Error } {
+    let made = s.open[0].session.edit(label, ops.clone())?
+    let picked: Vec<scene.Id> = [m.id for m in made if selects.contains(m.label)]
+    if picked.len() > 0 { s.open[0].canvas.select(picked) }
+}
 /// Does what the canvas asks.
-priv fn State.carry(mut s: State, lanes: work.Lanes, move asked: Vec<canvas.Effect>, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
+fn State.carry(mut s: State, lanes: work.Lanes, move asked: Vec<canvas.Effect>, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
     for effect in asked {
         match effect.clone() {
             .Edit { label, ops, selects } => {
-                let made = s.open[0].session.edit(label, ops)?
-                let picked: Vec<scene.Id> = [m.id for m in made if selects.contains(m.label)]
-                if picked.len() > 0 { s.open[0].canvas.select(picked) }
+                s.edits(label, ops, selects)?
                 s.touched(mut c)
             }
             .Diameter(size) => s.chosen.canvas.brush.diameter = size
@@ -180,21 +189,22 @@ fn State.shown(mut s: State, mut c: ui.Cmds<Msg>) {
     c.after(BLINK, .Blink(s.beat))
 }
 
+/// The shown page's text `id` letters, as typing takes it.
+fn State.lettered_as(s: State, id: scene.Id) -> Option<scene.Text> {
+    let layer = s.open[0].session.project.page(s.open[0].page?)?.layer(id)?
+    if layer.lettering() is .Some(own) { return .Some(own) }
+    if layer.content is .Block(b) { .Some(b.view().source.blank()) } else { .None }
+}
+
 /// Types into what `id` letters: at the page point pressed, or with all of it selected. A block without a translation starts
 /// one in its source's place and style.
-fn State.letter(mut s: State, id: scene.Id, at: Option<geom.Point>, clicks: u32, mut c: ui.Cmds<Msg>) needs { native.C } fails { scene.Error, native.Failed } {
+fn State.letter(mut s: State, id: scene.Id, at: Option<geom.Point>, clicks: u32, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Clock, std.sys.Random } fails { scene.Error, native.Failed } {
     s.finish()?
     if s.open.len() == 0 || s.renderer.len() == 0 { return }
-    let .Some(on) = s.open[0].page else { return }
-    let found: Option<scene.Text> = .None
-    if s.open[0].session.project.page(on) is .Some(held) && held.layer(id) is .Some(layer) {
-        found = layer.lettering()
-        if layer.content is .Block(b) && found is .None { found = .Some(b.view().source.blank()) }
-    }
-    let .Some(text) = found else { return }
+    let .Some(text) = s.lettered_as(id) else { return }
     let meta = s.open[0].session.project.meta.clone()
-    let typing = canvas.Typing.start(mut s.renderer[0].library, meta, id, text)?
-    if at is .Some(p) { typing.press(mut s.renderer[0].library, meta, p, false, clicks)? } else { typing.select_all() }
+    let typing = canvas.Typing.start(mut s.renderer[0].library, meta, .Some(id), text)?
+    if at is .Some(p) { typing.press(mut s.renderer[0].library, p, false, clicks)? } else { typing.select_all() }
     s.open[0].canvas.typing = [move typing]
     s.open[0].canvas.select([id])
     s.open[0].canvas.hover = .None
@@ -206,15 +216,18 @@ fn State.letter(mut s: State, id: scene.Id, at: Option<geom.Point>, clicks: u32,
 }
 
 /// Ends typing and keeps what was typed, as one step.
-fn State.finish(mut s: State) needs { native.C } fails { scene.Error } {
+fn State.finish(mut s: State) needs { native.C, std.sys.Clock, std.sys.Random } fails { scene.Error } {
     if s.open.len() == 0 { return }
     let .Some(typing) = move s.open[0].canvas.typing.try_pop() else { return }
     s.leave_text()
-    let id = typing.layer
-    if typing.finished() is .Some(text) {
-        s.open[0].session.set_rich_text("set_text", id, text)?
-        if s.open[0].page is .Some(on) { s.stale(on) }
+    let .Some(on) = s.open[0].page else { return }
+    if typing.layer is .Some(id) {
+        if typing.finished() is .Some(text) { s.open[0].session.set_rich_text("set_text", id, text)? }
+    } else {
+        let made: Vec<canvas.Effect> = if s.open[0].session.project.page(on) is .Some(held) { typing.added(held) } else { [] }
+        for effect in made { if effect is .Edit { label, ops, selects } { s.edits(label, ops, selects)? } }
     }
+    s.stale(on)
 }
 
 /// The tool the text was opened with, once typing has ended.
@@ -225,7 +238,7 @@ priv fn State.leave_text(mut s: State) {
 }
 
 /// A key while typing, as Photoshop's Type tool takes them.
-fn State.typed(mut s: State, key: ui.KeyIn, keys: canvas.Keys, mut c: ui.Cmds<Msg>) needs { native.C } fails { scene.Error, native.Failed } {
+fn State.typed(mut s: State, key: ui.KeyIn, keys: canvas.Keys, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Clock, std.sys.Random } fails { scene.Error, native.Failed } {
     let meta = s.open[0].session.project.meta.clone()
     let (shift, unit, scope): (bool, canvas.Unit, canvas.Scope) = (keys.shift, if keys.ctrl { .Word } else { .Grapheme }, if keys.ctrl { .Text } else { .Line })
     let vertical = s.open[0].canvas.typing[0].vertical()
@@ -239,12 +252,12 @@ fn State.typed(mut s: State, key: ui.KeyIn, keys: canvas.Keys, mut c: ui.Cmds<Ms
                 s.finish()?
                 return c.after(std.time.millis(400), .Thumb)
             }
-            s.open[0].canvas.typing[0].insert(mut s.renderer[0].library, meta, "\n")?
+            s.open[0].canvas.typing[0].insert(mut s.renderer[0].library, "\n")?
         }
-        .Space => s.open[0].canvas.typing[0].insert(mut s.renderer[0].library, meta, " ")?
-        .Tab => s.open[0].canvas.typing[0].insert(mut s.renderer[0].library, meta, "\t")?
-        .Backspace => s.open[0].canvas.typing[0].delete(mut s.renderer[0].library, meta, .Back, unit)?
-        .Delete => s.open[0].canvas.typing[0].delete(mut s.renderer[0].library, meta, .Forward, unit)?
+        .Space => s.open[0].canvas.typing[0].insert(mut s.renderer[0].library, " ")?
+        .Tab => s.open[0].canvas.typing[0].insert(mut s.renderer[0].library, "\t")?
+        .Backspace => s.open[0].canvas.typing[0].delete(mut s.renderer[0].library, .Back, unit)?
+        .Delete => s.open[0].canvas.typing[0].delete(mut s.renderer[0].library, .Forward, unit)?
         // Along a column the caret runs down; across, columns run right to left.
         .Left => if vertical { s.open[0].canvas.typing[0].line(.Forward, shift) } else { s.open[0].canvas.typing[0].step(.Back, unit, shift)? }
         .Right => if vertical { s.open[0].canvas.typing[0].line(.Back, shift) } else { s.open[0].canvas.typing[0].step(.Forward, unit, shift)? }
@@ -256,14 +269,14 @@ fn State.typed(mut s: State, key: ui.KeyIn, keys: canvas.Keys, mut c: ui.Cmds<Ms
             let letter = latin(ch)
             if letter == 'a' { s.open[0].canvas.typing[0].select_all() }
             else if letter == 'v' { s.pasting = true }
-            else if letter == 'y' || letter == 'z' && shift { s.open[0].canvas.typing[0].retrace(mut s.renderer[0].library, meta, .Forward)? }
-            else if letter == 'z' { s.open[0].canvas.typing[0].retrace(mut s.renderer[0].library, meta, .Back)? }
+            else if letter == 'y' || letter == 'z' && shift { s.open[0].canvas.typing[0].retrace(mut s.renderer[0].library, .Forward)? }
+            else if letter == 'z' { s.open[0].canvas.typing[0].retrace(mut s.renderer[0].library, .Back)? }
             else {
                 let text = s.open[0].canvas.typing[0].selected_text()
                 if text != "" { s.copied = .Some(text) }
                 if letter == 'x' {
                     let range = s.open[0].canvas.typing[0].selected()
-                    s.open[0].canvas.typing[0].remove(mut s.renderer[0].library, meta, range)?
+                    s.open[0].canvas.typing[0].remove(mut s.renderer[0].library, range)?
                 }
             }
         }

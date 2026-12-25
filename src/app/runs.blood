@@ -30,8 +30,8 @@ priv fn Rate.read(mut r: Rate, now: u64) {
 }
 
 /// Runs `stages` on `target` of the open project.
-fn State.start(mut s: State, lanes: work.Lanes, target: work.Target, stages: Vec<pipeline.Stage>) needs { native.C } fails { scene.Error, native.Failed } { s.start_with(lanes, target, stages, s.pipeline.clone())? }
-fn State.start_with(mut s: State, lanes: work.Lanes, target: work.Target, stages: Vec<pipeline.Stage>, config: pipeline.PipelineConfig) needs { native.C } fails { scene.Error, native.Failed } {
+fn State.start(mut s: State, lanes: work.Lanes, target: work.Target, stages: Vec<pipeline.Stage>) needs { native.C, std.sys.Clock, std.sys.Random } fails { scene.Error, native.Failed } { s.start_with(lanes, target, stages, s.pipeline.clone())? }
+fn State.start_with(mut s: State, lanes: work.Lanes, target: work.Target, stages: Vec<pipeline.Stage>, config: pipeline.PipelineConfig) needs { native.C, std.sys.Clock, std.sys.Random } fails { scene.Error, native.Failed } {
     s.finish()?
     if s.open.len() == 0 { return }
     try { let _ = s.runs.start(s.open[0].session.project, target, stages, config)? } catch { work.Refused { message } => s.fail(message) }
@@ -69,7 +69,7 @@ priv fn State.shares(mut s: State, job: work.Job) -> Vec<(Option<scene.Id>, Vec<
 }
 
 /// Fills the area marked on the page after the fill bar's prompt, with its own model.
-fn State.fill(mut s: State, lanes: work.Lanes) needs { native.C } fails { scene.Error, native.Failed } {
+fn State.fill(mut s: State, lanes: work.Lanes) needs { native.C, std.sys.Clock, std.sys.Random } fails { scene.Error, native.Failed } {
     if s.open.len() == 0 || s.open[0].canvas.area.len() == 0 { return }
     let .Some(id) = s.open[0].page else { return }
     let config = s.pipeline.clone()
@@ -139,8 +139,7 @@ priv fn State.made(mut s: State, lanes: work.Lanes, job: work.Job, seen: scene.P
     try { let _ = s.open[0].session.edit(job.stage.name(), move ops)? } catch { e => s.fail("$e") }
     lanes.answer(job.lane(), .Kept)
     // A text typed into may be gone, with nothing left to keep what was typed.
-    if s.open[0].canvas.typing.len() > 0 {
-        let id = s.open[0].canvas.typing[0].layer
+    if s.open[0].canvas.typing.len() > 0 && s.open[0].canvas.typing[0].layer is .Some(id) {
         if s.open[0].session.project.page_of(id) is .None { s.open[0].canvas.typing.clear() }
     }
     s.stale(job.page)

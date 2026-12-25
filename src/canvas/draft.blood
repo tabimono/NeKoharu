@@ -1,0 +1,54 @@
+/// A frame dragged out on the page: the text tool's, which typing then fills, point text at a click and box text over a drag,
+/// and the text block tool's, for a text detection missed.
+namespace canvas
+
+/// A drag shorter than this on both sides, in points, is a click.
+priv const CLICK: f64 = 4.0
+
+/// It on the page, its corners on the grid while it snaps.
+struct Draft { block: bool, start: geom.Point, current: geom.Point }
+
+/// Where a drag's corner or side goes: the pointer's place, on the grid while it snaps.
+fn snapped(view: View, grid: Grid, at: Sample) -> geom.Point { if Snap.of(view, grid, at.keys) is .Some(s) { s.point(at.page) } else { at.page } }
+
+fn Draft.rect(d: Draft) -> geom.Rect { geom.Rect.of(d.start, d.current) }
+fn Draft.clicked(d: Draft, view: View) -> bool { d.rect().width() < view.length(CLICK) && d.rect().height() < view.length(CLICK) }
+
+/// The empty text where the drag went, for typing to fill and add.
+fn Draft.text(d: Draft, view: View) -> scene.Text {
+    let r = d.rect()
+    let (at, frame): (geom.Point, scene.Frame) = if d.clicked(view) { (d.start, .Point) } else { (geom.Point { x: r.x0, y: r.y0 }, .Box { bounds: scene.Bounds { x: 0.0, y: 0.0, width: r.width(), height: r.height() } }) }
+    scene.Text { frame, transform: scene.Projection.of(geom.Affine.translate(at.x, at.y)) }
+}
+
+/// The label of a text the canvas makes.
+const TEXT: str = "$$text"
+
+/// The step adding a block: its source's frame and its mask are the box, and it goes in the balloon under the box's middle, else
+/// in the panel, else on the page. A click adds none.
+fn Draft.boxed(d: Draft, view: View, on: scene.Page) -> Vec<Effect> {
+    if d.clicked(view) { return [] }
+    let .Some(rect) = scene.Rect.covering(d.rect(), on.size) else { return [] }
+    let holder = under(on.layers, true, d.rect().center()) ?? under(on.layers, false, d.rect().center()) ?? (scene.Id.none(), on.layers.len())
+    let source = scene.Text {
+        frame: .Box { bounds: scene.Bounds { x: rect.x.to_f64(), y: rect.y.to_f64(), width: rect.width.to_f64(), height: rect.height.to_f64() } }
+        direction: if rect.height > rect.width { .Vertical } else { .Horizontal }
+    }
+    let layer = scene.Layer.of(.Block(Box.new(scene.Block { source, mask: scene.Part.empty(.Some(.Add)), cleanup: scene.Part.empty(.None) })))
+    let ops: Vec<scene.Op> = [
+        .AddLayer { id: TEXT, page: on.id.text(), parent: if holder.0 == scene.Id.none() { "" } else { holder.0.text() }, index: holder.1, layer }
+        .WritePixels { layer: "${TEXT}.mask", rect, pixels: Vec.filled(rect.width.to_u64() * rect.height.to_u64(), 255) }
+    ]
+    [.Edit { label: "add_text", ops, selects: [TEXT] }]
+}
+/// The topmost unlocked balloon, or panel, whose outline holds `at`, and how many layers it has.
+priv fn under(layers: Vec<scene.Layer>, balloon: bool, at: geom.Point) -> Option<(scene.Id, u64)> {
+    for i in 0..layers.len() {
+        let layer: view scene.Layer = layers[layers.len() - 1 - i]
+        if layer.head.locked { continue }
+        if under(layer.children, balloon, at) is .Some(own) { return .Some(own) }
+        let path: Option<geom.Path> = match layer.content { .Balloon(p) => if balloon { .Some(p.outline.path()) } else { .None }, .Panel(p) => if balloon { .None } else { .Some(p.outline.path()) }, _ => .None }
+        if path is .Some(own) && geom.winding(own.flatten(0.1), at) != 0 { return .Some((layer.head.id, layer.children.len())) }
+    }
+    .None
+}

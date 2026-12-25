@@ -17,9 +17,23 @@ priv struct Held { content: scene.RichText, caret: u64, anchor: u64 }
 /// The input method's text while it composes, and where its own caret is.
 struct Composition { text: str, caret: u64 }
 
+/// What a press on the text does until it lifts.
+priv enum Hold {
+    None
+    /// Selects across it.
+    Select
+    /// Moves it, as Photoshop's Type tool does from just outside it or with Ctrl held: its bounds on the page as the move
+    /// started, which snap as a move's do, and its place then.
+    Move { start: geom.Point, bounds: geom.Rect, from: scene.Projection, by: geom.Point }
+    /// Resizes a box text's box by a handle, as Photoshop's paragraph type box does while its type is edited, from its control
+    /// as the drag started to `local`; a cancel puts its frame and its layout back.
+    Resize { handle: Handle, control: Control, local: geom.Rect, frame: scene.Frame, set: page.Lettering }
+}
+
 pub struct Typing {
-    /// The text layer typed into, or the block whose translation.
-    pub layer: scene.Id
+    /// The text layer typed into, or the block whose translation; `None` for a new text.
+    pub layer: Option<scene.Id>
+    meta: scene.Meta
     /// The text typed into: its frame, transform and style. Its content is `content`.
     base: scene.Text
     /// The content as typing found it, so leaving it unchanged commits nothing.
@@ -39,13 +53,14 @@ pub struct Typing {
     /// Bumped by every change it shows, which its caret then shows from.
     pub version: u64 = 0
     lettering: page.Lettering
+    priv hold: Hold = .None
     /// Names the shown text among all drawn.
     key: scene.Hash
 }
 
 /// Types into `text`, which `layer` letters.
-pub fn Typing.start(mut lib: page.Library, meta: scene.Meta, layer: scene.Id, text: scene.Text) -> Typing needs { native.C } fails { native.Failed } {
-    Typing { layer, base: text.clone(), original: text.content.clone(), content: text.content.clone(), lettering: page.lettering(mut lib, meta, text)?, key: named(meta, text) }
+pub fn Typing.start(mut lib: page.Library, meta: scene.Meta, layer: Option<scene.Id>, text: scene.Text) -> Typing needs { native.C } fails { native.Failed } {
+    Typing { layer, meta: meta.clone(), base: text.clone(), original: text.content.clone(), content: text.content.clone(), lettering: page.lettering(mut lib, meta, text)?, key: named(meta, text) }
 }
 
 priv fn named(meta: scene.Meta, text: scene.Text) -> scene.Hash { scene.Hash.of("typed ${std.json.encode(text)} ${std.json.encode(meta)}") }
@@ -88,10 +103,10 @@ priv fn Typing.shown(t: Typing) -> scene.Text {
 }
 
 /// Lays the shown text out again after a change.
-priv fn Typing.relay(mut t: Typing, mut lib: page.Library, meta: scene.Meta) needs { native.C } fails { native.Failed } {
+priv fn Typing.relay(mut t: Typing, mut lib: page.Library) needs { native.C } fails { native.Failed } {
     let shown = t.shown()
-    t.lettering = page.lettering(mut lib, meta, shown)?
-    t.key = named(meta, shown)
+    t.lettering = page.lettering(mut lib, t.meta, shown)?
+    t.key = named(t.meta, shown)
     t.touch()
 }
 
@@ -109,7 +124,7 @@ priv fn Typing.keep(mut t: Typing, run: Option<Run>) {
 }
 
 /// Takes the text back to before its last change while typing, or forward to after the last one undone.
-pub fn Typing.retrace(mut t: Typing, mut lib: page.Library, meta: scene.Meta, way: Way) needs { native.C } fails { native.Failed } {
+pub fn Typing.retrace(mut t: Typing, mut lib: page.Library, way: Way) needs { native.C } fails { native.Failed } {
     t.settle()
     let now = Held { content: t.content.clone(), caret: t.caret, anchor: t.anchor }
     let step = if way is .Back { t.undone.try_pop() } else { t.redone.try_pop() }
@@ -120,7 +135,7 @@ pub fn Typing.retrace(mut t: Typing, mut lib: page.Library, meta: scene.Meta, wa
     t.anchor = to.anchor
     t.held = .None
     t.goal = .None
-    t.relay(mut lib, meta)?
+    t.relay(mut lib)?
 }
 
 /// The marks a character typed now takes: what the caret holds, the first selected character's, or the one's before the caret.
@@ -134,7 +149,7 @@ priv fn Typing.marks_held(t: Typing) -> scene.CharStyle {
 }
 
 /// Types `text` over the selection.
-pub fn Typing.insert(mut t: Typing, mut lib: page.Library, meta: scene.Meta, text: str) needs { native.C } fails { native.Failed } {
+pub fn Typing.insert(mut t: Typing, mut lib: page.Library, text: str) needs { native.C } fails { native.Failed } {
     t.keep(.Some(.Insert))
     let range = t.selected()
     let marks = t.marks_held()
@@ -143,29 +158,29 @@ pub fn Typing.insert(mut t: Typing, mut lib: page.Library, meta: scene.Meta, tex
     t.anchor = t.caret
     t.held = .None
     t.goal = .None
-    t.relay(mut lib, meta)?
+    t.relay(mut lib)?
     t.run = .Some(.Insert)
 }
 
 /// Deletes the selection, or with none, the `unit` beside the caret.
-pub fn Typing.delete(mut t: Typing, mut lib: page.Library, meta: scene.Meta, way: Way, unit: Unit) needs { native.C } fails { native.Failed } {
+pub fn Typing.delete(mut t: Typing, mut lib: page.Library, way: Way, unit: Unit) needs { native.C } fails { native.Failed } {
     let range = t.selected()
     if range.is_empty() {
         let to = beside(t.content.text(), t.caret, way, unit)?
         range = scene.Range { from: std.num.min(t.caret, to), to: std.num.max(t.caret, to) }
     }
-    t.remove(mut lib, meta, range)?
+    t.remove(mut lib, range)?
 }
 
 /// Takes `range` out of the text; an empty one leaves it as it is.
-pub fn Typing.remove(mut t: Typing, mut lib: page.Library, meta: scene.Meta, range: scene.Range) needs { native.C } fails { native.Failed } {
+pub fn Typing.remove(mut t: Typing, mut lib: page.Library, range: scene.Range) needs { native.C } fails { native.Failed } {
     if range.is_empty() { return }
     t.keep(.Some(.Delete))
     t.content = t.content.spliced(range, "", scene.CharStyle {})
     t.caret = range.from
     t.anchor = range.from
     t.goal = .None
-    t.relay(mut lib, meta)?
+    t.relay(mut lib)?
     t.run = .Some(.Delete)
 }
 
@@ -256,10 +271,10 @@ pub fn Typing.selected_text(t: Typing) -> str {
 
 /// A press at `at`, on the page: the caret there, the selection out to it when `extend`, or what Photoshop's Type tool selects
 /// at more clicks: the word there at two, its line at three, and its paragraph at four.
-pub fn Typing.press(mut t: Typing, mut lib: page.Library, meta: scene.Meta, at: geom.Point, extend: bool, clicks: u32) needs { native.C } fails { native.Failed } {
+pub fn Typing.press(mut t: Typing, mut lib: page.Library, at: geom.Point, extend: bool, clicks: u32) needs { native.C } fails { native.Failed } {
     if t.composition is .Some(_) {
         t.settle()
-        t.relay(mut lib, meta)?
+        t.relay(mut lib)?
     }
     let offset = t.offset(at)
     t.goal = .None
@@ -270,21 +285,110 @@ pub fn Typing.press(mut t: Typing, mut lib: page.Library, meta: scene.Meta, at: 
     t.place(range.to, true)
 }
 
-/// The pointer that pressed on the text moved to `at` on the page: the selection runs out to it.
-pub fn Typing.follow(mut t: Typing, at: geom.Point) {
-    let offset = t.offset(at)
-    if offset != t.caret { t.place(offset, true) }
+/// A box text's control while it's typed, whose handles resize its box; none for point or path text, nor a turn.
+fn Typing.control(t: Typing) -> Option<Control> {
+    if !(t.base.frame is .Box { .. }) { return .None }
+    let on = text_control(t.layer ?? scene.Id.none(), .Text, t.base, .Some(page.Extent { box: t.lettering.layout.frame, overflowed: t.lettering.layout.overflowed }), false)?
+    on.rotates = false
+    .Some(on)
+}
+/// Whether a press at `at` moves the text: one with Ctrl, or one just outside it.
+fn Typing.moves(t: Typing, view: View, at: Sample) -> bool { at.keys.ctrl || t.covers(at.page, view.length(SLACK + AROUND)) && !t.covers(at.page, view.length(SLACK)) }
+
+/// Takes a press at `at`, which goes on until it lifts: on a handle of its box, on it or beside it; whether it does.
+fn Typing.pressed(mut t: Typing, mut lib: page.Library, view: View, at: Sample) -> bool needs { native.C } fails { native.Failed } {
+    if t.control() is .Some(control) && control.handle_at(at.page, view) is .Some(handle) {
+        t.hold = .Resize { handle, local: control.local, control, frame: t.base.frame.clone(), set: t.lettering.clone() }
+        return true
+    }
+    if t.moves(view, at) {
+        // The press itself where the text's perspective can't map its bounds.
+        t.hold = .Move { start: at.page, bounds: t.base.transform.map_rect(t.lettering.layout.frame.union(t.lettering.layout.bounds)) ?? geom.Rect.of(at.page, at.page), from: t.base.transform, by: geom.Point { x: 0.0, y: 0.0 } }
+        return true
+    }
+    if !t.covers(at.page, view.length(SLACK)) { return false }
+    t.press(mut lib, at.page, at.keys.shift, at.clicks)?
+    t.hold = .Select
+    true
+}
+fn Typing.selecting(t: Typing) -> bool { t.hold is .Select }
+/// Holds the text as a press on it does, to select across it.
+fn Typing.selects(mut t: Typing) { t.hold = .Select }
+
+/// The pointer that pressed on the text moved to `at`: the selection runs out to it, the text is carried as far as it went, or
+/// the box is resized to it with the text laid out in it again.
+fn Typing.follow(mut t: Typing, mut lib: page.Library, view: View, grid: Grid, at: Sample) needs { native.C } fails { native.Failed } {
+    t.hold = match move std.mem.replace(mut t.hold, .None) {
+        .None => Hold.None
+        .Select => {
+            let offset = t.offset(at.page)
+            if offset != t.caret { t.place(offset, true) }
+            Hold.Select
+        }
+        .Move { start, bounds, from, .. } => {
+            let by = start.to(carried(Snap.of(view, grid, at.keys), bounds, start, at))
+            t.base.transform = scene.Projection.of(geom.Affine.translate(by.x, by.y)).after(from)
+            t.version += 1
+            Hold.Move { start, bounds, from, by }
+        }
+        .Resize { handle, control, frame, set, .. } => {
+            let local = control.resize_to(handle, if control.upright() { snapped(view, grid, at) } else { at.page }, MINIMUM)
+            if t.base.frame is .Box { fit, anchor, .. } { t.base.frame = .Box { bounds: scene.Bounds { x: local.x0, y: local.y0, width: local.width(), height: local.height() }, fit, anchor } }
+            t.relay(mut lib)?
+            Hold.Resize { handle, control, local, frame, set }
+        }
+    }
+}
+/// Lets go of the text: the step that carries a layer's text where a move left it, or gives it the box a resize left; none for
+/// a selection, nor for a new text, which is added as it is.
+fn Typing.release(mut t: Typing, on: scene.Page) -> Vec<Effect> {
+    let held = std.mem.replace(mut t.hold, .None)
+    let .Some(id) = t.layer else { return [] }
+    match move held {
+        .Move { by, .. } => if by.length() > 0.0 { [.Edit { label: "move", ops: [.TransformLayer { layer: id.text(), by: scene.Projection.of(geom.Affine.translate(by.x, by.y)) }], selects: [] }] } else { [] }
+        .Resize { control, local, .. } => if local != control.local && resized(on, control, local) is .Some(op) { [.Edit { label: "resize", ops: [op], selects: [] }] } else { [] }
+        _ => []
+    }
+}
+/// Lets go of it as a cancelled drag is dropped: a move or a resize goes back, and a selection made stays.
+fn Typing.let_go(mut t: Typing) {
+    match move std.mem.replace(mut t.hold, .None) {
+        .Move { from, .. } => t.base.transform = from
+        .Resize { frame, set, .. } => {
+            t.base.frame = move frame
+            t.lettering = move set
+        }
+        _ => return
+    }
+    t.version += 1
+}
+fn Typing.cursor(t: Typing, view: View, at: Sample) -> Option<Cursor> {
+    match t.hold {
+        .Select => .Some(.Text)
+        .Move { .. } => .Some(.Move)
+        .Resize { handle, .. } => .Some(handle.cursor())
+        .None => if t.control() is .Some(on) && on.handle_at(at.page, view) is .Some(h) { .Some(h.cursor()) } else if t.moves(view, at) { .Some(.Move) } else if t.covers(at.page, view.length(SLACK)) { .Some(.Text) } else { .None }
+    }
+}
+
+/// Takes the text's frame, place and style again from `text`, and the project's styles, as another change left them, keeping
+/// what's typed.
+pub fn Typing.rebase(mut t: Typing, mut lib: page.Library, meta: scene.Meta, text: scene.Text) needs { native.C } fails { native.Failed } {
+    if meta == t.meta && (scene.Text { content: scene.RichText {}, ..text.clone() }) == (scene.Text { content: scene.RichText {}, ..t.base.clone() }) { return }
+    t.meta = meta.clone()
+    t.base = text.clone()
+    t.relay(mut lib)?
 }
 
 /// The offset nearest a page point; the caret's own past the horizon.
 priv fn Typing.offset(t: Typing, at: geom.Point) -> u64 { if t.local(at) is .Some(own) { t.lettering.hit(own) } else { t.caret } }
 
 /// The input method's text as it composes, empty when it stops; it replaces the selection.
-pub fn Typing.compose(mut t: Typing, mut lib: page.Library, meta: scene.Meta, text: str, caret: u64) needs { native.C } fails { native.Failed } {
+pub fn Typing.compose(mut t: Typing, mut lib: page.Library, text: str, caret: u64) needs { native.C } fails { native.Failed } {
     if text.len() == 0 && t.composition is .None { return }
-    if text.len() > 0 && t.composition is .None { t.remove(mut lib, meta, t.selected())? }
+    if text.len() > 0 && t.composition is .None { t.remove(mut lib, t.selected())? }
     t.composition = if text.len() == 0 { .None } else { .Some(Composition { text: text.clone(), caret: std.num.min(caret, text.len()) }) }
-    t.relay(mut lib, meta)?
+    t.relay(mut lib)?
 }
 
 /// Types what the input method composed, as a press or leaving it does.
@@ -301,4 +405,9 @@ priv fn Typing.settle(mut t: Typing) {
 pub fn Typing.finished(mut t: Typing) -> Option<scene.RichText> {
     t.settle()
     if t.content == t.original { .None } else { .Some(t.content.clone()) }
+}
+/// The step that adds a new text, once something is typed, at the top of the page.
+pub fn Typing.added(mut t: Typing, on: scene.Page) -> Vec<Effect> {
+    let .Some(content) = t.finished() else { return [] }
+    [.Edit { label: "add_text", ops: [.AddLayer { id: TEXT, page: on.id.text(), parent: "", index: on.layers.len(), layer: scene.Layer.of(.Text(Box.new(scene.Text { content, ..t.base.clone() }))) }], selects: [TEXT] }]
 }

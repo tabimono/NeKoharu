@@ -55,8 +55,7 @@ fn paint(mut s: State, mut sh: ui.Window, size: ui.Size) needs { ui.WindowHost, 
     if s.settings_at is .Some(_) { return s.paint_settings(mut sh) }
     if s.open.len() == 0 || s.renderer.len() == 0 || s.room.width == 0 { return }
     if s.pasting && s.open[0].canvas.typing.len() > 0 && sh.clipboard_read() is .Some(text) {
-        let meta = s.open[0].session.project.meta.clone()
-        let _ = try s.open[0].canvas.typing[0].insert(mut s.renderer[0].library, meta, text.replace("\r\n", "\n"))
+        let _ = try s.open[0].canvas.typing[0].insert(mut s.renderer[0].library, text.replace("\r\n", "\n"))
     }
     s.pasting = false
     s.open[0].canvas.view.resize(s.room.width.to_f64(), s.room.height.to_f64(), s.room.scale, s.chosen.canvas.rulers)

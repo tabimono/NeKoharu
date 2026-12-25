@@ -22,18 +22,18 @@ test "typing edits and undoes by runs" {
         let lib = page.Library.open()?
         let meta = scene.Meta {}
         let text = scene.Text { content: scene.RichText.plain("Hello wide world"), frame: .Box { bounds: scene.Bounds { x: 0.0, y: 0.0, width: 300.0, height: 200.0 }, fit: .None, anchor: .Center } }
-        let t = Typing.start(mut lib, meta, scene.Id.parse("01890a5d-ac96-774b-bcce-b302099a8057")?, text)?
+        let t = Typing.start(mut lib, meta, .Some(scene.Id.parse("01890a5d-ac96-774b-bcce-b302099a8057")?), text)?
         t.edge(.Forward, .Text, false)
-        for letter in ["!", "?"] { t.insert(mut lib, meta, letter)? }
+        for letter in ["!", "?"] { t.insert(mut lib, letter)? }
         assert t.content.text() == "Hello wide world!?"
-        t.delete(mut lib, meta, .Back, .Word)?
+        t.delete(mut lib, .Back, .Word)?
         assert t.content.text() == "Hello wide "
-        t.retrace(mut lib, meta, .Back)?
-        t.retrace(mut lib, meta, .Back)?
+        t.retrace(mut lib, .Back)?
+        t.retrace(mut lib, .Back)?
         assert t.content.text() == "Hello wide world"
         assert t.finished() is .None
-        t.retrace(mut lib, meta, .Forward)?
-        t.compose(mut lib, meta, "にほ", 6)?
+        t.retrace(mut lib, .Forward)?
+        t.compose(mut lib, "にほ", 6)?
         assert t.content.text() == "Hello wide world!?"
         assert (t.finished() ?? scene.RichText {}).text() == "Hello wide world!?にほ"
         t.edge(.Back, .Text, false)
@@ -84,4 +84,40 @@ test "a pen's stroke is as wide as it presses" {
     assert on[((50 - rect.y) * rect.width.to_i32() + 10 - rect.x).to_u64()] == 255
     assert on[((55 - rect.y) * rect.width.to_i32() + 10 - rect.x).to_u64()] == 0
     assert on[((58 - rect.y) * rect.width.to_i32() + 50 - rect.x).to_u64()] == 255
+}
+
+priv fn at(x: f64, y: f64, keys: Keys) -> Sample { Sample { page: geom.Point { x, y }, screen: geom.Point { x, y }, keys } }
+
+test "typing's box resizes by its side and moves from just outside it, and a cancel puts it back" {
+    provide { native.C } {
+        let lib = page.Library.open()?
+        let view = View { width: 1000.0, height: 800.0, zoom: 1.0, page: scene.Size { width: 1000, height: 800 } }
+        let id = scene.Id.parse("01890a5d-ac96-774b-bcce-b302099a8057")?
+        let text = scene.Text { content: scene.RichText.plain("words"), frame: .Box { bounds: scene.Bounds { x: 0.0, y: 0.0, width: 200.0, height: 100.0 }, fit: .None }, transform: scene.Projection.of(geom.Affine.translate(100.0, 100.0)) }
+        let on = scene.Page { id: scene.Id.none(), size: view.page, background: .None, name: .None, layers: [scene.Layer.of(.Text(Box.new(text.clone())))] }
+        on.layers[0].head.id = id
+        let t = Typing.start(mut lib, scene.Meta {}, .Some(id), text)?
+        assert t.pressed(mut lib, view, at(300.0, 150.0, Keys {}))?
+        t.follow(mut lib, view, Grid {}, at(350.0, 150.0, Keys {}))?
+        assert t.base.frame_rect() == .Some(geom.Rect { x0: 0.0, y0: 0.0, x1: 250.0, y1: 100.0 })
+        assert t.release(on)[0] is .Edit { label, .. } && label == "resize"
+        assert t.pressed(mut lib, view, at(150.0, 90.0, Keys {}))? && !t.selecting()
+        t.follow(mut lib, view, Grid {}, at(160.0, 95.0, Keys {}))?
+        assert t.base.transform.affine() == .Some(geom.Affine.translate(110.0, 105.0))
+        t.let_go()
+        assert t.base.transform == text.transform && t.release(on).len() == 0
+        assert !t.pressed(mut lib, view, at(600.0, 600.0, Keys {}))?
+    }
+}
+
+test "anchors move and go, their neighbours joined, down to three" {
+    let text = scene.Text { frame: .Box { bounds: scene.Bounds { x: 0.0, y: 0.0, width: 100.0, height: 50.0 } }, transform: scene.Projection.of(geom.Affine.translate(10.0, 10.0)) }
+    let layer = scene.Layer.of(.Text(Box.new(text)))
+    let .Some(s) = Shape.of(layer) else { return assert false }
+    assert s.anchors().len() == 4
+    let moved = s.moved([0, 1], geom.Point { x: 0.0, y: -5.0 })
+    assert moved.anchors()[0] == geom.Point { x: 10.0, y: 5.0 } && moved.anchors()[2] == geom.Point { x: 110.0, y: 60.0 }
+    let .Some(less) = s.removed([1]) else { return assert false }
+    assert less.anchors() == [geom.Point { x: 10.0, y: 10.0 }, geom.Point { x: 110.0, y: 60.0 }, geom.Point { x: 10.0, y: 60.0 }]
+    assert less.removed([0]) is .None
 }

@@ -13,8 +13,11 @@ enum Gesture {
     Pan { from: geom.Point, corner: geom.Point }
     /// The view turned as the pointer goes round its middle: the pointer's angle and the view's turn when it started.
     Turn { from: f64, turn: f64 }
-    /// Selects across the text being typed.
+    /// Holds the text being typed.
     Type
+    Draft(Draft)
+    Reshape(Reshape)
+    Gather(Gather)
     /// A selection rectangle, from where it started to where it is, on the page.
     Marquee { start: geom.Point, current: geom.Point, additive: bool }
     Transform(Transform)
@@ -35,6 +38,10 @@ pub struct Canvas {
     /// The selected layers, in the order they were picked, and the one the select tool would pick under the pointer.
     pub selection: Vec<scene.Id> = []
     pub hover: Option<scene.Id> = .None
+    /// The frames the direct selection tool can edit, and the anchors it picked on `anchored`'s, ring by ring.
+    shapes: Vec<Shape> = []
+    anchors: Vec<u64> = []
+    anchored: Option<scene.Id> = .None
     /// One while a text is typed into, and the tool a double click left for that, picked again once it ends.
     pub typing: Vec<Typing> = []
     pub back: Option<Tool> = .None
@@ -75,6 +82,8 @@ pub fn Canvas.show(mut c: Canvas, r: page.Renderer, move frame: page.Frame, on: 
     c.outlines.clear()
     c.pieces.clear()
     c.parted(on.layers)
+    c.shapes.clear()
+    for x in c.controls { if !x.locked && on.layer(x.layer) is .Some(layer) && Shape.of(layer) is .Some(shape) { c.shapes.push(shape) } }
     if c.view.page != on.size { c.view.show(on.size) }
     c.selection.retain { x => holds(on.layers, x) }
     if c.hover is .Some(id) && c.control(id) is .None { c.hover = .None }
@@ -129,6 +138,7 @@ pub fn Canvas.sample(c: Canvas, x: f32, y: f32, keys: Keys, clicks: u32) -> Samp
 pub fn Canvas.busy(c: Canvas) -> bool { !(c.gesture is .None) }
 /// Drops what the press held does.
 pub fn Canvas.cancel(mut c: Canvas) {
+    if c.typing.len() > 0 { c.typing[0].let_go() }
     c.gesture = .None
     c.step += 1
 }
@@ -146,8 +156,8 @@ priv fn Canvas.mark(mut c: Canvas, shape: Option<(scene.Rect, Vec<u8>)>, join: J
     c.marked += 1
 }
 
-/// A press on the page `on`, `hand` for one that pans whatever the tool. Its text is typed into by the app, which asks `typable`
-/// first.
+/// A press on the page `on`, `hand` for one that pans whatever the tool. A press a text takes goes there
+/// first, by `press_text` and `hold_text`.
 pub fn Canvas.down(mut c: Canvas, mut r: page.Renderer, with: Settings, on: scene.Page, at: Sample, hand: bool) -> Vec<Effect> needs { native.C } fails { native.Failed } {
     c.pointer = .Some(at)
     c.step += 1
@@ -178,8 +188,13 @@ pub fn Canvas.down(mut c: Canvas, mut r: page.Renderer, with: Settings, on: scen
             if !at.keys.alt { return c.stroke(.CloneStamp, with, on, at) }
             c.source = .Some(Source { at: at.page })
         }
+        .Text | .Block => {
+            let start = snapped(c.view, with.grid, at)
+            c.gesture = .Draft(Draft { block: with.tool is .Block, start, current: start })
+        }
+        .DirectSelect => c.reshape(at)
         .Draw | .Eraser | .Remove => return c.stroke(with.tool, with, on, at)
-        _ => ()
+        .Pan => ()
     }
     []
 }
@@ -242,12 +257,22 @@ pub fn Canvas.nudge(c: Canvas, x: f64, y: f64) -> Vec<Effect> {
 }
 
 /// The keys held changed: a drag under way follows them, and so does the pointer's shape.
-pub fn Canvas.held(mut c: Canvas, r: page.Renderer, with: Settings, keys: Keys) { if c.pointer is .Some(at) && at.keys != keys { c.moved(r, with, Sample { page: c.view.to_page(at.screen), keys, ..at }) } }
-/// A press goes on selecting in the text typed into.
-pub fn Canvas.hold_text(mut c: Canvas) { c.gesture = .Type }
+pub fn Canvas.held(mut c: Canvas, mut r: page.Renderer, with: Settings, keys: Keys) needs { native.C } fails { native.Failed } { if c.pointer is .Some(at) && at.keys != keys { c.moved(mut r, with, Sample { page: c.view.to_page(at.screen), keys, ..at })? } }
+/// Gives the text being typed a press at `at`, and says whether it takes it; one it doesn't only ends the typing.
+pub fn Canvas.press_text(mut c: Canvas, mut lib: page.Library, at: Sample) -> bool needs { native.C } fails { native.Failed } {
+    c.pointer = .Some(at)
+    if !c.typing[0].pressed(mut lib, c.view, at)? { return false }
+    c.gesture = .Type
+    true
+}
+/// The press that opened the text goes on selecting in it.
+pub fn Canvas.hold_text(mut c: Canvas) {
+    c.typing[0].selects()
+    c.gesture = .Type
+}
 
 /// The pointer moved to `at`, or the keys held with it changed.
-pub fn Canvas.moved(mut c: Canvas, r: page.Renderer, with: Settings, at: Sample) {
+pub fn Canvas.moved(mut c: Canvas, mut r: page.Renderer, with: Settings, at: Sample) needs { native.C } fails { native.Failed } {
     c.pointer = .Some(at)
     if c.frame.len() == 0 { return }
     let gesture = std.mem.replace(mut c.gesture, .None)
@@ -274,9 +299,12 @@ pub fn Canvas.moved(mut c: Canvas, r: page.Renderer, with: Settings, at: Sample)
             Gesture.Turn { from, turn }
         }
         .Type => {
-            if c.typing.len() > 0 { c.typing[0].follow(at.page) }
+            if c.typing.len() > 0 { c.typing[0].follow(mut r.library, c.view, with.grid, at)? }
             Gesture.Type
         }
+        .Draft(d) => Gesture.Draft(Draft { current: snapped(c.view, with.grid, at), ..d })
+        .Reshape(s) => Gesture.Reshape(Reshape { current: at.page, ..s })
+        .Gather(g) => Gesture.Gather(Gather { current: at.page, ..g })
         .Marquee { start, additive, .. } => Gesture.Marquee { start, current: at.page, additive }
         .Transform(t) => {
             t.moved(c.view, with.grid, at)
@@ -297,9 +325,25 @@ pub fn Canvas.moved(mut c: Canvas, r: page.Renderer, with: Settings, at: Sample)
 /// The press lifted at `at`.
 pub fn Canvas.up(mut c: Canvas, mut r: page.Renderer, with: Settings, held: scene.Session, on: scene.Page, at: Sample) -> Vec<Effect> needs { native.C } fails { scene.Error, native.Failed } {
     if c.gesture is .None { return [] }
-    if !(c.gesture is .Type) { c.moved(r, with, at) }
+    // A selection stays as its last move left it.
+    if !(c.gesture is .Type && c.typing.len() > 0 && c.typing[0].selecting()) { c.moved(mut r, with, at)? }
     c.step += 1
     match move std.mem.replace(mut c.gesture, .None) {
+        .Type => if c.typing.len() > 0 { c.typing[0].release(on) } else { [] }
+        // A text drafted with the text tool is typed into at once, with nothing selected.
+        .Draft(d) => {
+            if d.block { return d.boxed(c.view, on) }
+            c.selection.clear()
+            c.typing = [Typing.start(mut r.library, held.project.meta, .None, d.text(c.view))?]
+            []
+        }
+        .Reshape(s) => s.finish()
+        .Gather(g) => {
+            c.anchors = g.picked()
+            c.anchored = .Some(g.shape.layer)
+            if g.drops(c.view) { c.selection.clear() }
+            []
+        }
         .Transform(t) => t.finish(on)
         .Stroke(s) => s.finish(mut r, c.frame[0], held, on, with.brush.color)?
         .Mark { lasso, points, join } => {
@@ -342,7 +386,9 @@ pub fn Canvas.cursor(c: Canvas, with: Settings, hand: bool) -> Cursor {
     match c.gesture {
         .None => ()
         .Pan { .. } | .Turn { .. } => return .Grabbing
-        .Type => return .Text
+        .Type => if c.pointer is .Some(at) && c.typing.len() > 0 { return c.typing[0].cursor(c.view, at) ?? .Text }
+        .Draft(d) => return if d.block { .Crosshair } else { .Text }
+        .Reshape(_) | .Gather(_) => return .Arrow
         .Marquee { .. } => return .Arrow
         .Transform(t) => return t.cursor()
         .Mark { .. } => return .Crosshair
@@ -351,7 +397,7 @@ pub fn Canvas.cursor(c: Canvas, with: Settings, hand: bool) -> Cursor {
     let .Some(at) = c.pointer else { return .Arrow }
     if c.view.on_ruler(at.screen) { return .Arrow }
     if hand { return .Grab }
-    if c.typing.len() > 0 && c.typing[0].covers(at.page, c.view.length(SLACK)) { return .Text }
+    if c.typing.len() > 0 && c.typing[0].cursor(c.view, at) is .Some(own) { return own }
     if with.tool is .Select && c.grip(at) is .Some((_, mode)) { return mode.cursor() }
     with.tool.cursor()
 }

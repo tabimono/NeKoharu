@@ -58,7 +58,7 @@ fn Pen.outline(p: Pen, path: geom.Path, mut out: Vec<page.Part>) {
 fn Pen.control(p: Pen, on: Control, mut out: Vec<page.Part>) { ringed(on.outline, p.map, p.thin, p.color, mut out) }
 
 /// A square `side` points wide around `at` in the output.
-priv fn Pen.square(p: Pen, at: geom.Point, side: f64, fill: scene.Rgba, edge: scene.Rgba, mut out: Vec<page.Part>) {
+fn Pen.square(p: Pen, at: geom.Point, side: f64, fill: scene.Rgba, edge: scene.Rgba, mut out: Vec<page.Part>) {
     let (half, own) = ((side * p.scale * 0.5).round(), sharp(at, p.thin))
     let box = geom.Rect { x0: own.x - half, y0: own.y - half, x1: own.x + half, y1: own.y + half }
     out.push(.Bar { rect: box, map: geom.Affine {}, color: fill })
@@ -231,7 +231,8 @@ priv fn Canvas.ruled(mut c: Canvas, mut lib: page.Library, colors: Colors, mut o
     hover: Option<scene.Id>
     step: u64
     marked: u64
-    typed: Option<(scene.Id, u64)>
+    typed: Option<(Option<scene.Id>, u64)>
+    anchors: Vec<u64>
     blinks: bool
     pointer: Option<geom.Point>
 }
@@ -239,7 +240,7 @@ priv fn Canvas.ruled(mut c: Canvas, mut lib: page.Library, colors: Colors, mut o
 pub fn Canvas.look(c: Canvas, with: Settings, colors: Colors, blinks: bool) -> Look {
     Look {
         page: c.frame[0].page, revision: c.frame[0].revision, view: c.view, with, colors, original: c.original, selection: c.selection.clone()
-        hover: c.hover, step: c.step, marked: c.marked, typed: if c.typing.len() > 0 { .Some((c.typing[0].layer, c.typing[0].version)) } else { .None }, blinks
+        hover: c.hover, step: c.step, marked: c.marked, typed: if c.typing.len() > 0 { .Some((c.typing[0].layer, c.typing[0].version)) } else { .None }, anchors: c.picked(), blinks
         pointer: if c.pointer is .Some(at) && (c.view.rulers || c.ringed(with)) { .Some(at.screen) } else { .None }
     }
 }
@@ -252,7 +253,7 @@ priv fn Canvas.ringed(c: Canvas, with: Settings) -> bool { with.tool.is_brush() 
 pub fn Canvas.parts(mut c: Canvas, mut r: page.Renderer, with: Settings, colors: Colors, blinks: bool) -> Vec<page.Part> needs { native.C } fails { native.Failed } {
     let (pen, frame) = (Pen.of(c.view, colors), c.frame[0].clone())
     let whole = geom.Rect.sized(0.0, 0.0, frame.size.width.to_f64(), frame.size.height.to_f64())
-    let typed: Option<scene.Id> = if c.typing.len() > 0 { .Some(c.typing[0].layer) } else { .None }
+    let typed: Option<scene.Id> = if c.typing.len() > 0 { c.typing[0].layer } else { .None }
     let shown = frame.clone()
     let (dragged, preview): (Vec<Control>, Vec<page.Part>) = ([], [])
     match c.gesture {
@@ -263,6 +264,9 @@ pub fn Canvas.parts(mut c: Canvas, mut r: page.Renderer, with: Settings, colors:
         }
         .Marquee { start, current, .. } => pen.marquee(geom.Rect.of(start, current), mut preview)
         .Mark { lasso, points, .. } => pen.ants(marks(lasso, points), "mark ${c.step}", mut preview)
+        .Draft(d) => preview.push(.Line { path: geom.Path.rect(d.rect()), map: scene.Projection.of(pen.map), key: "draft ${c.step}", fill: .None, stroke: .Some((pen.scale, pen.color)), dash: .Some((4.0 * pen.scale, 3.0 * pen.scale)) })
+        .Reshape(s) => pen.anchored(s.shaped(), s.anchors, mut preview)
+        .Gather(g) => pen.marquee(geom.Rect.of(g.start, g.current), mut preview)
         .Stroke(s) => s.preview(pen, "stroke ${c.step}", with.brush.color, mut preview)
         _ => ()
     }
@@ -296,9 +300,13 @@ pub fn Canvas.parts(mut c: Canvas, mut r: page.Renderer, with: Settings, colors:
     }
     if c.hover is .Some(id) && !c.selection.contains(id) && c.control(id) is .Some(on) { marked.push(on) }
     for on in marked { pen.control(on, mut out) }
-    if picked == 1 { pen.handles(marked[0], c.view, mut out) }
+    // The direct selection tool shows the selected text's frame and its anchors in place of its handles; a drag's preview draws
+    // them where it puts them.
+    if with.tool is .DirectSelect {
+        if !(c.gesture is .Reshape(_)) && typed is .None && c.shape() is .Some(shape) { pen.anchored(shape, c.picked(), mut out) }
+    } else if picked == 1 { pen.handles(marked[0], c.view, mut out) }
     for on in marked { pen.overflow(on, mut out) }
-    if c.typing.len() > 0 { c.typing[0].marks(pen, blinks, mut out) }
+    if c.typing.len() > 0 { c.typing[0].marks(pen, c.view, blinks, mut out) }
     if c.ringed(with) && c.pointer is .Some(at) { pen.ring(at.screen, with.brush.diameter * c.view.zoom * 0.5, mut out) }
     if c.view.rulers { c.ruled(mut r.library, colors, mut out)? }
     out
@@ -310,11 +318,15 @@ priv fn Typing.text(t: Typing, p: Pen, mut out: Vec<page.Part>) {
     for box in t.highlight() { filled(box, map, faint(p.color, 0.3), mut out) }
     if !t.lettering.empty { out.push(.Text { set: t.lettering.layout.clone(), map, key: t.key }) }
 }
-/// Its frame, the input method's composition underlined where a tenth of the line is left, and the caret while it `blinks` on.
-priv fn Typing.marks(t: Typing, p: Pen, blinks: bool, mut out: Vec<page.Part>) {
+/// Its box with its handles, or what other text covers, the input method's composition underlined where a tenth of the line is left, and the caret while it `blinks` on.
+priv fn Typing.marks(t: Typing, p: Pen, view: View, blinks: bool, mut out: Vec<page.Part>) {
     let map = scene.Projection.of(p.map).after(t.base.transform)
-    let c = t.lettering.layout.frame.corners()
-    for i in 0..4 { if map.map(c[i]) is .Some(a) && map.map(c[(i + 1) % 4]) is .Some(b) { out.push(line(a, b, p.thin, p.color)) } }
+    if t.control() is .Some(on) {
+        p.control(on, mut out)
+        p.handles(on, view, mut out)
+    }
+    let c = t.lettering.layout.frame.union(t.lettering.layout.bounds).corners()
+    if !(t.base.frame is .Box { .. }) { for i in 0..4 { if map.map(c[i]) is .Some(a) && map.map(c[(i + 1) % 4]) is .Some(b) { out.push(line(a, b, p.thin, p.color)) } } }
     for box in t.composing() {
         let (a, b) = if t.vertical() {
             let x = box.x1 - box.width() * 0.1
