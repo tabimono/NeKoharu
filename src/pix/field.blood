@@ -85,13 +85,16 @@ pub fn warped(g: Grid<Rgb>, from: (f32, f32) -> (f32, f32)) -> Grid<Rgb> {
 }
 
 /// `g` as `w` × `h` pixels by the `image` crate's Lanczos3, which works down the picture first and rounds once.
-pub fn lanczos(g: Grid<Rgb>, w: u64, h: u64) -> Grid<Rgb> {
+pub fn lanczos(g: Grid<Rgb>, w: u64, h: u64) -> Grid<Rgb> { convolved(g, w, h, false) }
+/// The same by its CatmullRom.
+pub fn catmull_rom(g: Grid<Rgb>, w: u64, h: u64) -> Grid<Rgb> { convolved(g, w, h, true) }
+priv fn convolved(g: Grid<Rgb>, w: u64, h: u64, cubic: bool) -> Grid<Rgb> {
     if g.w == w && g.h == h { return g.clone() }
     let from = bytes(g)
     let line = g.w * 3
     let down: Vec<f32> = Vec.with_capacity(line * h)
     let sums: Vec<f32> = Vec.filled(line, 0.0)
-    for (first, weights) in spread_of(g.h, h) {
+    for (first, weights) in spread_of(g.h, h, cubic) {
         for x in 0..line { sums[x] = 0.0 }
         for i in 0..weights.len() {
             let (at, k) = ((first + i) * line, weights[i])
@@ -99,7 +102,7 @@ pub fn lanczos(g: Grid<Rgb>, w: u64, h: u64) -> Grid<Rgb> {
         }
         for x in 0..line { down.push(sums[x]) }
     }
-    let columns = spread_of(g.w, w)
+    let columns = spread_of(g.w, w, cubic)
     let out: Vec<Rgb> = Vec.with_capacity(w * h)
     for y in 0..h { for (first, weights) in columns {
         let (red, green, blue) = (0.0f32, 0.0f32, 0.0f32)
@@ -115,10 +118,10 @@ pub fn lanczos(g: Grid<Rgb>, w: u64, h: u64) -> Grid<Rgb> {
 }
 /// The nearest level to `v`.
 pub fn whole_level(v: f32) -> u8 { v.round().max(0.0).min(255.0).to_u8() }
-priv fn spread_of(from: u64, to: u64) -> Vec<(u64, Vec<f32>)> {
+priv fn spread_of(from: u64, to: u64, cubic: bool) -> Vec<(u64, Vec<f32>)> {
     let ratio = from.to_f32() / to.to_f32()
     let widened = ratio.max(1.0)
-    let support = 3.0 * widened
+    let support = (if cubic { 2.0f32 } else { 3.0f32 }) * widened
     let all: Vec<(u64, Vec<f32>)> = []
     for i in 0..to {
         let middle = (i.to_f32() + 0.5) * ratio
@@ -129,13 +132,19 @@ priv fn spread_of(from: u64, to: u64) -> Vec<(u64, Vec<f32>)> {
         let sum: f32 = 0.0
         for at in left..right {
             let x = (at.to_f32() - center) / widened
-            let k: f32 = if x.abs() < 3.0 { sinc32(x) * sinc32(x / 3.0) } else { 0.0 }
+            let k: f32 = if cubic { bicubic(x) } else if x.abs() < 3.0 { sinc32(x) * sinc32(x / 3.0) } else { 0.0 }
             weights.push(k)
             sum += k
         }
         all.push((left.to_u64(), [k / sum for k in weights]))
     }
     all
+}
+/// `bc_cubic_spline` with a B of 0 and a C of a half (imageops/sample.rs).
+priv fn bicubic(x: f32) -> f32 {
+    let a = x.abs()
+    let k: f32 = if a < 1.0 { 9.0 * (a * a * a) - 15.0 * (a * a) + 6.0 } else if a < 2.0 { -3.0 * (a * a * a) + 15.0 * (a * a) - 24.0 * a + 12.0 } else { 0.0 }
+    k / 6.0
 }
 priv fn sinc32(t: f32) -> f32 {
     if t == 0.0 { return 1.0 }

@@ -118,8 +118,14 @@ priv fn Draft.patch(d: Draft, s: Session) -> Patch {
     patch
 }
 
-/// A new id, labelled `label` when it isn't empty.
-priv fn Draft.name(mut d: Draft, label: str, page: bool) -> Id needs { std.sys.Random, std.sys.Clock } fails { Error } {
+/// The new id `label` gives, or a fresh one that it labels when it isn't empty.
+priv fn Draft.name(mut d: Draft, s: Session, label: str, page: bool) -> Id needs { std.sys.Random, std.sys.Clock } fails { Error } {
+    if !label.is_empty() && !label.starts_with("$$") {
+        let own = d.resolve(label)?
+        if d.order.contains(own) || d.holder(s, own) is .Some(_) { fail d.wrong("id $own already exists") }
+        d.created.push(Created { id: own, label: "", page })
+        return own
+    }
     let id = Id.fresh()?
     if !label.is_empty() {
         if d.labels.contains(label) { fail d.wrong("label $label is already used in this edit") }
@@ -180,7 +186,7 @@ priv fn Draft.length(d: Draft, page: Id, path: [u64]) -> u64 fails { Error } {
 /// That the layer at `path` and every layer above it are unlocked.
 priv fn Draft.unlocked(d: Draft, page: Id, path: [u64]) fails { Error } {
     let .Some(p) = d.pages.get_view(page) else { return }
-    if locked_above(p.layers, path) is .Some(id) { fail Error.Locked(id) }
+    if locked_above(p.layers, path) is .Some(id) { fail Error.Locked { op: d.at, layer: id } }
 }
 /// The deepest locked layer on the way to `path`.
 priv fn locked_above(layers: Vec<Layer>, path: [u64]) -> Option<Id> {
@@ -305,7 +311,7 @@ priv fn run_op(s: Session, mut d: Draft, move op: Op) needs { native.C, std.sys.
             let size = if shown is .Some(b) && size is .None { shown_size(s, d, b)? } else if size is .Some(own) && shown is .None && within is .None { own } else { fail d.wrong("a page takes a size or a background, and a region only with a background") }
             if size.width == 0 || size.height == 0 { fail d.wrong("a page needs a nonzero size") }
             if index > d.order.len() { fail d.wrong("index $index is past the last page") }
-            let id = d.name(id, true)?
+            let id = d.name(s, id, true)?
             let _ = try d.order.insert(index, id)
             d.pages.insert(id, Page { id, size, background: shown, name, layers: [] })
         }
@@ -345,11 +351,11 @@ priv fn run_op(s: Session, mut d: Draft, move op: Op) needs { native.C, std.sys.
             let length = d.length(page, list.view_of())?
             if index > length { fail d.wrong("index $index is past the end ($length)") }
             let made = layer
-            made.head.id = d.name(id, false)?
+            made.head.id = d.name(s, id, false)?
             made.children = []
             d.has_file(s, made)?
             made = d.settled(move made)?
-            let _ = d.number_parts(mut made, id)?
+            let _ = d.number_parts(s, mut made, id)?
             let _ = d.pages.modify(page) { mut p => insert_at(mut p.layers, list.view_of(), index, made.clone()) }
         }
         .DuplicateLayer { layer, id, index } => {
@@ -386,7 +392,7 @@ priv fn run_op(s: Session, mut d: Draft, move op: Op) needs { native.C, std.sys.
         .RemoveLayer { layer } => {
             let place = d.place(s, layer)?
             let held = d.at(place.page, place.path.view_of())?
-            if held.locked_inside() is .Some(id) { fail Error.Locked(id) }
+            if held.locked_inside() is .Some(id) { fail Error.Locked { op: d.at, layer: id } }
             let (list, _) = split(place.path)
             d.unlocked(place.page, list.view_of())?
             let _ = d.pages.modify(place.page) { mut p => take_at(mut p.layers, place.path.view_of()) }
@@ -418,8 +424,8 @@ priv fn run_op(s: Session, mut d: Draft, move op: Op) needs { native.C, std.sys.
         .AddFile { bytes } => { let _ = write_blob(s.db, bytes.view_of())? }
         .UpdateMeta { patch } => {
             let text = patched(value_of(std.json.encode(d.meta)), patch).encode()
-            let meta = try { std.json.decode<Meta>(text)? } catch { bad => fail d.wrong(bad.format()) }
-            d.meta = Meta.of(meta.faces() ?? fail d.wrong("the styles aren't what they should be"))
+            let meta = try { std.json.decode<Meta>(text)? } catch { bad => fail d.wrong(unfit(bad)) }
+            d.meta = Meta.of(meta.faces() ?? fail d.wrong("the styles go by ${std.text.join(["`${k.name()}`" for k in KERNELS], ", ")}, and each by script"))
         }
     }
 }
@@ -439,12 +445,12 @@ priv fn Draft.forget(mut d: Draft, layer: Layer) {
 
 /// Gives a block's parts new ids, labelled `$label.mask` and `$label.cleanup` when the block has a label, and answers each old
 /// id with its new one.
-priv fn Draft.number_parts(mut d: Draft, mut layer: Layer, label: str) -> Vec<(Id, Id)> needs { std.sys.Random, std.sys.Clock } fails { Error } {
+priv fn Draft.number_parts(mut d: Draft, s: Session, mut layer: Layer, label: str) -> Vec<(Id, Id)> needs { std.sys.Random, std.sys.Clock } fails { Error } {
     let .Block(held) = layer.content else { return [] }
     let b = held.get()
     let old = (b.mask.head.id, b.cleanup.head.id)
-    b.mask.head.id = d.name(if label.is_empty() { "" } else { "${label}.mask" }, false)?
-    b.cleanup.head.id = d.name(if label.is_empty() { "" } else { "${label}.cleanup" }, false)?
+    b.mask.head.id = d.name(s, if label.starts_with("$$") { "${label}.mask" } else { "" }, false)?
+    b.cleanup.head.id = d.name(s, if label.starts_with("$$") { "${label}.cleanup" } else { "" }, false)?
     let renamed: Vec<(Id, Id)> = [(old.0, b.mask.head.id), (old.1, b.cleanup.head.id)]
     layer.content = Content.Block(Box.new(b))
     renamed
@@ -453,8 +459,8 @@ priv fn Draft.number_parts(mut d: Draft, mut layer: Layer, label: str) -> Vec<(I
 /// them is painted.
 priv fn Draft.renumber(mut d: Draft, s: Session, mut copy: Layer, label: str) needs { std.sys.Random, std.sys.Clock } fails { Error } {
     let old = copy.head.id
-    copy.head.id = d.name(label, false)?
-    let renamed = d.number_parts(mut copy, label)?
+    copy.head.id = d.name(s, label, false)?
+    let renamed = d.number_parts(s, mut copy, label)?
     renamed.push((old, copy.head.id))
     for (from, to) in renamed { if d.tiles_of(s, from) is .Some(tiles) { d.tiles.replace(to, tiles) } }
     for i in 0..copy.children.len() { d.renumber(s, mut copy.children[i], "")? }
@@ -513,8 +519,9 @@ priv fn Draft.update(mut d: Draft, s: Session, layer: str, patch: std.json.Value
         block.translation = Target.of(block.source.blank())
         base.content = Content.Block(Box.new(block))
     }
+    if patch is .Object { keys, .. } && unknown(std.buf.view_of(keys), held.kind()) is .Some(why) { fail d.wrong(why) }
     let text = patched(value_of(std.json.encode(base)), patch).encode()
-    let new = try { std.json.decode<Layer>(text)? } catch { bad => fail d.wrong(bad.format()) }
+    let new = try { std.json.decode<Layer>(text)? } catch { bad => fail d.wrong(unfit(bad)) }
     if new == old { return }
     // Showing or hiding a layer, or a block's part, takes no lock, as in Photoshop. A layer's own lock comes off unless a layer
     // above it is locked; anything else needs neither it nor one above it locked.
@@ -583,7 +590,7 @@ priv fn Draft.paint(mut d: Draft, s: Session, layer: str, rect: Rect, pixels: Ve
     let (left, top) = (rect.x.to_i64(), rect.y.to_i64())
     let (right, bottom) = (left + w.to_i64(), top + h.to_i64())
     if right > 2147483648 || bottom > 2147483648 { fail d.wrong("the rectangle runs out of range") }
-    if picture.locked { fail Error.Locked(id) }
+    if picture.locked { fail Error.Locked { op: d.at, layer: id } }
     let holder = d.place(s, picture.holder.text())?
     d.unlocked(page, holder.path.view_of())?
     if w == 0 || h == 0 { return }
@@ -639,7 +646,7 @@ priv fn Draft.transform(mut d: Draft, s: Session, layer: str, by: Projection) ne
     let picture: Option<Picture> = if d.pages.get_view(page) is .Some(p) { picture_in(p.layers, id) } else { .None }
     // A block's clean-up and mask live in its block, not in the tree.
     let place = d.place(s, if picture is .Some(p) { p.holder.text() } else { id.text() })?
-    if picture is .Some(p) && p.locked { fail Error.Locked(id) }
+    if picture is .Some(p) && p.locked { fail Error.Locked { op: d.at, layer: id } }
     let held = d.at(page, place.path.view_of())?
     let new = held.clone()
     new.content = match held.content {

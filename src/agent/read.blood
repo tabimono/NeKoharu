@@ -1,0 +1,72 @@
+/// What the tools answer of a project: its outline, a page, a layer, and what an edit changed, cut to what a model reads them for.
+namespace agent
+
+@derive(std.Json) priv struct Outlined { id: scene.Id, version: str, pages: Vec<Summary>, meta: scene.Meta }
+@derive(std.Json) priv struct Summary { id: scene.Id, texts: u64, translated: u64 }
+@derive(std.Json) priv struct Stepped { steps: Vec<str>, current: u64 }
+@derive(std.Json) priv struct Made { kind: str, id: scene.Id, label: Option<str> }
+@derive(std.Json) priv struct Change { revision: str, created: Vec<Made>, pages: scene.Changed, layers: Vec<scene.Id>, history: Stepped }
+
+/// The pages in order, each with how many blocks it has and how many are translated.
+pub fn outline(p: scene.Project) -> str {
+    let pages: Vec<Summary> = []
+    for id in p.order {
+        let .Some(on) = p.page(id) else { continue }
+        let blocks = on.blocks()
+        pages.push(Summary { id, texts: blocks.len(), translated: [true for (_, b) in blocks if b.translation.get() is .Some(t) && t.content.text().trim() != ""].len() })
+    }
+    std.json.encode(Outlined { id: p.id, version: scene.VERSION, pages, meta: p.meta.clone() })
+}
+/// A page with its layers cut.
+pub fn paged(p: scene.Page) -> str { cut_at(std.json.encode(p), "layers") }
+/// A layer with all its values, and what's inside it cut.
+pub fn layered(l: scene.Layer) -> str { cut_at(std.json.encode(l), "children") }
+priv fn cut_at(text: str, key: str) -> str {
+    let .Object { keys, values } = scene.value_of(text) else { return text.clone() }
+    let out = std.json.object()
+    for i in 0..keys.len() { out.push(keys[i], if keys[i] == key { sparse(values[i]) } else { values[i].clone() }) }
+    out.finish().encode()
+}
+/// Layers as what each is, where it is, and what it says: whole, one page's can take more than a small model's context.
+priv fn sparse(v: std.json.Value) -> std.json.Value {
+    match v {
+        .List { items } => {
+            let all: Vec<std.json.Value> = []
+            for i in 0..items.len() { all.push(sparse(items[i])) }
+            listed(all)
+        }
+        .Object { keys, values } => {
+            // A span's attributes are its marks, so only a layer's go.
+            let layer = v.get_view("kind") is .Some(_)
+            let out = std.json.object()
+            for i in 0..keys.len() {
+                let (key, value) = (keys[i].clone(), values[i].clone())
+                if value is .Null || layer && (key == "attributes" || key == "mask" || key == "cleanup") { continue }
+                if key == "transform" && value.encode() == std.json.encode(scene.Projection {}) { continue }
+                if (key == "outline" || key == "path") && value is .Str { value: data } && (try geom.Path.from_svg(data)) is .Ok(path) {
+                    let b = path.bounds()
+                    let (x, y) = (b.x0.floor(), b.y0.floor())
+                    out.push("bounds", scene.value_of(std.json.encode(Bounds { x, y, width: b.x1.ceil() - x, height: b.y1.ceil() - y })))
+                    continue
+                }
+                out.push(key, sparse(value))
+            }
+            out.finish()
+        }
+        _ => v.clone()
+    }
+}
+/// A rectangle in page pixels.
+@derive(Copy, Eq, std.Json) @std.Json(deny_unknown_fields) pub struct Bounds { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+fn listed(items: Vec<std.json.Value>) -> std.json.Value { std.json.decode<std.json.Value>("[${std.text.join([i.encode() for i in items], ",")}]") ?? .Null }
+
+/// What an edit made and changed of `before`.
+pub fn changed(s: scene.Session, before: scene.Project, created: Vec<scene.Created>) -> str {
+    let (pages, layers) = s.project.since(before)
+    let (steps, current) = s.history()
+    std.json.encode(Change {
+        revision: "${s.revision}"
+        created: [Made { kind: if c.page { "page" } else { "layer" }, id: c.id, label: if c.label == "" { .None } else { .Some(c.label.replace("$$", "")) } } for c in created]
+        pages, layers, history: Stepped { steps, current }
+    })
+}

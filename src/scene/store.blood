@@ -6,7 +6,7 @@ namespace scene
 /// "KHRU" in SQLite's header, so opening refuses any other database before reading its rows.
 const APPLICATION: i64 = 0x4b48_5255
 /// The format version this build writes, which any 1.x reader up to it opens.
-const VERSION: str = "1.7.0"
+pub const VERSION: str = "1.7.0"
 
 /// `pages` and `blobs` keep their rowids: without one, a row holds only a quarter of a page before
 /// spilling, which read tiles five times slower when tried. A page of 16 KiB keeps most compressed

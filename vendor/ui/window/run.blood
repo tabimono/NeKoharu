@@ -112,6 +112,7 @@ priv fn run_advance<Msg: std.Clone>(
         while d.poll_i < d.poll_n {
             let cur_ev = d.ev.get(d.poll_i)
             d.poll_i = d.poll_i + 1u64
+            if cur_ev.kind == EV_WAKE { ui.Scene.invalidate(mut w) }
             let (rd, pump) = RouteDriver.begin_step_measured(mut sh, cur_ev, mut w)
             if !(pump is .Done) {
                 d.route = move rd

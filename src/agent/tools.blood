@@ -1,0 +1,230 @@
+/// The tools: what each is told to a model as, and a call of one, from what it's asked with to what it answers. A call runs on the
+/// thread that asks for it, and asks the window, which holds the project, for what only it can do.
+namespace agent
+
+/// A tool as models are told of it. One that `reads` changes nothing.
+pub struct Tool { pub name: str, pub description: str, pub parameters: std.json.Value, pub reads: bool }
+/// Every tool, from `tools.json`: the reference's own list, as its server answers it.
+pub fn tools() -> Vec<Tool> needs { native.C } fails { native.Failed } {
+    let out: Vec<Tool> = []
+    if listing()? is .List { items } { for i in 0..items.len() {
+        let t = items[i].clone()
+        out.push(Tool { name: text_at(t, "name"), description: text_at(t, "description"), parameters: at(t, "inputSchema"), reads: at(at(t, "annotations"), "readOnlyHint") is .Bool { value: true } })
+    } }
+    out
+}
+/// The list as MCP answers it.
+fn listing() -> std.json.Value needs { native.C } fails { native.Failed } {
+    std.json.decode_value_bytes(native.data("agent/tools")?.view_of(), 64) catch { _ => fail native.Failed { code: 1, message: "the tools can't be read" } }
+}
+fn at(v: std.json.Value, key: str) -> std.json.Value { if v.get_view(key) is .Some(own) { own.to_owned() } else { .Null } }
+fn text_at(v: std.json.Value, key: str) -> str { at(v, key).as_str() ?? "" }
+
+/// What a call answers.
+@derive(Eq) pub enum Output { Text(str), Picture(Vec<u8>), Failed(str) }
+
+/// What only the window can do for a call.
+pub enum Call {
+    Outline
+    Page(scene.Id)
+    Layer(scene.Id)
+    Edit { label: str, ops: Vec<scene.Op> }
+    Run { target: work.Target, stages: Vec<pipeline.Stage> }
+    /// What a run told so far.
+    Told(u64)
+    Stop
+    Unload
+    /// A page's pixels, or its scan's, in `region`.
+    View { page: scene.Id, original: bool, r#region: Option<Bounds> }
+    /// Adds pages after the last.
+    Import(Vec<imports.Found>)
+    Export { pages: Option<Vec<scene.Id>>, format: exports.Format, to: str }
+    /// The files that export wrote, once it's over.
+    Exported
+}
+pub enum Reply {
+    Text(str)
+    Failed(str)
+    /// What a run told, or that something asked for isn't here yet.
+    Told { events: str, ended: bool }
+    /// Premultiplied RGBA.
+    Pixels { width: u64, height: u64, pixels: Vec<u8> }
+}
+/// A call that waits for the window.
+pub linear struct Asked { pub call: Call, to: std.sync.Sink<Reply> }
+pub fn Asked.answer(move a: Asked, move reply: Reply) {
+    let Asked { to, .. } = move a
+    let _ = to.send(move reply)
+    to.release()
+}
+
+/// Between those who call the tools and the window.
+pub struct Desk {
+    asked: std.sync.Channel<Asked>
+    closed: std.sync.Atomic<bool>
+}
+pub fn Desk.new() -> Desk { Desk { asked: std.sync.Channel.unbounded<Asked>(), closed: std.sync.Atomic.new<bool>(false) } }
+/// The next call that waits for the window.
+pub fn Desk.next(d: Desk) -> Option<Asked> { match move d.asked.try_recv() { .Ok(a) => .Some(move a), .Err(_) => .None } }
+pub fn Desk.waiting(d: Desk) -> bool { d.asked.len() > 0 }
+/// No call is answered from now on.
+pub fn Desk.close(d: Desk) {
+    d.closed.store(true, .SeqCst)
+    d.asked.close()
+    while move d.next() is .Some(a) { a.answer(.Failed(NONE)) }
+}
+pub fn Desk.release(move d: Desk) {
+    let Desk { asked, .. } = move d
+    std.sync.Channel.close_drain<Asked>(move asked) { move a => a.answer(.Failed(NONE)) }
+}
+pub fn Desk.open(d: Desk) -> bool { !d.closed.load(.SeqCst) }
+pub const NONE: str = "no project is open"
+
+/// What the window answers `call` with, `wake` having it look.
+fn Desk.ask(d: Desk, move call: Call, wake: () -> ()) -> Reply {
+    if !d.open() { return .Failed(NONE) }
+    let back = std.sync.Channel.new<Reply>(1)
+    let sent = d.asked.send(Asked { call: move call, to: back.sink() })
+    match move sent {
+        .Ok(_) => ()
+        .Err(.Closed { item }) => item.answer(.Failed(NONE))
+        .Err(.Full { item }) => item.answer(.Failed(NONE))
+    }
+    wake()
+    let reply = (try back.recv()).ok() ?? .Failed(NONE)
+    back.release()
+    move reply
+}
+priv fn Desk.said(d: Desk, move call: Call, wake: () -> ()) -> Output {
+    match move d.ask(move call, wake) {
+        .Text(text) => .Text(text)
+        .Failed(why) => .Failed(why)
+        _ => .Failed(NONE)
+    }
+}
+
+/// How long `wait` waits for a run to end, so an agent following a run doesn't spend a turn on every look, as Codex waits on a
+/// long command for up to 30 seconds before it answers.
+priv const WAIT: u64 = 30_000_000_000
+/// The longer side of what `view` shows, as translation's sight is.
+priv const SIGHT: u64 = 1280
+
+priv struct Wrong { why: str }
+priv fn id_at(args: std.json.Value, key: str) -> scene.Id fails { Wrong } { scene.Id.parse(text_at(args, key)) catch { _ => fail Wrong { why: "failed to parse tool arguments: `$key` isn't an id" } } }
+priv fn ids_of(list: std.json.Value) -> Vec<scene.Id> fails { Wrong } { std.json.decode<Vec<scene.Id>>(list.encode()) catch { _ => fail Wrong { why: "failed to parse tool arguments: an id isn't one" } } }
+priv fn read_as<T: std.Json>(v: std.json.Value) -> T fails { Wrong } { std.json.decode<T>(v.encode()) catch { bad => fail Wrong { why: "failed to parse tool arguments: ${scene.unfit(bad)}" } } }
+
+/// Runs the tool `name` with `args`, held to its schema first, as an op the schema leaves out would still parse. `wake` has the
+/// window look at the desk.
+pub fn Desk.call(d: Desk, tools: Vec<Tool>, name: str, args: std.json.Value, wake: () -> ()) -> Output needs { native.C, std.sys.Fs, std.sys.Clock } {
+    let known = false
+    for t in tools { if t.name == name {
+        known = true
+        if refusal(t.parameters, args) is .Some(why) { return .Failed(why) }
+    } }
+    if !known { return .Failed("tool `$name` not found") }
+    try { d.run(name, args, wake)? } catch { Wrong { why } => .Failed(why.clone()) }
+}
+priv fn Desk.run(d: Desk, name: str, args: std.json.Value, wake: () -> ()) -> Output needs { native.C, std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    match name {
+        "get_project" => d.said(.Outline, wake)
+        "get_page" => d.said(.Page(id_at(args, "page")?), wake)
+        "get_layer" => d.said(.Layer(id_at(args, "layer")?), wake)
+        "edit" => {
+            let ops: Vec<scene.Op> = []
+            if at(args, "ops") is .List { items } { for i in 0..items.len() { ops.push(scene.Op.read(items[i]) catch { scene.Unfit { why } => fail Wrong { why: "failed to parse tool arguments: $why" } }) } }
+            d.said(.Edit { label: text_at(args, "label"), ops }, wake)
+        }
+        "run" => d.said(.Run { target: target_of(at(args, "target"))?, stages: read_as<Vec<pipeline.Stage>>(at(args, "stages"))? }, wake)
+        "wait" => d.waited(at(args, "run").as_u64() ?? 0, wake)
+        "stop" => d.said(.Stop, wake)
+        "unload" => d.said(.Unload, wake)
+        "view" => {
+            let r#region: Option<Bounds> = if at(args, "region") is .Null { .None } else { .Some(read_as<Bounds>(at(args, "region"))?) }
+            let page = id_at(args, "page")?
+            loop {
+                match move d.ask(.View { page, original: at(args, "original").as_bool() ?? false, r#region }, wake) {
+                    .Pixels { width, height, pixels } => return .Picture(seen(width, height, pixels))
+                    .Failed(why) => return .Failed(why)
+                    // The page's fonts are on their way.
+                    _ => std.sys.Clock.sleep(std.time.millis(200))
+                }
+            }
+        }
+        "import" => {
+            let paths = read_as<Vec<str>>(at(args, "paths"))?
+            for path in paths { if !absolute(path) { return .Failed("$path isn't an absolute path") } }
+            let pages = imports.read(paths) catch { imports.Bad { message } => return .Failed(message.clone()) }
+            if pages.len() == 0 { return .Failed("there are no pages to import") }
+            d.said(.Import(move pages), wake)
+        }
+        _ => d.exported(args, wake)?
+    }
+}
+priv fn absolute(path: str) -> bool { path.starts_with("/") || path.len() > 2 && path[1..2] == ":" }
+
+priv fn Desk.waited(d: Desk, run: u64, wake: () -> ()) -> Output needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + WAIT
+    loop {
+        match move d.ask(.Told(run), wake) {
+            .Told { events, ended } => if ended || std.sys.Clock.now() > until { return .Text(events) }
+            .Failed(why) => return .Failed(why)
+            _ => ()
+        }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+@derive(std.Json) priv struct AreaForm { page: scene.Id, area: Painted, prompt: Option<str> = .None, onto: std.json.Value }
+@derive(std.Json) priv struct Painted { rect: scene.Rect, pixels: Vec<u8> }
+priv fn target_of(v: std.json.Value) -> work.Target fails { Wrong } {
+    if v is .Str { .. } { return .Project }
+    if v.get_view("pages") is .Some(list) { return .Pages(ids_of(list)?) }
+    if v.get_view("blocks") is .Some(list) { return .Blocks(ids_of(list)?) }
+    let f = read_as<AreaForm>(at(v, "area"))?
+    if f.area.pixels.len() != f.area.rect.width.to_u64() * f.area.rect.height.to_u64() { fail Wrong { why: "invalid request: an area takes a byte for each pixel of its rectangle" } }
+    let onto: pipeline.Onto = if f.onto is .Object { .. } { .Layer(id_at(f.onto, "layer")?) } else if f.onto.as_str() == .Some("new") { .New } else { .Shown }
+    .Area { page: f.page, area: pipeline.Area.of(f.area.rect, f.area.pixels, f.prompt ?? "", onto) }
+}
+
+/// A drawing as the model sees it: over white, scaled to `SIGHT`, as a JPEG.
+fn seen(width: u64, height: u64, drawn: Vec<u8>) -> Vec<u8> {
+    let data: Vec<pix.Rgb> = Vec.with_capacity(width * height)
+    for i in 0..width * height {
+        let rest = 255u8 - drawn[i * 4 + 3]
+        data.push(pix.Rgb { r: drawn[i * 4] + rest, g: drawn[i * 4 + 1] + rest, b: drawn[i * 4 + 2] + rest })
+    }
+    let g = pix.Grid<pix.Rgb> { w: width, h: height, data }
+    if std.num.max(width, height) > SIGHT { return pix.jpeg_of(pix.thumbnail(g, SIGHT), 75) }
+    let by = (SIGHT.to_f64() / width.to_f64()).min(SIGHT.to_f64() / height.to_f64())
+    pix.jpeg_of(pix.catmull_rom(g, (width.to_f64() * by).round().max(1.0).to_u64(), (height.to_f64() * by).round().max(1.0).to_u64()), 75)
+}
+
+priv fn picture_of(v: std.json.Value) -> exports.Picture {
+    let codings: [(str, native.Coding); 4] = [("jpeg", .Jpeg), ("webp", .Webp), ("avif", .Avif), ("jxl", .Jxl)]
+    for (name, coding) in codings { if v.get_view(name) is .Some(own) { return exports.Picture { coding, quality: (at(own, "quality").as_u64() ?? 90).to_u32() } } }
+    exports.Picture { coding: .Png }
+}
+/// The menu's export, to where it's told.
+priv fn Desk.exported(d: Desk, args: std.json.Value, wake: () -> ()) -> Output needs { std.sys.Clock } fails { Wrong } {
+    let to = text_at(args, "destination")
+    if !absolute(to) { return .Failed("the destination isn't an absolute path") }
+    let asked = at(args, "format")
+    let format: exports.Format = if asked is .Str { .. } { .Pdf } else if asked.get_view("images") is .Some(own) { .Pictures(picture_of(own)) } else if asked.get_view("cbz") is .Some(own) { .Cbz(picture_of(own)) } else {
+        let names = at(asked, "psd")
+        .Psd(psd.Labels { background: text_at(names, "background"), cleanup: text_at(names, "cleanup"), outline: text_at(names, "outline") })
+    }
+    let (extension, one) = format.kind()
+    // So a model's CBZ or PDF replaces no file of another kind.
+    if one && !to.lower().ends_with(".$extension") { return .Failed("the destination isn't a .$extension file") }
+    let pages: Option<Vec<scene.Id>> = if at(args, "pages") is .Null { .None } else { .Some(ids_of(at(args, "pages"))?) }
+    if move d.ask(.Export { pages, format, to }, wake) is .Failed(why) { return .Failed(why) }
+    loop {
+        match move d.ask(.Exported, wake) {
+            .Text(names) => return .Text(names)
+            .Failed(why) => return .Failed(why)
+            _ => ()
+        }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}

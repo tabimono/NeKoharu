@@ -1,0 +1,19 @@
+namespace agent
+
+priv fn why(name: str, args: str) -> str needs { native.C } fails { native.Failed } {
+    for t in tools()? { if t.name == name { return refusal(t.parameters, scene.value_of(args)) ?? "" } }
+    "no tool"
+}
+
+test "arguments that don't fit are told as the reference tells them" {
+    provide { native.C } {
+        let told = "the arguments don't fit the tool's schema: "
+        assert why("get_project", "{}")? == ""
+        assert why("get_project", "{\"x\":1}")? == "$told/x: not allowed: no keys are"
+        assert why("edit", "{\"label\":5,\"ops\":{}}")? == "$told/label: expected a string, got a number; /ops: expected an array, got an object"
+        assert why("edit", "{\"label\":\"E\",\"ops\":[{\"op\":\"remove_layer\",\"layer\":\"a\",\"q\":1}]}")? == "$told/ops/0/q: not allowed; the keys are `op`, `layer`"
+        assert why("run", "{\"target\":\"zz\",\"stages\":[\"detect\"]}")? == "$told/target: fits none of its `oneOf` alternatives"
+        assert why("run", "{\"target\":\"project\",\"stages\":[\"paint\"]}")? == "$told/stages/0: expected one of \"detect\", \"recognize\", \"inpaint\", \"translate\", got \"paint\""
+        assert why("view", "{\"page\":\"a\",\"region\":null}")? == ""
+    }
+}

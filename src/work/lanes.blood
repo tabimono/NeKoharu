@@ -75,8 +75,8 @@ pub enum News {
     Settled { waited: bool, reason: str }
     /// Where an export goes, unless the user picked nothing, and whether that folder has files of its kind.
     Placed { to: Option<str>, held: bool, reason: str }
-    /// The export is over, and why it failed, or nothing.
-    Exported(str)
+    /// The export is over, with the names of the files it wrote, or why it failed.
+    Exported { names: Vec<str>, reason: str }
 }
 /// The GPU the models run on, by its driver's name for it, or that it couldn't be started on, or that there's none.
 @derive(Eq) pub enum Hardware { Missing, Running { name: str, free: u64, total: u64 }, Failed(str) }
@@ -245,9 +245,12 @@ pub fn Lanes.run(l: Lanes, lane: Lane) needs { native.Torch, native.Sd, native.L
             }
             .Place { format, title, name } => l.place(format, title, name)
             .Export { project, pages, format, to } => {
-                let made: Result<(), native.Failed> = try exports.write(project, pages, format, to, { => l.open() }, { mut library => l.fonts(mut store, mut library) })
+                let made: Result<Vec<str>, native.Failed> = try exports.write(project, pages, format, to, { => l.open() }, { mut library => l.fonts(mut store, mut library) })
                 project.leave()
-                l.tell(.Exported(if made is .Err(native.Failed { message, .. }) { message.clone() } else { "" }))
+                match move made {
+                    .Ok(names) => l.tell(.Exported { names, reason: "" })
+                    .Err(native.Failed { message, .. }) => l.tell(.Exported { names: [], reason: message })
+                }
             }
         }
     }

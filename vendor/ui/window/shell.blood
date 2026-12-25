@@ -236,6 +236,9 @@ pub fn Window.post_event(sh: ui.Window, kind: u32, mods: u32, a: i32, b: i32) ->
     sh.core.host_handle() != 0u64 && ui.WindowHost.post_event(sh.core.host_handle(), kind.to_u64(), mods.to_u64(), a.to_i64(), b.to_i64()) == 1u64
 }
 
+/// Has the window with this host handle draw a frame, from any thread; nothing for a window that's gone.
+pub fn wake(host: u64) needs { ui.WakeHost } { if host != 0u64 { let _ = ui.WakeHost.wake_event(host, ui.engine.EV_WAKE.to_u64(), 0u64, 0i64, 0i64) } }
+
 /// Owned one-shot read-readiness watcher for a POSIX file descriptor registered via `Window.watch_fd`.
 /// Not `Copy`, representing unique ownership; call `close` (idempotent) to cancel and release.
 pub struct FdWake { priv handle: u64 }

@@ -51,8 +51,43 @@ pub struct Run {
     jobs: Vec<Job>
 }
 
-/// Every run, in the order they were asked for.
-pub struct Runs { pub all: Vec<Run> = [], last: u64 = 0 }
+/// What a run told, as it went.
+pub enum Event {
+    /// Its first: the page stages it does.
+    Queued(u64)
+    Started { page: scene.Id, stage: pipeline.Stage }
+    Finished { page: scene.Id, stage: pipeline.Stage }
+    /// The page's alone: the run goes on.
+    Failed { page: scene.Id, stage: pipeline.Stage, reason: str }
+    Done
+    /// A failure that isn't one page's alone ended it.
+    Broke { page: scene.Id, stage: pipeline.Stage, reason: str }
+    Stopped
+}
+impl std.Show for Event {
+    fn show(x: Self, mut s: str) {
+        s.push(match x {
+            .Queued(steps) => "\"kind\":\"queued\",\"steps\":$steps"
+            .Started { page, stage } => "\"kind\":\"started\",${place(page, stage)}"
+            .Finished { page, stage } => "\"kind\":\"finished\",${place(page, stage)}"
+            .Failed { page, stage, reason } => "\"kind\":\"failed\",${place(page, stage)},\"reason\":${std.json.encode(reason)}"
+            .Done => "\"kind\":\"ended\",\"outcome\":{\"kind\":\"done\"}"
+            .Broke { page, stage, reason } => "\"kind\":\"ended\",\"outcome\":{\"kind\":\"failed\",${place(page, stage)},\"reason\":${std.json.encode(reason)}}"
+            .Stopped => "\"kind\":\"ended\",\"outcome\":{\"kind\":\"stopped\"}"
+        })
+    }
+}
+
+priv fn place(page: scene.Id, stage: pipeline.Stage) -> str { "\"page\":\"$page\",\"stage\":\"${stage.name()}\"" }
+
+/// Every run, in the order they were asked for, and what each told, those the window put away among them.
+pub struct Runs { pub all: Vec<Run> = [], last: u64 = 0, told: Vec<(u64, Event)> = [] }
+/// What the run `id` told so far, in JSON, and whether it's over; `None` for one never asked for.
+pub fn Runs.told(r: Runs, id: u64) -> Option<(str, bool)> {
+    let events = ["{\"run\":$id,$event}" for (run, event) in r.told if run == id]
+    if events.len() == 0 { return .None }
+    .Some(("[${std.text.join(events, ",")}]", !r.running(id)))
+}
 
 /// The run of `stages` on `target`, or why it can't be. One with nothing to do is done at once.
 pub fn Runs.start(mut r: Runs, project: scene.Project, target: Target, stages: Vec<pipeline.Stage>, config: pipeline.PipelineConfig) -> u64 fails { Refused } {
@@ -66,14 +101,15 @@ pub fn Runs.start(mut r: Runs, project: scene.Project, target: Target, stages: V
         .Blocks(blocks) => {
             if stages.contains(.Detect) { fail Refused { message: "detection doesn't run on blocks" } }
             let out: Vec<(scene.Id, Option<Vec<scene.Id>>)> = []
-            let found: u64 = 0
             for id in project.order {
                 let .Some(page) = project.page(id) else { continue }
                 let held = [b for b in blocks if is_block(page, b)]
-                found += held.len()
                 if held.len() > 0 { out.push((id, .Some(held))) }
             }
-            if found != blocks.len() { fail Refused { message: "a layer isn't a block" } }
+            for b in blocks {
+                if ![true for (_, held) in out if (held ?? []).contains(b)].is_empty() { continue }
+                fail Refused { message: "layer ${b.text()} isn't a block" }
+            }
             out
         }
         .Area { page, .. } => {
@@ -86,7 +122,11 @@ pub fn Runs.start(mut r: Runs, project: scene.Project, target: Target, stages: V
     for i in 0..pages.len() { for stage in pipeline.STAGES { if stages.contains(stage) {
         run.jobs.push(Job { run: r.last, page: pages[i].0, stage, index: i, blocks: pages[i].1.clone(), areas: if target is .Area { area, .. } { [area.clone()] } else { [] }, config: config.clone() })
     } } }
-    if run.jobs.len() == 0 { run.standing = .Done }
+    r.told.push((r.last, .Queued(run.total)))
+    if run.jobs.len() == 0 {
+        run.standing = .Done
+        r.told.push((r.last, .Done))
+    }
     r.all.push(move run)
     r.last
 }
@@ -130,6 +170,7 @@ pub fn Runs.current(r: Runs) -> Option<u64> {
 
 pub fn Runs.started(mut r: Runs, job: Job) {
     let .Some(at) = r.at(job.run) else { return }
+    r.told.push((job.run, .Started { page: job.page, stage: job.stage }))
     r.all[at].stage = .Some(job.stage)
     r.all[at].page = .Some(job.page)
 }
@@ -140,15 +181,19 @@ pub fn Runs.ended(mut r: Runs, job: Job, reason: str, alone: bool) {
     if reason != "" {
         r.all[at].error = "${job.stage.name()} failed: $reason"
         r.all[at].failed.push(job.page)
+        r.told.push((job.run, if alone { .Failed { page: job.page, stage: job.stage, reason: reason.clone() } } else { .Broke { page: job.page, stage: job.stage, reason: reason.clone() } }))
         if !alone { r.all[at].jobs.clear() }
     }
+    if reason == "" { r.told.push((job.run, .Finished { page: job.page, stage: job.stage })) }
     if reason == "" || alone { r.all[at].completed += 1 }
+    if r.all[at].jobs.len() == 0 && (reason == "" || alone) { r.told.push((job.run, .Done)) }
     if r.all[at].jobs.len() == 0 { r.all[at].standing = if r.all[at].failed.len() > 0 { .Failed } else { .Done } }
 }
 /// Ends every run. What's done stays.
 pub fn Runs.stop(mut r: Runs) {
     for i in 0..r.all.len() { if r.all[i].standing == .Running {
         r.all[i].jobs.clear()
+        r.told.push((r.all[i].id, .Stopped))
         r.all[i].standing = if r.all[i].failed.len() > 0 { .Failed } else { .Stopped }
     } }
 }

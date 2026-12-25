@@ -68,6 +68,8 @@ enum Msg {
     Dropped
     /// The lanes may have told something.
     Hear
+    /// An agent asked for something.
+    Asked
     /// No run came since this many had ended.
     Rested(u64)
     Fold
@@ -194,6 +196,8 @@ struct State {
     /// The export under way; the one whose options are asked for, and what those were last; and the folder whose files it would
     /// replace.
     sending: Option<Sending> = .None
+    /// The files the last export an agent asked for wrote, or why it failed, until it's told.
+    sent: Option<(Vec<str>, str)> = .None
     send_as: Option<(bool, Outward)> = .None
     cbz: Outward = .Png
     quality: u32 = 90

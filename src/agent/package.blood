@@ -1,0 +1,24 @@
+/// The tools agents work on the open project with, and the server that offers them to agents outside, over MCP's Streamable HTTP
+/// on this machine only.
+Package {
+    name: "agent"
+    caps: [.Fs, .Clock, .Random, .Net, .Env, .Process]
+    // For the tests, which wire the C functions themselves.
+    ffi: Ffi { symbols: ["kh_*"] }
+    deps: [
+        Dep { name: "exports", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "geom" },
+        Dep { name: "imports", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "native", allow_ffi: true },
+        Dep { name: "page", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "pipeline", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "pix" },
+        Dep { name: "psd", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "scene", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "work", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env, .Net, .Process] },
+    ]
+    batches: [
+        Batch { name: "agent", include: ["src/agent/*.blood"], exclude: ["src/agent/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["src/agent/*_tests.blood"] }
+    ]
+}

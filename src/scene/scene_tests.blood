@@ -105,7 +105,7 @@ test "an edit makes what its ops say as one step, or nothing" {
         assert at == Rect { x: 20, y: 0, width: 70, height: 2 } && mask.len() == 140
         // A lock comes off, and stops everything else; the ops before the refused one leave nothing.
         s.edit("Lock", [Op.UpdateLayer { layer: id.text(), patch: value_of("{\"locked\":true}") }])?
-        assert (try s.edit("Name", [Op.MovePage { page: on.text(), index: 0 }, Op.SetText { layer: id.text(), text: "no" }])) is .Err(Error.Locked(_))
+        assert (try s.edit("Name", [Op.MovePage { page: on.text(), index: 0 }, Op.SetText { layer: id.text(), text: "no" }])) is .Err(Error.Locked { op: 1, .. })
         assert (try s.edit("Odd", [Op.UpdateLayer { layer: id.text(), patch: value_of("{\"opactiy\":1}") }])) is .Err(Error.Rejected(_))
         assert words(s, id) == "new" && s.undo_label() == .Some("Lock")
         s.undo()?

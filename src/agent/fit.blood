@@ -1,0 +1,153 @@
+/// Whether a call's arguments fit its tool's JSON schema, told as rig-core 0.48's `validate` tells it (src/tool/validate.rs), in
+/// the words a model mends its call by. No tool's schema refers to definitions, so `$$ref` isn't followed.
+namespace agent
+
+/// What's wrong with a value, and where, as a JSON pointer; empty for the whole.
+@derive(Eq) struct Problem { at: str, what: str }
+
+/// Every problem `v` has with `schema`.
+fn problems(schema: std.json.Value, v: std.json.Value) -> Vec<Problem> {
+    let out: Vec<Problem> = []
+    check(schema, v, "", mut out)
+    out
+}
+/// What the model is told when they don't fit.
+fn refusal(schema: std.json.Value, v: std.json.Value) -> Option<str> {
+    let all = problems(schema, v)
+    if all.len() == 0 { return .None }
+    .Some("the arguments don't fit the tool's schema: ${std.text.join([if p.at == "" { p.what.clone() } else { "${p.at}: ${p.what}" } for p in all], "; ")}")
+}
+
+priv fn list_of(schema: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if schema.get_view(key) is .Some(.List { items }) { for i in 0..items.len() { out.push(items[i].clone()) } }
+    out
+}
+priv fn check(schema: std.json.Value, v: std.json.Value, at: str, mut out: Vec<Problem>) {
+    if schema is .Bool { value } && !value { return out.push(Problem { at: at.clone(), what: "no value is allowed here" }) }
+    if !(schema is .Object { .. }) { return }
+    if schema.get_view("type") is .Some(types) {
+        if !fits_type(types, v) { return out.push(Problem { at: at.clone(), what: mismatch([types.to_owned()], v) }) }
+    }
+    if schema.get_view("enum") is .Some(_) {
+        let allowed = list_of(schema, "enum")
+        if [true for a in allowed if same(a, v)].len() == 0 { out.push(Problem { at: at.clone(), what: "expected one of ${std.text.join([a.encode() for a in allowed], ", ")}, got ${shown(v)}" }) }
+    }
+    if schema.get_view("const") is .Some(only) { if !same(only, v) { out.push(Problem { at: at.clone(), what: "expected ${only.encode()}, got ${shown(v)}" }) } }
+    match v {
+        .Object { keys, values } => check_object(schema, std.buf.view_of(keys), std.buf.view_of(values), at, mut out)
+        .List { items } => {
+            check_count(schema, "minItems", "maxItems", "item", items.len(), at, mut out)
+            if schema.get_view("items") is .Some(each) { for i in 0..items.len() { check(each, items[i], "$at/$i", mut out) } }
+        }
+        .Str { value } => check_count(schema, "minLength", "maxLength", "character", value.char_count(), at, mut out)
+        .Number { value } => {
+            let n = v.as_f64() ?? 0.0
+            for (key, words) in [("minimum", "at least"), ("maximum", "at most")] {
+                let .Some(bound) = schema.get_view(key) else { continue }
+                let limit = bound.as_f64() ?? continue
+                if if key == "minimum" { n < limit } else { n > limit } { out.push(Problem { at: at.clone(), what: "expected $words ${bound.encode()}, got ${value.text}" }) }
+            }
+        }
+        _ => ()
+    }
+    for (key, one) in [("anyOf", false), ("oneOf", true)] {
+        if schema.get_view(key) is .None { continue }
+        let all = list_of(schema, key)
+        let found = [problems_at(a, v, at) for a in all]
+        let fitting = [true for p in found if p.len() == 0].len()
+        if fitting == 0 { closest(all, found, v, at, key, mut out) } else if one && fitting > 1 { out.push(Problem { at: at.clone(), what: "fits $fitting of its `oneOf` alternatives, not exactly one" }) }
+    }
+}
+priv fn problems_at(schema: std.json.Value, v: std.json.Value, at: str) -> Vec<Problem> {
+    let out: Vec<Problem> = []
+    check(schema, v, at, mut out)
+    out
+}
+
+/// Each field against its property's schema, then each required one missing. A null for a property that isn't required counts as
+/// absent.
+priv fn check_object(schema: std.json.Value, keys: [str], values: [std.json.Value], at: str, mut out: Vec<Problem>) {
+    let required = [name.as_str() ?? "" for name in list_of(schema, "required")]
+    let names: Vec<str> = []
+    if schema.get_view("properties") is .Some(.Object { keys: own, .. }) { for i in 0..own.len() { names.push(own[i].clone()) } }
+    for i in 0..keys.len() {
+        let key = keys[i].clone()
+        let under = "$at/${key.replace("~", "~0").replace("/", "~1")}"
+        let property: Option<view std.json.Value> = if schema.get_view("properties") is .Some(all) { all.get_view(key) } else { .None }
+        if property is .Some(own) {
+            if !(values[i] is .Null) || required.contains(key) { check(own, values[i], under, mut out) }
+            continue
+        }
+        match schema.get_view("additionalProperties") {
+            .Some(.Bool { value }) => if !value { out.push(Problem { at: under, what: if names.len() > 0 { "not allowed; the keys are ${std.text.join(["`$n`" for n in names], ", ")}" } else { "not allowed: no keys are" } }) }
+            .Some(each) => check(each, values[i], under, mut out)
+            .None => ()
+        }
+    }
+    for name in required { if [true for k in keys if k == name].len() == 0 { out.push(Problem { at: "$at/$name", what: "missing" }) } }
+}
+priv fn check_count(schema: std.json.Value, least: str, most: str, unit: str, length: u64, at: str, mut out: Vec<Problem>) {
+    for (key, words, lower) in [(least.clone(), "at least", true), (most.clone(), "at most", false)] {
+        let .Some(bound) = schema.get_view(key) else { continue }
+        let n = bound.as_u64() ?? continue
+        if if lower { length < n } else { length > n } { out.push(Problem { at: at.clone(), what: "expected $words $n $unit${if n == 1 { "" } else { "s" }}, got $length" }) }
+    }
+}
+/// When no alternative fits: the types they expect, if none is of the value's; else the problems of the one that failed only
+/// inside the value and had the fewest; else that none fits.
+priv fn closest(all: Vec<std.json.Value>, found: Vec<Vec<Problem>>, v: std.json.Value, at: str, key: str, mut out: Vec<Problem>) {
+    let types: Vec<std.json.Value> = []
+    for a in all { if a.get_view("type") is .Some(own) { if !fits_type(own, v) { types.push(own.to_owned()) } } }
+    if types.len() == all.len() && types.len() > 0 { return out.push(Problem { at: at.clone(), what: mismatch(types, v) }) }
+    let best: Option<u64> = .None
+    for i in 0..found.len() {
+        if [true for p in found[i] if p.at.len() <= at.len()].len() > 0 { continue }
+        if best is .Some(b) && found[b].len() <= found[i].len() { continue }
+        best = .Some(i)
+    }
+    if best is .Some(b) { for p in found[b] { out.push(p.clone()) } } else { out.push(Problem { at: at.clone(), what: "fits none of its `$key` alternatives" }) }
+}
+
+priv fn whole(v: std.json.Value) -> bool { if v.as_f64() is .Some(n) { n == n.floor() && n.abs() < 18446744073709551616.0 } else { false } }
+priv fn names_of(types: std.json.Value) -> Vec<str> {
+    match types {
+        .Str { value } => [value.clone()]
+        .List { items } => {
+            let out: Vec<str> = []
+            for i in 0..items.len() { out.push(items[i].as_str() ?? "") }
+            out
+        }
+        _ => []
+    }
+}
+priv fn fits_type(types: std.json.Value, v: std.json.Value) -> bool {
+    for name in names_of(types) {
+        let is = match name { "string" => v.is_str(), "integer" => whole(v), "number" => v.is_number(), "boolean" => v.is_bool(), "array" => v.is_array(), "object" => v.is_object(), "null" => v.is_null(), _ => true }
+        if is { return true }
+    }
+    false
+}
+priv fn mismatch(types: [std.json.Value], v: std.json.Value) -> str {
+    let words: Vec<str> = []
+    let integer = false
+    for group in types { for name in names_of(group) {
+        integer = integer || name == "integer"
+        words.push("${match name { "string" | "number" | "boolean" => "a ", "integer" | "array" | "object" => "an ", _ => "" }}$name")
+    } }
+    "expected ${std.text.join(words, " or ")}, got ${if integer && v.is_number() && !whole(v) && (v.as_f64() ?? 0.5) == (v.as_f64() ?? 0.5).floor() { "a number out of an integer's range" } else { kind(v) }}"
+}
+priv fn kind(v: std.json.Value) -> str {
+    match v {
+        .Object { .. } => "an object"
+        .Null => "null"
+        .Bool { .. } => "a boolean"
+        .Number { .. } => if (v.as_f64() ?? 0.0) == (v.as_f64() ?? 0.0).floor() { "a number" } else { "a number with a fraction" }
+        .Str { .. } => "a string"
+        .List { .. } => "an array"
+    }
+}
+/// The value itself when it's short to quote, else its type.
+priv fn shown(v: std.json.Value) -> str { if v.is_object() || v.is_array() || v is .Str { value } && value.char_count() > 40 { kind(v) } else { v.encode() } }
+/// Whether they're the same, where `1` and `1.0` are.
+priv fn same(a: std.json.Value, b: std.json.Value) -> bool { if a.is_number() && b.is_number() { a.as_f64() == b.as_f64() } else { a.encode() == b.encode() } }

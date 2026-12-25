@@ -1,0 +1,96 @@
+/// What agents ask of the open project, answered where the window keeps it.
+namespace app
+
+/// Answers every call that waits.
+fn State.answers(mut s: State, desk: agent.Desk, lanes: work.Lanes, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { native.Sd, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let cmds = move c
+    while move desk.next() is .Some(asked) {
+        let reply = s.answer(asked.call, lanes, mut cmds)
+        asked.answer(move reply)
+    }
+    s.build()
+    s.listen(mut cmds)
+    move cmds
+}
+priv fn State.answer(mut s: State, call: agent.Call, lanes: work.Lanes, mut c: ui.Cmds<Msg>) -> agent.Reply needs { native.Sd, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.open.len() == 0 { return .Failed(agent.NONE) }
+    try { s.answered(call, lanes, mut c)? } catch {
+        native.Failed { message, .. } => .Failed(message.clone())
+        scene.Error.Io(why) => .Failed(why.clone())
+        e => .Failed("$e")
+    }
+}
+priv fn State.answered(mut s: State, call: agent.Call, lanes: work.Lanes, mut c: ui.Cmds<Msg>) -> agent.Reply needs { native.Sd, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
+    let project = s.open[0].session.project
+    match call {
+        .Outline => .Text(agent.outline(project))
+        .Page(id) => if project.page(id) is .Some(on) { .Text(agent.paged(on)) } else { .Failed("page $id was not found") }
+        .Layer(id) => {
+            for on in project.order { if project.page(on) is .Some(p) && p.layer(id) is .Some(own) { return .Text(agent.layered(own)) } }
+            .Failed("layer $id was not found")
+        }
+        .Edit { label, ops } => s.changed(label, ops.clone(), mut c)?
+        .Import(pages) => s.changed("import", imports.adding(project.order.len(), pages.clone()), mut c)?
+        .Run { target, stages } => {
+            if target is .Pages(ids) { for id in ids { if project.page(id) is .None { return .Failed("page $id was not found") } } }
+            if target is .Area { page: id, .. } && project.page(id) is .None { return .Failed("page $id was not found") }
+            s.finish()?
+            let id = s.runs.start(s.open[0].session.project, target, stages, s.pipeline) catch { work.Refused { message } => return .Failed("invalid request: $message") }
+            s.feed(lanes)?
+            .Text("$id")
+        }
+        .Told(id) => if s.runs.told(id) is .Some((events, ended)) { .Told { events, ended } } else { .Failed("invalid request: there is no run $id") }
+        .Stop => {
+            s.stop(lanes)
+            .Text("Every run is stopped.")
+        }
+        .Unload => {
+            s.settle(lanes, .None)
+            .Text("The models unload once the GPU's current work ends.")
+        }
+        .View { page: id, original, r#region } => s.viewed(lanes, id, original, r#region, mut c)?
+        .Export { pages, format, to } => {
+            if (if pages is .Some(ids) { ids.len() } else { project.order.len() }) == 0 { return .Failed("there are no pages to export") }
+            if pages is .Some(ids) { for id in ids { if project.page(id) is .None { return .Failed("page $id was not found") } } }
+            if s.sending is .Some(_) { return .Failed("another export is still writing") }
+            s.sent = .None
+            s.sending = .Some(Sending { selected: pages is .Some(_), pages: pages.clone(), format: format.clone(), asked: true })
+            s.written_to(lanes, to)?
+            .Text("")
+        }
+        .Exported => {
+            if std.mem.replace(mut s.sent, .None) is .Some((names, why)) { return if why == "" { .Text(std.json.encode(names)) } else { .Failed(why.clone()) } }
+            .Told { events: "", ended: false }
+        }
+    }
+}
+/// Makes an agent's edit one step, and tells what it changed.
+priv fn State.changed(mut s: State, label: str, move ops: Vec<scene.Op>, mut c: ui.Cmds<Msg>) -> agent.Reply needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
+    s.finish()?
+    let before = s.open[0].session.project.clone()
+    let made = s.open[0].session.edit(label, move ops)?
+    for id in before.order { if s.open[0].session.project.page(id) != before.page(id) { s.stale(id) } }
+    s.touched(mut c)
+    .Text(agent.changed(s.open[0].session, before, made))
+}
+/// A page's pixels, or its scan's, once its texts' fonts are here.
+priv fn State.viewed(mut s: State, lanes: work.Lanes, id: scene.Id, original: bool, r#region: Option<agent.Bounds>, mut c: ui.Cmds<Msg>) -> agent.Reply needs { native.C, std.sys.Fs } fails { scene.Error, native.Failed } {
+    if s.renderer.len() == 0 { return .Failed("no GPU can draw the page") }
+    let frame = s.renderer[0].frame(s.open[0].session, id)?
+    let (x0, y0, x1, y1) = (0.0f64, 0.0f64, frame.size.width.to_f64(), frame.size.height.to_f64())
+    if r#region is .Some(r) {
+        x0 = x0.max(r.x)
+        y0 = y0.max(r.y)
+        x1 = x1.min(r.x + r.width)
+        y1 = y1.min(r.y + r.height)
+        if x1 <= x0 || y1 <= y0 { return .Failed("the region is outside the page") }
+    }
+    if original { frame = frame.scan() ?? return .Failed("the page has no scan") } else if s.renderer[0].library.wanted.len() > 0 {
+        s.gather(lanes, mut c)?
+        return .Told { events: "", ended: false }
+    }
+    let (left, top) = (x0.floor(), y0.floor())
+    let (width, height) = (x1.ceil() - left, y1.ceil() - top)
+    let pixels = s.renderer[0].pixels(frame, scene.Rect { x: left.to_i32(), y: top.to_i32(), width: width.to_u32(), height: height.to_u32() })?
+    .Pixels { width: width.to_u64(), height: height.to_u64(), pixels }
+}

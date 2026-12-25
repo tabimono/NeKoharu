@@ -193,8 +193,8 @@ priv fn Drawing.all(mut d: Drawing, project: scene.Project, numbered: Vec<(str, 
 }
 
 /// Writes `pages`, or every page, to `to`, a folder, made if it isn't there, or the file itself, in the project's order. It
-/// stops before a page when `goes` says no.
-pub fn write(session: scene.Session, pages: Option<Vec<scene.Id>>, format: Format, to: str, goes: () -> bool, gather: (mut page.Library) -> ()) needs { native.C, std.sys.Fs, std.tasks.Tasks } fails { native.Failed } {
+/// stops before a page when `goes` says no. Answers the names of the files it wrote.
+pub fn write(session: scene.Session, pages: Option<Vec<scene.Id>>, format: Format, to: str, goes: () -> bool, gather: (mut page.Library) -> ()) -> Vec<str> needs { native.C, std.sys.Fs, std.tasks.Tasks } fails { native.Failed } {
     let project = session.project
     let digits = std.num.max("${project.order.len()}".len(), 3)
     // A page keeps its number whichever pages go with it, so one exported again replaces its own file.
@@ -212,6 +212,7 @@ pub fn write(session: scene.Session, pages: Option<Vec<scene.Id>>, format: Forma
         let d = Drawing { session: session.snapshot(), r: page.Renderer.new(gpu)? }
         defer d.end()
         d.all(project, numbered, format, to, mut done, mut next, goes, gather)?
+        if format.kind().1 { [to.split("/")[to.split("/").len() - 1].clone()] } else { done.clone() }
     } catch {
         native.Failed { message, .. } => fail wrong(done, next, message)
         scene.Error.Io(message) => fail wrong(done, next, message)
@@ -219,7 +220,7 @@ pub fn write(session: scene.Session, pages: Option<Vec<scene.Id>>, format: Forma
         scene.Error.Rejected(why) => fail wrong(done, next, why)
         scene.Error.Corrupt(why) => fail wrong(done, next, why)
         scene.Error.Version(why) => fail wrong(done, next, why)
-        scene.Error.Locked(_) => fail wrong(done, next, "a layer is locked")
+        scene.Error.Locked { .. } => fail wrong(done, next, "a layer is locked")
         scene.Error.Busy => fail wrong(done, next, "the project is busy")
         std.sys.IoError { kind, .. } => fail wrong(done, next, "$kind")
     }

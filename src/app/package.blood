@@ -5,6 +5,7 @@ Package {
     caps: [.Fs, .Clock, .Random, .Env, .Process, .Scheduler, .Stdio, .Net]
     deps: [
         Dep { name: "accounts", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Net, .Env, .Process] },
+        Dep { name: "agent", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env, .Net, .Process] },
         Dep { name: "canvas", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "config", caps: [.Fs] },
         Dep { name: "exports", allow_ffi: true, caps: [.Fs, .Clock, .Random] },

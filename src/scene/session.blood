@@ -172,7 +172,7 @@ pub fn Session.change_layer(mut s: Session, label: str, id: Id, f: (mut Layer) -
     if path.len() == 0 { fail Error.NotFound("layer $id") }
     for depth in 1..path.len() + 1 {
         let above = at_path(before.layers, path[..depth])
-        if above.head.locked { fail Error.Locked(above.head.id) }
+        if above.head.locked { fail Error.Locked { op: 0, layer: above.head.id } }
     }
     let after = before.clone()
     change_at(mut after.layers, path, f)?

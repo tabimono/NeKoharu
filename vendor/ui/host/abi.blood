@@ -416,6 +416,11 @@ pub fn pixel_order_raw(order: ui.PixelOrder) -> u64 {
     }
 }
 
+/// What any thread may call: the host locks its events.
+pub shareable extern service WakeHost {
+    fn wake_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+}
+
 /// Unified native window host compiled against `pkg/ui/mac` on macOS, `pkg/ui/linux` on Linux,
 /// or `pkg/ui/win` on Windows. Capability-gated methods return `0` cleanly when the corresponding
 /// `CAP_*` bit is unset.

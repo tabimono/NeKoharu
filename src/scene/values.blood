@@ -33,6 +33,13 @@ impl std.Show for Hash {
     }
 }
 
+/// What is wrong with the JSON a caller gave, without the parser's own words.
+pub fn unfit(bad: std.json.Bad) -> str {
+    if bad.expected == "a known field" && bad.field is .Some(name) { return "unknown field `$name`" }
+    let at = match bad.field { .Some(name) => "field `$name`: ", .None => "" }
+    if bad.found is .Other { "${at}expected ${bad.expected}" } else { bad.format() }
+}
+
 priv fn refused(at: u64, expected: str) -> std.json.Bad {
     std.json.Bad { at, field: .None, expected: expected.clone(), found: .Other }
 }

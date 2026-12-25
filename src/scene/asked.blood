@@ -1,0 +1,163 @@
+/// Edits as other programs write them: ops in JSON, and what an edit changed.
+namespace scene
+
+/// Why JSON is no op.
+@derive(Eq, Show) pub struct Unfit { pub why: str }
+
+/// The fields a layer of `kind` has beside every layer's own.
+priv fn Kind.fields(k: Kind) -> Vec<str> {
+    match k {
+        .Group => []
+        .Image => ["file", "transform"]
+        .Raster => ["offset"]
+        .Shape => ["path", "fill_rule", "fill", "stroke"]
+        .Text => ["content", "style", "frame", "direction", "language", "transform"]
+        .Mask => ["mode", "offset"]
+        .Panel | .Balloon => ["outline"]
+        .Block => ["role", "source", "translation", "mask", "cleanup"]
+    }
+}
+/// What's wrong with `keys` when one of them is no field of a layer of `kind`.
+priv fn unknown(keys: [str], kind: Kind) -> Option<str> {
+    let own = kind.fields()
+    for key in keys {
+        if ["name", "visible", "locked", "opacity", "blend", "attributes", "kind"].to_vec().contains(key) || own.contains(key) { continue }
+        let names = ["`$name`" for name in own]
+        return .Some("unknown field `$key`, ${match names.len() { 0 => "there are no fields", 1 => "expected ${names[0]}", 2 => "expected ${names[0]} or ${names[1]}", _ => "expected one of ${std.text.join(names, ", ")}" }}")
+    }
+    .None
+}
+
+/// Every op's fields, as JSON holds them beside its `op`.
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct OpForm {
+    op: str
+    page: Option<str> = .None
+    layer: std.json.Value = .Null
+    id: Option<str> = .None
+    parent: Option<str> = .None
+    index: Option<u64> = .None
+    background: Option<Background> = .None
+    patch: std.json.Value = .Null
+    transform: Option<Projection> = .None
+    text: Option<str> = .None
+    spans: Option<Vec<Span>> = .None
+    r#namespace: Option<str> = .None
+    key: Option<str> = .None
+    value: std.json.Value = .Null
+}
+
+/// That `name` is an id or a label.
+priv fn named(name: str) -> str fails { Unfit } {
+    let good = if name.starts_with("$$") {
+        name.len() > 1 && [true for b in std.bytes.of_str(name).view_of()[1..] if !(std.text.is_ascii_alnum(b) || b == '_' || b == '-' || b == '.')].len() == 0
+    } else { (try Id.parse(name)) is .Ok(_) }
+    if !good { fail Unfit { why: "${std.json.encode(name)} is neither an id nor a $$label" } }
+    name.clone()
+}
+priv fn given<T>(move x: Option<T>, field: str) -> T fails { Unfit } {
+    match move x {
+        .Some(v) => v
+        .None => fail Unfit { why: "missing field `$field`" }
+    }
+}
+
+/// A new layer, with every default one gets.
+priv fn new_layer(v: std.json.Value) -> Layer fails { Unfit } {
+    let .Object { keys, .. } = v else { fail Unfit { why: "a layer is an object" } }
+    let .Some(tag) = v.get_view("kind") else { fail Unfit { why: "missing field `kind`" } }
+    let kind = std.json.decode<Kind>(tag.encode()) catch { _ => fail Unfit { why: "unknown variant ${tag.encode().replace("\"", "`")}, expected one of `group`, `image`, `raster`, `shape`, `text`, `mask`, `panel`, `balloon`, `block`" } }
+    if unknown(std.buf.view_of(keys), kind) is .Some(why) { fail Unfit { why } }
+    let blank = Layer.of(match kind { .Raster => .Raster(Raster {}), .Panel | .Balloon | .Block | .Group => .Group, _ => .Mask(Mask {}) })
+    let out = std.json.object()
+    let defaults = value_of(std.json.encode(blank.head))
+    if defaults is .Object { keys: names, values } { for i in 0..names.len() {
+        out.push(names[i], if names[i] != "id" && v.get_view(names[i]) is .Some(own) && !(own is .Null) { own.to_owned() } else { values[i].clone() })
+    } }
+    out.push("kind", tag.to_owned())
+    for key in kind.fields() { if v.get_view(key) is .Some(own) { out.push(key, own.to_owned()) } }
+    if kind == .Block {
+        if v.get_view("mask") is .None { out.push("mask", value_of(std.json.encode(Part.empty(.Some(.Add))))) }
+        if v.get_view("cleanup") is .None { out.push("cleanup", value_of(std.json.encode(Part.empty(.None)))) }
+    }
+    std.json.decode<Layer>(out.finish().encode()) catch { bad => fail Unfit { why: unfit(bad) } }
+}
+
+/// The op `v` is.
+pub fn Op.read(v: std.json.Value) -> Op fails { Unfit } {
+    let f = std.json.decode<OpForm>(v.encode()) catch { bad => fail Unfit { why: unfit(bad) } }
+    let id = if f.id is .Some(own) { named(own)? } else { "" }
+    let parent = if f.parent is .Some(own) { named(own)? } else { "" }
+    let page = if f.page is .Some(own) { named(own)? } else { "" }
+    let layer = if f.layer is .Str { value } { named(value)? } else { "" }
+    if layer == "" && !["set_background", "move_page", "remove_page", "add_layer", "update_meta"].to_vec().contains(f.op) { fail Unfit { why: "missing field `layer`" } }
+    if page == "" && ["set_background", "move_page", "remove_page", "add_layer"].to_vec().contains(f.op) { fail Unfit { why: "missing field `page`" } }
+    match f.op {
+        "set_background" => Op.SetBackground { page, background: f.background }
+        "move_page" => Op.MovePage { page, index: given(f.index, "index")? }
+        "remove_page" => Op.RemovePage { page }
+        "add_layer" => Op.AddLayer { id, page, parent, index: given(f.index, "index")?, layer: new_layer(f.layer)? }
+        "duplicate_layer" => Op.DuplicateLayer { layer, id, index: f.index }
+        "move_layer" => Op.MoveLayer { layer, parent, index: given(f.index, "index")? }
+        "remove_layer" => Op.RemoveLayer { layer }
+        "update_layer" => Op.UpdateLayer { layer, patch: f.patch }
+        "transform_layer" => Op.TransformLayer { layer, by: given(f.transform, "transform")? }
+        "set_text" => Op.SetText { layer, text: given(f.text, "text")? }
+        "set_rich_text" => Op.SetRichText { layer, content: RichText { spans: given(f.spans, "spans")? } }
+        "set_attribute" => Op.SetAttribute { layer, space: given(f.r#namespace, "namespace")?, key: given(f.key, "key")?, value: f.value }
+        "update_meta" => Op.UpdateMeta { patch: f.patch }
+        other => fail Unfit { why: "unknown variant `$other`" }
+    }
+}
+
+/// What an edit changed. A layer that only moved among its siblings, or whose children changed, changes its page, not itself.
+@derive(Eq, std.Json) pub struct Changed { pub added: Vec<Id>, pub removed: Vec<Id>, pub reordered: bool, pub changed: Vec<Id> }
+
+priv fn owns(layers: Vec<Layer>, mut out: Map<Id, Layer>) {
+    for l in layers {
+        let _ = out.replace(l.head.id, Layer { head: l.head.clone(), content: l.content.clone() })
+        owns(l.children, mut out)
+    }
+}
+/// How `after` differs from `before`: its pages, and the layers added, changed, or removed, their pixels included.
+pub fn Project.since(after: Project, before: Project) -> (Changed, Vec<Id>) {
+    let layers: Set<Id> = Set.new()
+    let changed: Set<Id> = Set.new()
+    let out = Changed { added: [id for id in after.order if !before.order.contains(id)], removed: [id for id in before.order if !after.order.contains(id)], reordered: [id for id in before.order if after.order.contains(id)] != [id for id in after.order if before.order.contains(id)], changed: [] }
+    for id in out.added { if after.pages.get_view(id) is .Some(p) { for l in held(p.layers) { let _ = layers.insert(l) } } }
+    for id in out.removed { if before.pages.get_view(id) is .Some(p) { for l in held(p.layers) { let _ = layers.insert(l) } } }
+    for id in after.order {
+        let .Some(was) = before.pages.get_view(id) else { continue }
+        let .Some(now) = after.pages.get_view(id) else { continue }
+        if was == now { continue }
+        let _ = changed.insert(id)
+        let (old, new): (Map<Id, Layer>, Map<Id, Layer>) = (Map.new(), Map.new())
+        owns(was.layers, mut old)
+        owns(now.layers, mut new)
+        for l in new.keys() { if old.get_view(l) != new.get_view(l) { let _ = layers.insert(l) } }
+        for l in old.keys() { if !new.contains(l) { let _ = layers.insert(l) } }
+    }
+    let pictures: Set<Id> = Set.new()
+    for id in before.tiles.keys() { let _ = pictures.insert(id) }
+    for id in after.tiles.keys() { let _ = pictures.insert(id) }
+    for id in pictures.items() {
+        if before.tiles.get_view(id) == after.tiles.get_view(id) { continue }
+        let _ = layers.insert(id)
+        let on = if after.page_of(id) is .Some(on) { on } else { before.page_of(id) ?? id }
+        if after.order.contains(on) && !out.added.contains(on) { let _ = changed.insert(on) }
+    }
+    // A style in it sets the font of every text of its kind, so every page draws anew.
+    if before.meta != after.meta { for id in after.order { if !out.added.contains(id) { let _ = changed.insert(id) } } }
+    out.added.sort()
+    out.removed.sort()
+    out.changed = changed.items()
+    out.changed.sort()
+    let all = layers.items()
+    all.sort()
+    (out, all)
+}
+priv fn held(layers: Vec<Layer>) -> Vec<Id> {
+    let out: Map<Id, Layer> = Map.new()
+    owns(layers, mut out)
+    [id for id in out.keys()]
+}

@@ -7,7 +7,8 @@ namespace scene
     NotFound(str)
     /// Input that is wrong.
     Rejected(str)
-    Locked(Id)
+    /// The op that would change a locked layer, by its place in the edit.
+    Locked { op: u64, layer: Id }
     Version(str)
     Corrupt(str)
     /// The file is open in another window.
@@ -20,7 +21,7 @@ impl std.Show for Error {
         s.push(match x {
             .NotFound(what) => "$what was not found"
             .Rejected(why) => why.clone()
-            .Locked(id) => "layer $id is locked"
+            .Locked { op, layer } => "op $op: layer $layer is locked"
             .Version(v) => "this Koharu cannot open project version $v"
             .Corrupt(why) => "the project file is invalid: $why"
             .Busy => "the project is open in another window"

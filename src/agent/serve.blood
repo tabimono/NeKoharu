@@ -1,0 +1,168 @@
+/// The MCP server: Streamable HTTP at `/mcp` on 127.0.0.1, answering as the reference's `rmcp` does, but for what the protocol
+/// leaves to a server: it keeps no sessions and offers no stream of its own, since it has nothing to tell unasked, and an
+/// answer comes as plain JSON.
+namespace agent
+
+/// Where outside agents find the tools.
+pub const PORT: u16 = 7878
+/// How many calls are answered at once, `wait` taking up to half a minute.
+pub const CALLS: u64 = 4
+/// The most of a request that's read, and how long it may take to come.
+priv const HEAD: u64 = 65536
+priv const BODY: u64 = 67108864
+priv const STALL: u64 = 10_000_000_000
+/// The protocol's versions, the latest last.
+priv const VERSIONS: [str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]
+
+priv struct Request { method: str, path: str, headers: Map<str, str>, body: Vec<u8> }
+priv struct Response { status: str, kind: str = "", allow: str = "", body: str = "" }
+
+/// Takes requests on `port` until the desk closes, and passes each on to `serve`'s callers; why it can't, or nothing.
+pub fn Desk.listen(d: Desk, port: u16, callers: std.sync.Channel<std.os.Fd>) -> str needs { std.sys.Net, std.sys.Poll } {
+    defer callers.close()
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {}) catch { e => return "${e.kind}" }
+    defer std.sys.Net.close_quiet(move listener)
+    let _ = try std.sys.Net.set_nonblocking(listener, true)
+    let poller = std.sys.Poll.open() catch { e => return "${e.kind}" }
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let _ = try std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))
+    let events: Vec<std.sys.PollEvent> = []
+    while d.open() {
+        events.clear()
+        let _ = try std.sys.Poll.wait(mut poller, mut events, .Some(250_000_000))
+        while move (try std.sys.Net.accept_nonblocking(listener)) is .Ok(caller) { if move callers.send(move caller) is .Err(e) { lost(move e) } }
+    }
+    ""
+}
+priv fn lost(move e: std.sync.SendError<std.os.Fd>) needs { std.sys.Net } {
+    match move e {
+        .Full { item } => std.sys.Net.close_quiet(move item)
+        .Closed { item } => std.sys.Net.close_quiet(move item)
+    }
+}
+
+/// Answers callers one after another until there are none to come.
+pub fn Desk.serve(d: Desk, callers: std.sync.Channel<std.os.Fd>, wake: () -> ()) needs { native.C, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let all = tools() catch { _ => [] }
+    loop {
+        match move (try callers.recv()) {
+            .Err(_) => return
+            .Ok(caller) => {
+                if d.request(caller) is .Some(r) { respond(caller, d.response(all, r, wake)) }
+                std.sys.Net.close_quiet(move caller)
+            }
+        }
+    }
+}
+
+priv fn respond(caller: std.os.Fd, r: Response) needs { std.sys.Net } {
+    let _ = try std.sys.Net.set_nonblocking(caller, false)
+    let kind = if r.kind == "" { "" } else { "Content-Type: ${r.kind}\r\n" }
+    let allow = if r.allow == "" { "" } else { "Allow: ${r.allow}\r\n" }
+    let _ = try std.sys.Net.send(caller, "HTTP/1.1 ${r.status}\r\n$kind${allow}Content-Length: ${r.body.len()}\r\nConnection: close\r\n\r\n${r.body}")
+}
+
+/// A request read whole; none from a caller that stalls, leaves, or sends no HTTP.
+priv fn Desk.request(d: Desk, caller: std.os.Fd) -> Option<Request> needs { std.sys.Net, std.sys.Clock } {
+    let _ = try std.sys.Net.set_nonblocking(caller, true)
+    let got = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + STALL
+    let end: Option<u64> = .None
+    loop {
+        end = place(got, 0, "\r\n\r\n")
+        if end is .Some(_) { break }
+        if got.len() > HEAD || !d.more(caller, mut got, until) { return .None }
+    }
+    let .Some(from) = end else { return .None }
+    let lines = std.text.from_utf8_lossy(got.view_of()[0..from]).split("\r\n")
+    let first = lines[0].split(" ")
+    if first.len() != 3 { return .None }
+    let r = Request { method: first[0].clone(), path: first[1].split("?")[0].clone(), headers: Map.new(), body: [] }
+    for i in 1..lines.len() { if (try lines[i].split_once(":")) is .Ok(p) { let _ = r.headers.replace(p.before.lower(), p.after.trim().clone()) } }
+    let at = from + 4
+    if r.header("expect").lower() == "100-continue" { let _ = try std.sys.Net.send(caller, "HTTP/1.1 100 Continue\r\n\r\n") }
+    if r.header("transfer-encoding").lower() == "chunked" {
+        loop {
+            let line: Option<u64> = .None
+            loop {
+                line = place(got, at, "\r\n")
+                if line is .Some(_) { break }
+                if !d.more(caller, mut got, until) { return .None }
+            }
+            let size = std.num.parse_u64_radix(std.text.from_utf8_lossy(got.view_of()[at..line ?? at]).split(";")[0].trim(), 16) ?? return .None
+            at = (line ?? at) + 2
+            if size == 0 { return .Some(move r) }
+            if r.body.len() + size > BODY { return .None }
+            while got.len() < at + size + 2 { if !d.more(caller, mut got, until) { return .None } }
+            r.body.push_bytes(got.view_of()[at..at + size])
+            at += size + 2
+        }
+    }
+    let size = std.num.parse_u64(if r.header("content-length") == "" { "0" } else { r.header("content-length") }) ?? return .None
+    if size > BODY { return .None }
+    while got.len() < at + size { if !d.more(caller, mut got, until) { return .None } }
+    r.body = got.view_of()[at..at + size].to_vec()
+    .Some(move r)
+}
+/// Where `text` first is in what came, from `from` on.
+priv fn place(got: std.bytes.Bytes, from: u64, text: str) -> Option<u64> {
+    let found = std.bytes.find(got.view_of(), from, got.len(), std.bytes.of_str(text).view_of())
+    if found < got.len() { .Some(found) } else { .None }
+}
+priv fn Request.header(r: Request, name: str) -> str { r.headers.get_cloned(name) ?? "" }
+/// Waits for more of a request; whether any came.
+priv fn Desk.more(d: Desk, caller: std.os.Fd, mut got: std.bytes.Bytes, until: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+    loop {
+        match try std.sys.Net.recv(caller, mut got) {
+            .Ok(n) => return n > 0
+            .Err(e) => if !(e.kind is .WouldBlock) { return false }
+        }
+        if !d.open() || std.sys.Clock.now() > until { return false }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+}
+
+priv fn Desk.response(d: Desk, all: Vec<Tool>, r: Request, wake: () -> ()) -> Response needs { native.C, std.sys.Fs, std.sys.Clock } {
+    if r.path != "/mcp" && !r.path.starts_with("/mcp/") { return Response { status: "404 Not Found" } }
+    if r.method != "POST" { return Response { status: "405 Method Not Allowed", allow: "POST", body: "Method Not Allowed" } }
+    // A browser sends an `Origin` and an MCP client doesn't, so refusing every one keeps web pages out, as the MCP spec asks of a
+    // local server; the `Host` keeps out a name that was made to point here.
+    if !["localhost", "127.0.0.1", "[::1]"].to_vec().contains(host_of(r.header("host"))) { return Response { status: "403 Forbidden", body: "Forbidden: Host header is not allowed" } }
+    if r.headers.contains("origin") { return Response { status: "403 Forbidden", body: "Forbidden: Origin header is not allowed" } }
+    let accepts = r.header("accept")
+    if !accepts.contains("application/json") || !accepts.contains("text/event-stream") { return Response { status: "406 Not Acceptable", body: "Not Acceptable: Client must accept both application/json and text/event-stream" } }
+    if !r.header("content-type").starts_with("application/json") { return Response { status: "415 Unsupported Media Type", body: "Unsupported Media Type: Content-Type must be application/json" } }
+    let version = r.header("mcp-protocol-version")
+    if version != "" && !VERSIONS.to_vec().contains(version) { return Response { status: "400 Bad Request", body: "Bad Request: Unsupported MCP-Protocol-Version: $version" } }
+    let asked = std.json.decode_value_bytes(r.body.view_of(), std.json.MAX_DEPTH) catch { bad => return json("400 Bad Request", "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32700,\"message\":${std.json.encode("Parse error: ${bad.format()}")}}}") }
+    let method = text_at(asked, "method")
+    // A notification, or an answer to a request this server never makes.
+    if method == "" || asked.get_view("id") is .None { return Response { status: "202 Accepted" } }
+    let params = at(asked, "params")
+    let result = match method {
+        "initialize" => {
+            let wanted = text_at(params, "protocolVersion")
+            "\"result\":{\"protocolVersion\":\"${if VERSIONS.to_vec().contains(wanted) { wanted } else { VERSIONS[3].clone() }}\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"koharu\",\"version\":\"${pipeline.VERSION}\"}}"
+        }
+        "ping" => "\"result\":{}"
+        "tools/list" => if (try listing()) is .Ok(list) { "\"result\":{\"tools\":${list.encode()}}" } else { error(-32603, "the tools can't be read") }
+        "tools/call" => if text_at(params, "name") == "" { "\"error\":{\"code\":-32602,\"message\":\"invalid parameters for tools/call\",\"data\":{\"detail\":\"missing field `name`\"}}" } else {
+            let args = at(params, "arguments")
+            let (content, failed) = match d.call(all, text_at(params, "name"), if args is .Null { std.json.object().finish() } else { args }, wake) {
+                .Text(text) => ("\"type\":\"text\",\"text\":${std.json.encode(text)}", false)
+                .Failed(why) => ("\"type\":\"text\",\"text\":${std.json.encode(why)}", true)
+                .Picture(jpeg) => ("\"type\":\"image\",\"data\":\"${std.enc.base64_str(jpeg, .Standard)}\",\"mimeType\":\"image/jpeg\"", false)
+            }
+            "\"result\":{\"content\":[{$content}],\"isError\":$failed}"
+        }
+        other => error(-32601, other)
+    }
+    json("200 OK", "{\"jsonrpc\":\"2.0\",\"id\":${at(asked, "id").encode()},$result}")
+}
+priv fn json(status: str, body: str) -> Response { Response { status: status.clone(), kind: "application/json", body: body.clone() } }
+priv fn error(code: i64, message: str) -> str { "\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}" }
+/// The host a `Host` header names, without its port.
+priv fn host_of(host: str) -> str {
+    if host.starts_with("[") { return "${host.split("]")[0]}]" }
+    host.split(":")[0].lower()
+}

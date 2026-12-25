@@ -52,10 +52,15 @@ priv fn State.end(mut s: State) needs { native.C, std.sys.Stdio, std.sys.Clock, 
 priv fn asked(args: Vec<str>) -> Option<Msg> { if args.len() > 0 { .Some(.Open(args[0].clone())) } else { .None } }
 
 /// `ui.Window.run_with`, where the canvas is painted before each `draw`.
-priv fn run(mut state: State, lanes: work.Lanes, move first: Option<Msg>) -> u8 needs { native.Sd, ui.WindowHost, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, window: std.sync.Atomic<u64>, move first: Option<Msg>) -> u8 needs { native.Sd, ui.WindowHost, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     let sh = ui.Window.open(1440.0, 900.0, "Koharu", if state.theme.dark { .Dark } else { .Light }, ui.SurfaceMode.Standard {})
-    if !sh.is_open() { return 2 }
+    if !sh.is_open() {
+        desk.close()
+        lanes.close()
+        return 2
+    }
     defer sh.close()
+    window.store(sh.host_handle(), .SeqCst)
     let w = ui.Scene.new<Msg>(1440.0, 900.0)
     state.await_of(lanes, .Hardware, 1)
     w.send(.Hear)
@@ -80,6 +85,7 @@ priv fn run(mut state: State, lanes: work.Lanes, move first: Option<Msg>) -> u8 
                 // The bar goes after its texts once the pointer leaves it.
                 if state.bar_held is .Some(_) && state.pulled is .None && !w.draft.hover_within(canvas_id().child("type").child("bar")) { state.bar_held = .None }
                 if state.wish(lanes) && !state.listening { w.send(.Hear) }
+                if desk.waiting() { w.send(.Asked) }
                 state.point_gpu(mut w)
                 state.lay_areas(sh.host_handle())
                 state.lay_told(sh.host_handle())
@@ -96,12 +102,14 @@ priv fn run(mut state: State, lanes: work.Lanes, move first: Option<Msg>) -> u8 
                 turn = move t
             }
             .On { msg } => {
-                let cmds = on(mut state, lanes, move msg, ui.dispatch_prepare(mut w))
+                let cmds = if msg is .Asked { state.answers(desk, lanes, ui.dispatch_prepare(mut w)) } else { on(mut state, lanes, move msg, ui.dispatch_prepare(mut w)) }
                 ui.dispatch_commit(mut w, move cmds)
                 turn = .Draw
             }
         }
     }
+    window.store(0, .SeqCst)
+    desk.close()
     state.store(lanes)
     state.end()
     state.rest(lanes)
@@ -117,7 +125,7 @@ priv fn State.rest(mut s: State, lanes: work.Lanes) needs { native.Sd, std.sys.C
             if news is .Ended { job, .. } { s.idle.push(job.lane()) }
             if news is .Fonts { .. } { s.fetching = false }
             if news is .Families(_) || news is .Preview { .. } || news is .Hardware(_) { s.awaited -= 1 }
-            if news is .Placed { .. } || news is .Exported(_) { s.sending = .None }
+            if news is .Placed { .. } || news is .Exported { .. } { s.sending = .None }
             if news is .Found { .. } { s.bringing.clear() }
             if news is .Providers { .. } || news is .Models(_) || news is .Settled { .. } { s.asking -= 1 }
         }
@@ -126,7 +134,7 @@ priv fn State.rest(mut s: State, lanes: work.Lanes) needs { native.Sd, std.sys.C
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
     let args = std.os.args()
     let locale = std.sys.Env.var_non_empty("LC_ALL") ?? std.sys.Env.var_non_empty("LC_MESSAGES") ?? std.sys.Env.var_non_empty("LANG") ?? ""
     let library = try { Library.open()? } catch { e => {
@@ -135,7 +143,7 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Proces
     } }
     let home = "${std.sys.Env.var("HOME") ?? ""}/.koharu"
     let settings: Result<config.File, config.Bad> = try config.File.open(home)
-    provide { ui.WindowHost, native.C, native.Torch, native.Sd, native.Llama, std.tasks.PoolTasks } {
+    provide { ui.WindowHost, ui.WakeHost, native.C, native.Torch, native.Sd, native.Llama, std.tasks.PoolTasks } {
         let night = prefers_dark()
         let chosen = Workspace.open(library.workspace())
         let state = State { words: Words.load(chosen.language ?? nearest(locale)), theme: Theme.of(night), night, dressed: night, kept: chosen.clone(), chosen, library, names: (try library.names()).ok() ?? [], pipeline: pipeline.PipelineConfig {}, store: runtime.store_folder() }
@@ -154,7 +162,16 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Proces
         }
         let lanes = work.Lanes.new(state.store, home)
         let code: u8 = 0
+        let desk = agent.Desk.new()
+        let callers = std.sync.Channel.unbounded<std.os.Fd>()
+        // The window's own, once it's open, which a call wakes.
+        let window = std.sync.Atomic.new<u64>(0)
         scope {
+            let h = fork { desk.listen(agent.PORT, callers) }
+            let i = fork { desk.serve(callers, { => ui.wake(window.load(.SeqCst)) }) }
+            let j = fork { desk.serve(callers, { => ui.wake(window.load(.SeqCst)) }) }
+            let k = fork { desk.serve(callers, { => ui.wake(window.load(.SeqCst)) }) }
+            let m = fork { desk.serve(callers, { => ui.wake(window.load(.SeqCst)) }) }
             let a = fork { lanes.run(.Networks) }
             let b = fork { lanes.run(.Words) }
             let c = fork { lanes.run(.Files) }
@@ -162,7 +179,12 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Proces
             let e = fork { lanes.run(.Providers) }
             let f = fork { lanes.run(.SignIn) }
             let g = fork { lanes.run(.Exports) }
-            code = run(mut state, lanes, asked(args))
+            code = run(mut state, lanes, desk, window, asked(args))
+            let _ = std.tasks.Task.join(move h)
+            let _ = std.tasks.Task.join(move i)
+            let _ = std.tasks.Task.join(move j)
+            let _ = std.tasks.Task.join(move k)
+            let _ = std.tasks.Task.join(move m)
             let _ = std.tasks.Task.join(move a)
             let _ = std.tasks.Task.join(move b)
             let _ = std.tasks.Task.join(move c)
@@ -172,6 +194,8 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Proces
             let _ = std.tasks.Task.join(move g)
         }
         lanes.release()
+        desk.release()
+        std.sync.Channel.close_drain<std.os.Fd>(move callers) { move fd => std.sys.Net.close_quiet(move fd) }
         code
     }
 }
