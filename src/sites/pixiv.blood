@@ -1,0 +1,145 @@
+/// pixiv Comic's works and episodes, through the API its own pages read, which answers only requests that say they come from
+/// the site. An episode's pages also want the request signed as the viewer signs it, and come shuffled on a grid, which
+/// `unshuffled` puts back as the viewer does. Both follow the viewer's code as read on 2026-11-23.
+namespace sites
+
+const PIXIV: str = "https://comic.pixiv.net/"
+/// What the viewer hashes before a page's key to seed its shuffle.
+priv const SEED: str = "4wXCKprMMoxnyJ3PocJFs4CYbfnbazNe"
+
+@derive(std.Json) priv struct Data<T> { data: T }
+@derive(std.Json) priv struct PixivWork { official_work: OfficialWork }
+@derive(std.Json) priv struct OfficialWork { id: u64, name: str, image: Images }
+@derive(std.Json) priv struct Images { main: str }
+/// Who is signed in.
+@derive(std.Json) priv struct Me { user: Option<User> = .None }
+@derive(std.Json) priv struct User { name: str }
+/// The next page's address only says whether there is one.
+@derive(std.Json) priv struct PixivFound { official_works: Vec<OfficialWork>, next_url: Option<str> = .None }
+@derive(std.Json) priv struct Updated { official_works: Vec<OfficialWork>, next_page_number: Option<u32> = .None }
+@derive(std.Json) priv struct PixivRanking { ranking: Vec<Ranked> }
+/// Its cover's thumbnail answers 404.
+@derive(std.Json) priv struct Ranked { id: u64, title: str, main_image_url: str }
+/// Every episode, an unpublished one without its own.
+@derive(std.Json) priv struct PixivEpisodes { episodes: Vec<PixivListed> }
+@derive(std.Json) priv struct PixivListed { episode: Option<PixivEpisode> = .None }
+@derive(std.Json) priv struct PixivEpisode { numbering_title: str, sub_title: str, viewer_path: str, state: str }
+@derive(std.Json) priv struct Read { reading_episode: Reading }
+/// The layout is the side its viewer's spreads put the first page on.
+@derive(std.Json) priv struct Reading { work_title: str, numbering_title: str, sub_title: str, is_tateyomi: bool, two_page_layout: Option<str> = .None, pages: Vec<PixivPage> }
+/// Its shuffle's key and grid, when it's shuffled.
+@derive(std.Json) priv struct PixivPage { url: str, key: Option<str> = .None, gridsize: Option<u32> = .None }
+
+fn Web.pixiv_account(w: Web) -> Option<Option<str>> needs { native.C, std.sys.Clock } fails { Missed } {
+    let a = w.asked("${PIXIV}api/app/users/me", FROM_PIXIV())?
+    // It refuses a visitor no one signed in as.
+    if a.status == 403 { return .None }
+    if a.status >= 400 { fail missed("the site answered ${a.status} for ${a.url}") }
+    let .Some(user) = read<Data<Me>>(a.text())?.data.user else { return .None }
+    .Some(.Some(user.name.clone()))
+}
+fn Web.pixiv_search(w: Web, text: str, next: Option<str>) -> Listing needs { native.C, std.sys.Clock } fails { Missed } {
+    let page = page(next, 1)?
+    let own = ""
+    std.enc.push_percent(mut own, text, .Component)
+    let found = w.pixiv<PixivFound>("works/search/v2/$own?page=$page", [])?
+    Listing { series: [o.link() for o in found.official_works], next: if found.next_url is .Some(_) { .Some("${page + 1}") } else { .None } }
+}
+/// The overall ranking.
+fn Web.pixiv_popular(w: Web) -> Listing needs { native.C, std.sys.Clock } fails { Missed } {
+    let own = w.pixiv<PixivRanking>(query("rankings/popularity", [("label", "総合"), ("count", "30")]), [])?
+    Listing { series: [SeriesLink { title: r.title.clone(), url: "${PIXIV}works/${r.id}", cover: .Some(r.main_image_url.clone()) } for r in own.ranking], next: .None }
+}
+fn Web.pixiv_latest(w: Web, next: Option<str>) -> Listing needs { native.C, std.sys.Clock } fails { Missed } {
+    let own = w.pixiv<Updated>("works/recent_updates/v2?page=${page(next, 1)?}", [])?
+    Listing { series: [o.link() for o in own.official_works], next: if own.next_page_number is .Some(n) { .Some("$n") } else { .None } }
+}
+fn Web.pixiv_series(w: Web, url: str) -> Series needs { native.C, std.sys.Clock } fails { Missed } {
+    let u = address(url)?
+    if !u.path.starts_with("/works/") { fail missed("$url isn't a work") }
+    let id = u.path[7..].clone()
+    let work = w.pixiv<PixivWork>("works/v5/$id", [])?
+    let chapters: Vec<ChapterLink> = []
+    for own in w.pixiv<PixivEpisodes>("works/$id/episodes/v2?order=asc", [])?.episodes {
+        if own.episode is .Some(e) { chapters.push(ChapterLink { title: titled(e.numbering_title, e.sub_title), url: joined(u, e.viewer_path)?, locked: e.state != "readable" }) }
+    }
+    Series { title: work.official_work.name.clone(), cover: .Some(work.official_work.image.main.clone()), chapters }
+}
+fn Web.pixiv_chapter(w: Web, url: str) -> Chapter needs { native.C, std.sys.Clock } fails { Missed } {
+    let path = address(url)?.path.clone()
+    if !path.starts_with("/viewer/stories/") { fail missed("$url isn't an episode") }
+    // The public viewer has the salt. The browser's cookies here can lead back to the same address; the request for the
+    // episode below still carries them, for what the account may read.
+    let plain = Web { net: w.net, jar: [] }
+    let own = native.Html.open(plain.text(url)?)
+    defer own.close()
+    let .Some(script) = own.first("script#__NEXT_DATA__") else { fail missed("the episode's page has no data") }
+    let v = read<std.json.Value>(script.text())?
+    for key in ["props", "pageProps", "salt"] { v = v.get(key) catch { _ => fail missed("the episode's page has no salt") } }
+    let .Str { value: salt } = v else { fail missed("the episode's page has no salt") }
+    let time = std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%Y-%m-%dT%H:%M:%SZ")
+    let hash = std.enc.hex_str(std.crypto.sha256("$time$salt"))
+    let e = w.pixiv<Read>("episodes/${path[16..]}/read_v4", [("X-Client-Time", time), ("X-Client-Hash", hash)])?.reading_episode
+    Chapter {
+        title: titled(e.numbering_title, e.sub_title), series: .Some(e.work_title.clone()), way: .Some(if e.is_tateyomi { .Vertical } else { .Rtl })
+        first: match e.two_page_layout ?? "" { "left" => .Some(.Left), "right" => .Some(.Right), _ => .None }
+        sheets: [Sheet { url: p.url.clone(), veil: if p.key is .Some(key) { .Grid { key: key.clone(), size: p.gridsize } } else { .From(PIXIV) } } for p in e.pages]
+    }
+}
+fn Web.pixiv_page(w: Web, url: str, key: str, size: Option<u32>) -> Vec<u8> needs { native.C, std.sys.Clock } fails { Missed } {
+    let bytes = w.got(url, [("Referer", PIXIV), ("X-Cobalt-Thumber-Parameter-GridShuffle-Key", key.clone())])?.body.clone()
+    let .Some(grid) = size else { return bytes }
+    let (wide, high, own) = pixels(bytes)?
+    png(wide, high, unshuffled(own, wide.to_u64(), high.to_u64(), grid.to_u64(), key))?
+}
+
+priv fn FROM_PIXIV() -> Vec<(str, str)> { [("X-Requested-With", "pixivcomic")] }
+priv fn Web.pixiv<T: std.Json>(w: Web, path: str, move headers: Vec<(str, str)>) -> T needs { native.C, std.sys.Clock } fails { Missed } {
+    let own = FROM_PIXIV()
+    for h in headers { own.push(h.clone()) }
+    let Data { data } = read<Data<T>>(w.got("${PIXIV}api/app/$path", own)?.text())?
+    move data
+}
+priv fn OfficialWork.link(o: OfficialWork) -> SeriesLink { SeriesLink { title: o.name.clone(), url: "${PIXIV}works/${o.id}", cover: .Some(o.image.main.clone()) } }
+
+/// xoshiro128**.
+priv struct Draws { s: [u32; 4] }
+@overflow(wrap)
+priv fn Draws.next(mut d: Draws) -> u32 {
+    let out = turned(d.s[1] * 5, 7) * 9
+    let t = d.s[1] << 9
+    d.s[2] = d.s[2] ^ d.s[0]
+    d.s[3] = d.s[3] ^ d.s[1]
+    d.s[1] = d.s[1] ^ d.s[2]
+    d.s[0] = d.s[0] ^ d.s[3]
+    d.s[2] = d.s[2] ^ t
+    d.s[3] = turned(d.s[3], 11)
+    out
+}
+priv fn turned(x: u32, n: u32) -> u32 { (x << n) | (x >> (32 - n)) }
+
+/// RGBA pixels with a page's tiles, `grid` pixels wide and high, back where the viewer puts them. Each row of tiles was
+/// shuffled by its own draws, seeded with the first 16 bytes of SHA-256 of `SEED` and the page's `key`, after 100 that are
+/// thrown away. A strip right of the last whole tile isn't shuffled.
+fn unshuffled(own: Vec<u8>, width: u64, height: u64, grid: u64, key: str) -> Vec<u8> {
+    let columns = width / grid
+    let digest = std.crypto.sha256("$SEED$key")
+    let draws = Draws { s: [std.bytes.load_u32_le(digest, 0), std.bytes.load_u32_le(digest, 4), std.bytes.load_u32_le(digest, 8), std.bytes.load_u32_le(digest, 12)] }
+    for _ in 0..100 { let _ = draws.next() }
+    let out = own.clone()
+    for row in 0..(height + grid - 1) / grid {
+        // Which tile each place of the row has, by its Fisher–Yates shuffle.
+        let tiles: Vec<u64> = [x for x in 0..columns]
+        for back in 1..columns {
+            let at = columns - back
+            tiles.swap(at, draws.next().to_u64() % (at + 1))
+        }
+        for y in row * grid..std.num.min((row + 1) * grid, height) {
+            for place in 0..columns {
+                let (from, to) = ((y * width + place * grid) * 4, (y * width + tiles[place] * grid) * 4)
+                for i in 0..grid * 4 { out[to + i] = own[from + i] }
+            }
+        }
+    }
+    out
+}

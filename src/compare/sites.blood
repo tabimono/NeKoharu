@@ -1,0 +1,96 @@
+/// What the sites the gallery reads answer, as text that a program over the reference's extensions writes the same: `out/compare
+/// sites DIR`, each site into a file of its own. The sites change by the hour, so both run at once.
+namespace compare
+
+fn sites_dumped(dir: str) needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    std.tasks.par_for(sites.SITES) { s =>
+        let w = sites.Web.open([])
+        let out = dumped(dir, w, s, match s { .ComicWalker | .PixivComic => "恋", .NaverWebtoon => "연애", .Webtoons => "love", _ => "の" })
+        w.close()
+        std.sys.Fs.write("$dir/${s.id()}.txt", std.bytes.of_str(out)) catch { _ => std.sys.Stdio.eprintln("${s.id()}: can't be written") }
+    }
+}
+priv fn dumped(dir: str, w: sites.Web, s: sites.Site, text: str) -> str needs { native.C, std.sys.Clock, std.sys.Fs } {
+    let out = ""
+    let all: Vec<sites.SeriesLink> = []
+    let first: Result<sites.Listing, sites.Missed> = try s.search(w, text, .None)
+    out.push(listed("search", first))
+    if first is .Ok(l) {
+        for own in l.series { all.push(own.clone()) }
+        if l.next is .Some(_) { out.push(listed("search 2", try s.search(w, text, l.next))) }
+    }
+    for c in s.catalogs() {
+        let name = match c { .Popular => "Popular", .Latest => "Latest", .Library => "Library", .Ongoing => "Ongoing" }
+        let own: Result<sites.Listing, sites.Missed> = try s.catalog(w, c, .None)
+        out.push(listed(name, own))
+        if own is .Ok(l) {
+            for x in l.series { all.push(x.clone()) }
+            if l.next is .Some(_) { out.push(listed("$name 2", try s.catalog(w, c, l.next))) }
+        }
+    }
+    let at: u64 = 0
+    while at < all.len() {
+        if all[at].cover is .Some(url) { out.push("cover ${hashed(try s.cover(w, url))}\n") }
+        at += all.len() / 3 + 1
+    }
+    for link in all[..std.num.min(all.len(), 8)] {
+        let .Ok(own) = (try s.series(w, link.url)) else {
+            out.push("series ${link.url}: failed\n")
+            continue
+        }
+        out.push("series ${link.url} | ${own.title} | ${own.cover ?? "-"}\n")
+        let free: Option<str> = .None
+        for c in own.chapters {
+            out.push("  ${c.title} | ${c.url} | ${c.locked}\n")
+            if free is .None && !c.locked { free = .Some(c.url.clone()) }
+        }
+        let url = free ?? continue
+        let .Ok(c) = (try s.chapter(w, url)) else {
+            out.push("chapter: failed\n")
+            continue
+        }
+        let pages = (try c.pages(w)).ok() ?? []
+        let way = match c.way { .Some(.Rtl) => "Some(Rtl)", .Some(.Ltr) => "Some(Ltr)", .Some(.Vertical) => "Some(Vertical)", _ => "None" }
+        out.push("chapter ${c.title} | ${c.series ?? "-"} | $way | ${match c.first { .Some(.Left) => "Some(Left)", .Some(.Right) => "Some(Right)", _ => "None" }} | ${pages.len()}\n")
+        for i in 0..std.num.min(pages.len(), 3) {
+            let own: Result<Vec<u8>, sites.Missed> = try w.page(pages[i])
+            if own is .Ok(bytes) { std.sys.Fs.write("$dir/${s.id()}-$i", bytes) catch { _ => {} } }
+            out.push("page ${hashed(own)}\n")
+        }
+        break
+    }
+    out
+}
+priv fn listed(what: str, l: Result<sites.Listing, sites.Missed>) -> str {
+    let .Ok(own) = l else { return "$what: failed\n" }
+    let out = "$what: ${own.series.len()} next ${if own.next is .Some(n) { "Some(\"$n\")" } else { "None" }}\n"
+    for s in own.series { out.push("  ${s.title} | ${s.url} | ${s.cover ?? "-"}\n") }
+    out
+}
+priv fn hashed(bytes: Result<Vec<u8>, sites.Missed>) -> str needs { native.C } {
+    let .Ok(own) = bytes else { return "failed" }
+    let (w, h, _) = page.decoded(own) catch { _ => return "not an image, ${own.len()} bytes" }
+    "${w}x$h ${if own[0] == 0x89 { "" } else { std.enc.hex_str(std.crypto.sha256(own)) }}"
+}
+
+/// What a made-up Kindle answers, printed as the reference prints it.
+fn kindle_told() needs { native.C, std.sys.Clock, std.sys.Stdio } {
+    let (s, w) = (sites.Site.Kindle, sites.Web.open([]))
+    let account: Result<Option<Option<str>>, sites.Missed> = try s.account(w)
+    std.sys.Stdio.eprintln(match account { .Ok(.Some(.None)) => "Some(None)", .Ok(.None) => "None", _ => "other" })
+    let l: Result<sites.Listing, sites.Missed> = try s.search(w, "恋 a+b", .None)
+    std.sys.Stdio.eprintln(listed("search", l).trim_end())
+    std.sys.Stdio.eprintln(listed("more", try s.search(w, "恋 a+b", if l is .Ok(own) { own.next.clone() } else { .None })).trim_end())
+    std.sys.Stdio.eprintln(listed("asin", try s.search(w, "B000000001", .None)).trim_end())
+    for a in ["B000000001", "B000000002"] {
+        try {
+            let c = s.chapter(w, "https://read.amazon.co.jp/manga/$a")?
+            std.sys.Stdio.eprintln("${c.title} None None")
+            for p in c.pages(w)? {
+                let b = w.page(p)?
+                std.sys.Stdio.eprintln("${b.len()} ${std.enc.hex_str(std.crypto.sha256(b))}")
+            }
+        } catch { sites.Missed { message } => std.sys.Stdio.eprintln(message) }
+    }
+    w.close()
+}

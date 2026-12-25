@@ -1,0 +1,80 @@
+/// KADOKAWA's カドコミ (コミックウォーカー), through the API its own pages read: its search, ranking, and day's updates, a series'
+/// episodes, and an episode's pages, each XORed with the key its viewer reply gives.
+namespace sites
+
+const WALKER: str = "https://comic-walker.com/"
+/// How many series a page of a list holds.
+priv const LIMIT: u32 = 30
+
+@derive(std.Json) priv struct Work { code: str, title: str, thumbnail: Option<str> = .None }
+@derive(std.Json) priv struct WalkerFound { pagination: Total, result: Vec<Work> }
+@derive(std.Json) priv struct Total { total: u32 }
+@derive(std.Json) priv struct WalkerRanking { total: u32, result: Vec<Work> }
+/// The series updated each day, the latest first.
+@derive(std.Json) priv struct Daily { resources: Vec<Day> }
+@derive(std.Json) priv struct Day { works: Vec<Work> }
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Detail { work: Work, first_episodes: WalkerEpisodes }
+@derive(std.Json) priv struct WalkerEpisodes { result: Vec<WalkerEpisode> }
+/// One that's active is free to read now.
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct WalkerEpisode { id: str, code: str, title: str, sub_title: str, is_active: bool }
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Viewer { scroll_direction: Option<str> = .None, start_position: Option<str> = .None, manuscripts: Vec<Manuscript> }
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Manuscript { drm_image_url: str, drm_mode: Option<str> = .None, drm_hash: Option<str> = .None }
+
+fn Web.walker_search(w: Web, text: str, next: Option<str>) -> Listing needs { native.C, std.sys.Clock } fails { Missed } {
+    let from = page(next, 0)?
+    let found = w.walker<WalkerFound>("search/keywords", [("keywords", text.clone()), ("limit", "$LIMIT"), ("offset", "$from")])?
+    walker_listing(found.result, from, found.pagination.total)
+}
+fn Web.walker_popular(w: Web, next: Option<str>) -> Listing needs { native.C, std.sys.Clock } fails { Missed } {
+    let from = page(next, 0)?
+    let ranking = w.walker<WalkerRanking>("ranking", [("limit", "$LIMIT"), ("offset", "$from")])?
+    walker_listing(ranking.result, from, ranking.total)
+}
+fn Web.walker_latest(w: Web) -> Listing needs { native.C, std.sys.Clock } fails { Missed } {
+    let daily = read<Daily>(w.text("${WALKER}api/daily/new")?)?
+    // The first day's are today's.
+    Listing { series: if daily.resources.len() > 0 { [own.link() for own in daily.resources[0].works] } else { [] }, next: .None }
+}
+fn Web.walker_series(w: Web, url: str) -> Series needs { native.C, std.sys.Clock } fails { Missed } {
+    let (work, _) = codes(url)?
+    let detail = w.detail(work)?
+    let chapters = [ChapterLink { title: titled(e.title, e.sub_title), url: "${WALKER}detail/$work/episodes/${e.code}", locked: !e.is_active } for e in detail.first_episodes.result]
+    Series { title: detail.work.title.clone(), cover: detail.work.thumbnail.clone(), chapters }
+}
+fn Web.walker_chapter(w: Web, url: str) -> Chapter needs { native.C, std.sys.Clock } fails { Missed } {
+    let (work, .Some(code)) = codes(url)? else { fail missed("$url isn't an episode") }
+    let detail = w.detail(work)?
+    let own = [i for i in 0..detail.first_episodes.result.len() if detail.first_episodes.result[i].code == code]
+    if own.len() == 0 { fail missed("$work has no episode $code") }
+    let episode: view WalkerEpisode = detail.first_episodes.result[own[0]]
+    let viewer = w.walker<Viewer>("contents/viewer", [("episodeId", episode.id.clone()), ("imageSizeType", "width:1284")])?
+    Chapter {
+        title: titled(episode.title, episode.sub_title), series: .Some(detail.work.title.clone())
+        way: .Some(match viewer.scroll_direction ?? "" { "ltr" => .Ltr, "vertical" | "ttb" => .Vertical, _ => Way.Rtl })
+        first: match viewer.start_position ?? "" { "left" => .Some(.Left), "right" => .Some(.Right), _ => .None }
+        sheets: [Sheet { url: m.drm_image_url.clone(), veil: if m.drm_mode == .Some("xor") && m.drm_hash is .Some(key) { .Xor(key.clone()) } else { .None } } for m in viewer.manuscripts]
+    }
+}
+
+/// A page without the key it's XORed with, in hex.
+fn xored(bytes: Vec<u8>, hex: str) -> Vec<u8> fails { Missed } {
+    let key: Vec<u8> = []
+    let _ = key.push_hex_decoded(hex) catch { _ => fail missed("a page's key isn't hex") }
+    if key.len() == 0 { fail missed("a page's key is empty") }
+    [bytes[i] ^ key[i % key.len()] for i in 0..bytes.len()]
+}
+
+priv fn Web.walker<T: std.Json>(w: Web, path: str, pairs: Vec<(str, str)>) -> T needs { native.C, std.sys.Clock } fails { Missed } { read<T>(w.text(query("${WALKER}api/$path", pairs))?)? }
+/// A series and all its episodes.
+priv fn Web.detail(w: Web, work: str) -> Detail needs { native.C, std.sys.Clock } fails { Missed } { w.walker<Detail>("contents/details/work", [("workCode", work.clone())])? }
+/// The series code and, for an episode, the episode code of an address on the site, `detail/<series>` or
+/// `detail/<series>/episodes/<episode>`.
+priv fn codes(url: str) -> (str, Option<str>) fails { Missed } {
+    let parts = [p.clone() for p in address(url)?.path.split("/") if p != ""]
+    if parts.len() < 2 || parts[0] != "detail" { fail missed("$url isn't a series") }
+    (parts[1].clone(), if parts.len() > 3 && parts[2] == "episodes" { .Some(parts[3].clone()) } else { .None })
+}
+fn titled(title: str, sub: str) -> str { if sub == "" { title.clone() } else { "$title $sub" } }
+priv fn Work.link(own: Work) -> SeriesLink { SeriesLink { title: own.title.clone(), url: "${WALKER}detail/${own.code}", cover: own.thumbnail.clone() } }
+/// The list's series from `from`, of `total`.
+priv fn walker_listing(works: Vec<Work>, from: u32, total: u32) -> Listing { Listing { series: [own.link() for own in works], next: if from + LIMIT < total { .Some("${from + LIMIT}") } else { .None } } }

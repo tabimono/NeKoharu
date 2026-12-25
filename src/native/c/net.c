@@ -5,6 +5,7 @@
 #include <archive_entry.h>
 #include <curl/curl.h>
 #include <locale.h>
+#include <openssl/evp.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,8 +71,9 @@ static void trust(CURL *easy) {
 }
 
 /* Sends a request on `net`. `headers` are lines. What comes goes into memory, or with `path` into that file from `offset` on.
-   `limit` is how long the whole exchange may take in milliseconds, 0 for any time. */
-int64_t kh_net_send(int64_t net, const uint8_t *method, size_t method_n, const uint8_t *url, size_t url_n, const uint8_t *headers, size_t headers_n, const uint8_t *body, size_t body_n, const uint8_t *path, size_t path_n, int64_t offset, int64_t limit) {
+   `limit` is how long the whole exchange may take in milliseconds, 0 for any time. `web` takes compressed answers and follows
+   none that sends it elsewhere. */
+int64_t kh_net_send(int64_t net, const uint8_t *method, size_t method_n, const uint8_t *url, size_t url_n, const uint8_t *headers, size_t headers_n, const uint8_t *body, size_t body_n, const uint8_t *path, size_t path_n, int64_t offset, int64_t limit, uint8_t web) {
   kh_request *q = calloc(1, sizeof *q);
   if (!q || !(q->easy = curl_easy_init())) abort();
   q->net = NET(net);
@@ -100,7 +102,8 @@ int64_t kh_net_send(int64_t net, const uint8_t *method, size_t method_n, const u
     q->headers = curl_slist_append(q->headers, "Expect:");
   }
   curl_easy_setopt(e, CURLOPT_HTTPHEADER, q->headers);
-  curl_easy_setopt(e, CURLOPT_FOLLOWLOCATION, 1L);
+  curl_easy_setopt(e, CURLOPT_FOLLOWLOCATION, web ? 0L : 1L);
+  if (web) curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, "");
   curl_easy_setopt(e, CURLOPT_MAXREDIRS, 10L);
   curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT, 20L);
   curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, (long)limit);
@@ -233,3 +236,42 @@ int64_t kh_archive_read(int64_t h, const uint8_t *path, size_t n) {
   return kh_done(r);
 }
 void kh_archive_close(int64_t h) { archive_read_free((struct archive *)(intptr_t)h); }
+/* Every file of an archive in memory, its name and then what it holds. */
+int64_t kh_archive_files(const uint8_t *bytes, size_t n) {
+  kh_result *r = kh_result_new();
+  struct archive *a = archive_read_new();
+  archive_read_support_filter_all(a);
+  archive_read_support_format_all(a);
+  struct archive_entry *e;
+  int code = archive_read_open_memory(a, bytes, n);
+  while (code >= ARCHIVE_WARN && (code = archive_read_next_header(a, &e)) >= ARCHIVE_WARN && code != ARCHIVE_EOF) {
+    const char *name = archive_entry_pathname(e);
+    kh_result *own = kh_result_new();
+    char lump[1 << 14];
+    la_ssize_t got;
+    while ((got = archive_read_data(a, lump, sizeof lump)) > 0) kh_put(own, lump, (size_t)got);
+    if (got < 0) code = ARCHIVE_FATAL;
+    kh_put_text(r, name ? name : "", name ? strlen(name) : 0);
+    kh_put_text(r, own->data, own->len);
+    kh_res_free(kh_done(own));
+  }
+  if (code < ARCHIVE_WARN) { r->len = 0; kh_fail(r, 1, archive_error_string(a) ? archive_error_string(a) : "the archive is damaged"); }
+  archive_read_free(a);
+  return kh_done(r);
+}
+/* What AES-128-GCM sealed under an IV of any length, or a failure when it's not what was sealed. Blood's takes 12 bytes. */
+int64_t kh_gcm_open(const uint8_t *key, size_t key_n, const uint8_t *iv, size_t iv_n, const uint8_t *aad, size_t aad_n, const uint8_t *sealed, size_t n) {
+  kh_result *r = kh_result_new();
+  EVP_CIPHER_CTX *c = EVP_CIPHER_CTX_new();
+  uint8_t *out = malloc(n + 1);
+  if (!c || !out) abort();
+  int got = 0, rest = 0;
+  bool own = key_n == 16 && n >= 16 && n < INT32_MAX && EVP_DecryptInit_ex(c, EVP_aes_128_gcm(), NULL, NULL, NULL) == 1 &&
+             EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_GCM_SET_IVLEN, (int)iv_n, NULL) == 1 && EVP_DecryptInit_ex(c, NULL, NULL, key, iv) == 1 &&
+             EVP_DecryptUpdate(c, NULL, &rest, aad, (int)aad_n) == 1 && EVP_DecryptUpdate(c, out, &got, sealed, (int)(n - 16)) == 1 &&
+             EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_GCM_SET_TAG, 16, (void *)(sealed + n - 16)) == 1 && EVP_DecryptFinal_ex(c, out + got, &rest) == 1;
+  if (own) kh_put(r, out, (size_t)(got + rest)); else kh_fail(r, 1, "it isn't what was sealed");
+  EVP_CIPHER_CTX_free(c);
+  free(out);
+  return kh_done(r);
+}

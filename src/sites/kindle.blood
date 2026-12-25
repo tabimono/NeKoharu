@@ -1,0 +1,180 @@
+/// Kindle JP's manga reader. Each ASIN is one volume and one chapter. The signed-in reader page has the rendering token; render
+/// archives have the locations, the pages' elements, and the signed addresses of their images. The reference adapted it from
+/// https://github.com/Alexia/kandle-downloader/blob/71f7e5346eddcc031a6899c091f13a2d80ba73fd/kandle-downloader.js.
+namespace sites
+
+const KINDLE: str = "https://read.amazon.co.jp/"
+priv const HURRY: i64 = 30_000
+priv const SPREADS: u64 = 5
+/// Kindle serves its reader only to a desktop browser it supports.
+priv const READER: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct KindleLibrary { items_list: Vec<LibraryBook>, pagination_token: Option<str> = .None }
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct LibraryBook { asin: str, title: str, product_url: str }
+@derive(Eq, std.Json) @std.Json(rename_all: "camelCase") struct Book { asin: str, title: str, content_guid: str, karamel_token: Token }
+@derive(Eq, std.Json) @std.Json(rename_all: "camelCase") struct Token { token: str, expires_at: u64 }
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Manifest { cdn: Cdn, cdn_resources: Vec<Resource> }
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Cdn { base_url: str, auth_parameter: Option<str> = .None, is_encrypted: bool }
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Resource { url: str, auth_parameter: Option<str> = .None }
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct RenderedPage { end_position_id: u64, children: Vec<Drawn> }
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Drawn { image_reference: Option<str> = .None, element_id: u64 }
+@derive(std.Json) priv struct Locations { locations: Vec<u64> }
+priv struct Render { manifest: Manifest, locations: Option<Vec<u64>>, pages: Vec<RenderedPage> }
+
+fn Web.kindle_account(w: Web) -> Option<Option<str>> needs { native.C, std.sys.Clock } fails { Missed } {
+    let a = w.got("${KINDLE}kindle-library/search?libraryType=MANGA&querySize=1&sortType=recency", [])?
+    if !a.url.starts_with("${KINDLE}kindle-library/search?") { return .None }
+    let _ = read<KindleLibrary>(a.text())?
+    // The library doesn't say whose it is, and Amazon's store, which does, can answer with its robot check instead.
+    .Some(.None)
+}
+fn Web.kindle_search(w: Web, text: str, next: Option<str>) -> Listing needs { native.C, std.sys.Clock } fails { Missed } {
+    let own = text.trim()
+    if !own.starts_with("https://") && !is_asin(own) { return w.library(own, next)? }
+    let b = w.book(if own.starts_with("https://") { own.clone() } else { "${KINDLE}manga/$own" })?
+    Listing { series: [SeriesLink { title: b.title.clone(), url: "${KINDLE}manga/${b.asin}", cover: .Some(b.cover()) }], next: .None }
+}
+fn Web.library(w: Web, text: str, from: Option<str>) -> Listing needs { native.C, std.sys.Clock } fails { Missed } {
+    let next = from.clone()
+    loop {
+        let pairs: Vec<(str, str)> = [("libraryType", "MANGA"), ("sortType", "recency"), ("querySize", "50"), ("query", text.clone())]
+        if next is .Some(own) { pairs.push(("paginationToken", own.clone())) }
+        let own = read<KindleLibrary>(w.text(query("${KINDLE}kindle-library/search", pairs))?)?
+        next = if own.pagination_token == .Some("") { .None } else { own.pagination_token.clone() }
+        // Amazon filters manga after paging the library, so a page can have none while there are more books to read.
+        if own.items_list.len() > 0 || next is .None { return Listing { series: [SeriesLink { title: b.title.clone(), url: "${KINDLE}manga/${b.asin}", cover: .Some(b.product_url.clone()) } for b in own.items_list], next } }
+    }
+}
+fn Web.kindle_series(w: Web, url: str) -> Series needs { native.C, std.sys.Clock } fails { Missed } {
+    let b = w.book(url)?
+    Series { title: b.title.clone(), cover: .Some(b.cover()), chapters: [ChapterLink { title: b.title.clone(), url: "${KINDLE}manga/${b.asin}", locked: false }] }
+}
+fn Web.kindle_chapter(w: Web, url: str) -> Chapter needs { native.C, std.sys.Clock } fails { Missed } {
+    let b = w.book(url)?
+    Chapter { title: b.title.clone(), series: .None, way: .None, first: .None, book: .Some(b) }
+}
+
+/// Only the reader's page needs the browser's cookies.
+priv fn Web.book(w: Web, url: str) -> Book needs { native.C, std.sys.Clock } fails { Missed } {
+    let u = address(url)?
+    let asin = if of(url) == .Some(.Kindle) && u.path.starts_with("/manga/") { u.path[7..].clone() } else { "" }
+    if !is_asin(asin) { fail missed("Use a Kindle JP manga reader URL") }
+    let own = native.Html.open(w.got("${KINDLE}manga/$asin", [("User-Agent", READER)])?.text())
+    defer own.close()
+    let .Some(info) = own.first("#bookInfo") else { fail missed("Kindle reader has no bookInfo; sign in and check access to this manga") }
+    read<Book>(info.text())?
+}
+priv fn is_asin(text: str) -> bool {
+    let own: [u8] = text
+    for b in own { if !(b >= 'A' && b <= 'Z' || b >= '0' && b <= '9') { return false } }
+    own.len == 10
+}
+priv fn Book.cover(b: Book) -> str { "https://m.media-amazon.com/images/P/${b.asin}.09.L.jpg" }
+
+/// The pages of `b`, rendered several spreads at a time.
+fn Web.rendered(w: Web, b: Book) -> Vec<Sheet> needs { native.C, std.sys.Clock } fails { Missed } {
+    let first = unrendered(w.waited(w.ask_render(b, 0, true))?)?
+    let .Some(places) = first.locations.clone() else { fail missed("Kindle render has no location map") }
+    let batch: Vec<(u64, Result<Render, Missed>)> = []
+    batch.push((0, .Ok(move first)))
+    let out: Vec<Sheet> = []
+    let seen: Vec<u64> = []
+    let (at, misses): (u64, u64) = (0, 0)
+    // A spread usually covers two locations. The cover and the last spread can stand alone, so only the actual end confirms a
+    // start.
+    let stride = SPREADS * 2
+    while at < places.len() {
+        let place = places[at]
+        if batch.len() == 0 || batch[0].0 != place {
+            // Even errors of mispredicted starts are thrown away. On an irregular layout, one request at a time is finished.
+            if batch.len() > 0 { misses += 1 }
+            batch.clear()
+            let asked: Vec<(u64, native.Request)> = []
+            for i in 0u64..(if misses < 2 { 4 } else { 1 }) { if at + i * stride < places.len() { asked.push((places[at + i * stride], w.ask_render(b, places[at + i * stride], false))) } }
+            for (start, q) in asked { batch.push((start, try w.render(q))) }
+            continue
+        }
+        let (_, result) = (try batch.remove(0)).ok() ?? break
+        let own = move result?
+        let end = if own.pages.len() > 0 { own.pages[own.pages.len() - 1].end_position_id } else { place }
+        let covered: u64 = 1
+        while at + covered < places.len() && places[at + covered] >= place && places[at + covered] <= end { covered += 1 }
+        at += covered
+        if place != 0 { stride = covered }
+        for page in own.pages { for e in page.children {
+            let .Some(reference) = e.image_reference else { continue }
+            if seen.contains(e.element_id) { continue }
+            seen.push(e.element_id)
+            out.push(own.manifest.sheet(reference, b.karamel_token)?)
+        } }
+    }
+    if out.len() == 0 { fail missed("Kindle book has no manga images") }
+    out
+}
+priv fn Manifest.sheet(m: Manifest, reference: str, token: Token) -> Sheet fails { Missed } {
+    let own = [i for i in 0..m.cdn_resources.len() if m.cdn_resources[i].url == reference]
+    if own.len() == 0 { fail missed("Kindle image is missing from its manifest") }
+    let base = m.cdn.base_url.clone()
+    while base.ends_with("/") { base = base[..base.len() - 1].clone() }
+    let url = "$base/$reference".split("?")[0].clone()
+    // The signed query's bytes stay exactly as the manifest gave them.
+    let signed = m.cdn.auth_parameter ?? m.cdn_resources[own[0]].auth_parameter ?? ""
+    if signed != "" { url.push("?$signed") }
+    if !m.cdn.is_encrypted { return Sheet { url: from_cdn(url)?, veil: .Signed(.None) } }
+    let key = ""
+    std.enc.push_percent(mut key, token.token, .Form)
+    url.push("${if signed == "" { "?" } else { "&" }}token=$key&expiration=${token.expires_at}")
+    Sheet { url: from_cdn(url)?, veil: .Signed(.Some(token.clone())) }
+}
+
+/// Token-authenticated requests never go where an answer sends them, and take no cookies to the image servers.
+fn Web.kindle_page(w: Web, url: str, token: Option<Token>) -> Vec<u8> needs { native.C, std.sys.Clock } fails { Missed } {
+    let bytes = w.waited(w.net.get(from_cdn(url)?, [("User-Agent", READER)], HURRY))?
+    if token is .Some(t) { unlocked(bytes, t)? } else { bytes }
+}
+/// An image without the lock its token opens. Kindle uses a 16-byte IV, not AES-GCM's usual 12-byte nonce, and authenticates the
+/// first nine bytes of the token's secret.
+fn unlocked(bytes: Vec<u8>, t: Token) -> Vec<u8> needs { native.C } fails { Missed } {
+    let from = t.expires_at % 60
+    if t.token.len() < from + 40 { fail missed("Kindle rendering token is too short") }
+    if bytes.len() < 48 { fail missed("Truncated Kindle encrypted image") }
+    let secret = std.bytes.of_str(t.token)[from..from + 40].to_vec()
+    let (salt, iv, sealed) = (plain(bytes[..24])?, plain(bytes[24..48])?, plain(bytes[48..])?)
+    if iv.len() != 16 { fail missed("Invalid Kindle image IV") }
+    try { native.gcm_open(std.crypto.pbkdf2_hmac_sha256(secret, salt, 1000, 16)?, iv, secret[..9], sealed)? } catch { _ => fail missed("Kindle image authentication failed") }
+}
+priv fn plain(own: [u8]) -> Vec<u8> fails { Missed } { std.enc.base64_decode_vec(std.text.from_utf8_lossy(own), .Standard) catch { _ => fail missed("Invalid Kindle image") } }
+
+/// What a signed request answered. Its address stays out of the failure, as it has the token.
+priv fn Web.waited(w: Web, q: native.Request) -> Vec<u8> needs { native.C } fails { Missed } {
+    let (status, _, body) = w.came(q, "Kindle")?
+    if status >= 300 { fail missed(if status < 400 { "Kindle request redirected" } else { "Kindle answered $status" }) }
+    body
+}
+priv fn Web.render(w: Web, q: native.Request) -> Render needs { native.C } fails { Missed } { unrendered(w.waited(q)?)? }
+priv fn Web.ask_render(w: Web, b: Book, place: u64, map: bool) -> native.Request needs { native.C } {
+    let pairs: Vec<(str, str)> = [
+        ("version", "3.0"), ("asin", b.asin.clone()), ("contentType", "FullBook"), ("revision", b.content_guid.clone()), ("fontFamily", "Bookerly"), ("fontSize", "4.95"), ("lineHeight", "1.4"), ("dpi", "160"),
+        ("height", "808"), ("width", "2560"), ("marginBottom", "0"), ("marginLeft", "9"), ("marginRight", "9"), ("marginTop", "0"), ("maxNumberColumns", "1"), ("theme", "dark"), ("packageType", "TAR"),
+        ("encryptionVersion", "NONE"), ("numPage", "$SPREADS"), ("skipPageCount", "0"), ("startingPosition", "$place"), ("bundleImages", "false"),
+    ]
+    if map { pairs.push(("locationMap", "true")) }
+    w.net.get(query("${KINDLE}renderer/render", pairs), [("User-Agent", READER), ("Accept", "application/x-tar"), ("x-amz-rendering-token", b.karamel_token.token.clone())], HURRY)
+}
+priv fn unrendered(archive: Vec<u8>) -> Render needs { native.C } fails { Missed } {
+    let (manifest, locations, pages): (Option<Manifest>, Option<Vec<u64>>, Vec<RenderedPage>) = (.None, .None, [])
+    for (name, bytes) in native.unpacked(archive) catch { native.Failed { message, .. } => fail missed("Kindle render can't be read: $message") } {
+        let text = std.text.from_utf8_lossy(bytes)
+        if name == "manifest.json" { manifest = .Some(read<Manifest>(text)?) } else if name == "location_map.json" { locations = .Some(read<Locations>(text)?.locations.clone()) } else if name.starts_with("page_data_") {
+            for own in move read<Vec<RenderedPage>>(text)? { pages.push(move own) }
+        }
+    }
+    let .Some(m) = move manifest else { fail missed("Kindle render has no manifest") }
+    Render { manifest: move m, locations, pages: move pages }
+}
+/// An image's address, if it's on the servers Kindle keeps them on.
+priv fn from_cdn(url: str) -> str fails { Missed } {
+    let u = std.url.parse(url) catch { _ => fail missed("Invalid Kindle image URL") }
+    if u.scheme != "https" || !u.host.ends_with(".cloudfront.net") || (u.port ?? 443) != 443 || u.userinfo != "" || u.fragment is .Some(_) { fail missed("Unexpected Kindle image host") }
+    url.clone()
+}

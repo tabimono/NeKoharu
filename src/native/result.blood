@@ -45,7 +45,7 @@ pub shareable extern service C {
     fn faces_in(path: [u8]) -> i64 = "kh_faces_in";
     fn net_open() -> i64 = "kh_net_open";
     fn net_close(net: i64) -> () = "kh_net_close";
-    fn net_send(net: i64, method: [u8], url: [u8], headers: [u8], body: [u8], path: [u8], offset: i64, limit: i64) -> i64 = "kh_net_send";
+    fn net_send(net: i64, method: [u8], url: [u8], headers: [u8], body: [u8], path: [u8], offset: i64, limit: i64, web: u8) -> i64 = "kh_net_send";
     fn net_wait(net: i64, ms: i32) -> () = "kh_net_wait";
     fn net_state(request: i64) -> i32 = "kh_net_state";
     fn net_status(request: i64) -> i32 = "kh_net_status";
@@ -55,6 +55,16 @@ pub shareable extern service C {
     fn net_error(request: i64) -> i64 = "kh_net_error";
     fn net_date(text: [u8]) -> i64 = "kh_net_date";
     fn net_end(request: i64) -> () = "kh_net_end";
+    fn gcm_open(key: [u8], iv: [u8], aad: [u8], sealed: [u8]) -> i64 = "kh_gcm_open";
+    fn html_open(text: [u8]) -> i64 = "kh_html_open";
+    fn html_close(page: i64) -> () = "kh_html_close";
+    fn html_select(page: i64, node: i64, selector: [u8]) -> i64 = "kh_html_select";
+    fn html_attr(node: i64, name: [u8]) -> i64 = "kh_html_attr";
+    fn html_name(node: i64) -> i64 = "kh_html_name";
+    fn html_text(node: i64) -> i64 = "kh_html_text";
+    fn html_markup(node: i64) -> i64 = "kh_html_markup";
+    fn html_parent(node: i64) -> i64 = "kh_html_parent";
+    fn archive_files(bytes: [u8]) -> i64 = "kh_archive_files";
     fn archive_open(path: [u8]) -> i64 = "kh_archive_open";
     fn archive_next(archive: i64) -> i64 = "kh_archive_next";
     fn archive_read(archive: i64, path: [u8]) -> i64 = "kh_archive_read";

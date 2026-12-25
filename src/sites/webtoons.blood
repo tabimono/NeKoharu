@@ -1,0 +1,52 @@
+/// WEBTOON's free episodes: its originals' search and popularity ranking from the site's pages, a series' title and cover from
+/// its page, its episodes from the list the mobile site reads, and an episode's images from its viewer. Its image host serves
+/// only requests with the site as the Referer.
+namespace sites
+
+const WEBTOONS: str = "https://www.webtoons.com/"
+
+@derive(std.Json) priv struct List { result: ListResult }
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct ListResult { episode_list: Vec<ListEpisode> }
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct ListEpisode { episode_title: str, viewer_link: str }
+
+fn Web.webtoons_search(w: Web, text: str, next: Option<str>) -> Listing needs { native.C, std.sys.Clock } fails { Missed } {
+    let page = page(next, 1)?
+    let found = w.text(query("${WEBTOONS}en/search/originals", [("keyword", text.clone()), ("page", "$page")]))?
+    // The results link the pages after this one.
+    Listing { series: webtoons_cards(found), next: if found.contains("page=${page + 1}\"") { .Some("${page + 1}") } else { .None } }
+}
+fn Web.webtoons_popular(w: Web) -> Listing needs { native.C, std.sys.Clock } fails { Missed } { Listing { series: webtoons_cards(w.text("${WEBTOONS}en/ranking/popular")?), next: .None } }
+
+fn Web.webtoons_series(w: Web, url: str) -> Series needs { native.C, std.sys.Clock } fails { Missed } {
+    let u = address(url)?
+    let .Some(number) = parameter(u, "title_no") else { fail missed("$url isn't a series' episode list") }
+    let own = native.Html.open(w.text(url)?)
+    defer own.close()
+    let list = read<List>(w.text("https://m.webtoons.com/api/v1/webtoon/$number/episodes?pageSize=99999")?)?
+    let chapters: Vec<ChapterLink> = []
+    for e in list.result.episode_list { chapters.push(ChapterLink { title: e.episode_title.clone(), url: joined(u, e.viewer_link)?, locked: false }) }
+    let .Some(title) = meta(own, "og:title") else { fail missed("the series' page has no title") }
+    Series { title, cover: meta(own, "og:image"), chapters }
+}
+
+fn Web.webtoons_chapter(w: Web, url: str) -> Chapter needs { native.C, std.sys.Clock } fails { Missed } {
+    let own = native.Html.open(w.text(url)?)
+    defer own.close()
+    let .Some(title) = meta(own, "og:title") else { fail missed("the episode's page has no title") }
+    let sheets: Vec<Sheet> = []
+    for image in own.select("#_imageList img._images") { if image.attr("data-url") is .Some(at) { sheets.push(Sheet { url: at, veil: .From(WEBTOONS) }) } }
+    Chapter { title, series: .None, way: .Some(.Vertical), first: .None, sheets }
+}
+
+/// The series cards of a search's or a ranking's page.
+priv fn webtoons_cards(text: str) -> Vec<SeriesLink> needs { native.C } {
+    let own = native.Html.open(text)
+    defer own.close()
+    let out: Vec<SeriesLink> = []
+    for card in own.select("ul.webtoon_list > li > a") {
+        let (.Some(title), .Some(url)) = (card.first("strong.title"), card.attr("href")) else { continue }
+        if !url.contains("list?title_no=") { continue }
+        out.push(SeriesLink { title: bare(title.text()), url, cover: if card.first("img") is .Some(image) { image.attr("src") } else { .None } })
+    }
+    out
+}

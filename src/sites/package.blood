@@ -1,0 +1,11 @@
+/// The manga sites the gallery reads: each searched, its lists, a series' chapters, and a chapter's pages. A port of
+/// https://github.com/koharu-rs/extensions/tree/ca44f2426171b1d31e7e0f7b1106496bfa6171eb.
+Package {
+    name: "sites"
+    caps: [.Fs, .Clock, .Random]
+    deps: [
+        Dep { name: "native", allow_ffi: true },
+        Dep { name: "page", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "scene", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+    ]
+}

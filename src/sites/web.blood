@@ -1,0 +1,104 @@
+/// Requests to the sites, with the cookies of the user's sign-ins.
+namespace sites
+
+/// Why a site can't be read.
+@derive(Eq, Show) pub struct Missed { pub message: str }
+fn missed(message: str) -> Missed { Missed { message: message.clone() } }
+
+/// A cookie of a sign-in. One whose domain starts with a dot goes to every host in it.
+@derive(Eq, std.Json) pub struct Cookie { pub name: str, pub value: str, pub domain: str, pub path: str, pub secure: bool, pub until: Option<i64> }
+
+/// Whether a request to `u` carries it, now that it's `now`, in seconds since 1970.
+pub fn Cookie.goes_to(c: Cookie, u: std.url.Url, now: i64) -> bool {
+    let host = u.host.lower()
+    let there = if c.domain.starts_with(".") { host == c.domain[1..] || host.ends_with(c.domain) } else { host == c.domain }
+    let path = if u.path == "" { "/" } else { u.path.clone() }
+    let under = path == c.path || path.starts_with(if c.path.ends_with("/") { c.path.clone() } else { "${c.path}/" })
+    there && under && (!c.secure || u.scheme == "https") && (if c.until is .Some(t) { t > now } else { true })
+}
+fn cookies(jar: Vec<Cookie>, u: std.url.Url, now: i64) -> str {
+    let own = [c.clone() for c in jar if c.goes_to(u, now)]
+    own.sort_by { a, b => std.Ord.cmp(b.path.len(), a.path.len()) }
+    std.text.join(["${c.name}=${c.value}" for c in own], "; ")
+}
+
+/// One thread's way to the sites.
+pub struct Web { priv net: native.Net, priv jar: Vec<Cookie> }
+pub fn Web.open(jar: Vec<Cookie>) -> Web needs { native.C } { Web { net: native.Net.open(), jar: jar.clone() } }
+/// Other cookies from now on.
+pub fn Web.carry(mut w: Web, jar: Vec<Cookie>) { w.jar = jar.clone() }
+pub fn Web.close(w: Web) needs { native.C } { w.net.close() }
+
+struct Answer { status: u32, url: str, body: Vec<u8> }
+fn Answer.text(a: Answer) -> str { std.text.from_utf8_lossy(a.body) }
+
+/// How long one exchange takes at most, in milliseconds.
+const PATIENCE: i64 = 60_000
+const REDIRECTS: u32 = 10
+
+/// What `url` answers, wherever it sends the request on to, each address with its own cookies.
+fn Web.asked(w: Web, url: str, headers: Vec<(str, str)>) -> Answer needs { native.C, std.sys.Clock } fails { Missed } {
+    let at = url.clone()
+    for _ in 0..REDIRECTS + 1 {
+        let u = std.url.parse(at) catch { _ => fail missed("$at isn't an address") }
+        let own = headers.clone()
+        let held = cookies(w.jar, u, std.sys.Clock.wall().ns / 1_000_000_000)
+        if held != "" { own.push(("Cookie", held)) }
+        let (status, to, body) = w.came(w.net.get(at, own, PATIENCE), at)?
+        if !((status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && to != "") { return Answer { status, url: at, body } }
+        at = (u.resolve(to) catch { _ => fail missed("$at sends to $to") }).href()
+    }
+    fail missed("$url sends on and on")
+}
+/// The status of `q`'s answer once it's there, where it sends on to, and what it holds.
+fn Web.came(w: Web, q: native.Request, named: str) -> (u32, str, Vec<u8>) needs { native.C } fails { Missed } {
+    while q.progress() == .Running { w.net.wait(1000) }
+    defer q.end()
+    if q.progress() == .Broken { fail missed("$named: ${q.error()}") }
+    (q.status(), q.header("location") ?? "", q.take())
+}
+/// The same, unless the site refuses.
+fn Web.got(w: Web, url: str, headers: Vec<(str, str)>) -> Answer needs { native.C, std.sys.Clock } fails { Missed } {
+    let a = w.asked(url, headers)?
+    if a.status >= 400 { fail missed("the site answered ${a.status} for ${a.url}") }
+    a
+}
+fn Web.text(w: Web, url: str) -> str needs { native.C, std.sys.Clock } fails { Missed } { w.got(url, [])?.text() }
+fn Web.image(w: Web, url: str, from: str) -> Vec<u8> needs { native.C, std.sys.Clock } fails { Missed } { w.got(url, [("Referer", from.clone())])?.body.clone() }
+fn read<T: std.Json>(text: str) -> T fails { Missed } { std.json.decode<T>(text) catch { e => fail missed("the site's answer isn't what it should be: $e") } }
+
+/// `base` with a query of these pairs.
+fn query(base: str, pairs: Vec<(str, str)>) -> str {
+    let out = "$base?"
+    for i in 0..pairs.len() {
+        if i > 0 { out.push("&") }
+        std.enc.push_percent(mut out, pairs[i].0, .Form)
+        out.push("=")
+        std.enc.push_percent(mut out, pairs[i].1, .Form)
+    }
+    out
+}
+/// A parameter of an address.
+fn parameter(u: std.url.Url, name: str) -> Option<str> { if u.query is .Some(own) { try std.url.query_param(own, name) } else { .None } }
+fn address(url: str) -> std.url.Url fails { Missed } { std.url.parse(url) catch { _ => fail missed("$url isn't an address") } }
+/// Where `to` leads from the page `u`.
+fn joined(u: std.url.Url, to: str) -> str fails { Missed } { (u.resolve(to) catch { _ => fail missed("$to isn't an address") }).href() }
+/// The page number `next` holds, 1 when it's none.
+fn page(next: Option<str>, first: u32) -> u32 fails { Missed } { if next is .Some(own) { std.num.parse_u32(own) catch { _ => fail missed("$own isn't a page") } } else { first } }
+/// The content of the page's `<meta property>` named `property`.
+fn meta(p: native.Html, property: str) -> Option<str> needs { native.C } { (p.first("meta[property=\"$property\"]") ?? return .None).attr("content") }
+
+/// `text` without the spaces around it, Japanese ones too.
+fn bare(text: str) -> str {
+    let (from, to, inked): (Option<u64>, u64, bool) = (.None, 0, false)
+    for (at, c) in std.text.char_indices(text) {
+        if inked { to = at }
+        inked = !std.text.is_whitespace(c)
+        if inked && from is .None { from = .Some(at) }
+    }
+    if inked { to = text.len() }
+    if from is .Some(at) { text[at..to].clone() } else { "" }
+}
+
+/// The weekday it is in Japan and Korea.
+fn weekday() -> str needs { std.sys.Clock } { std.time.weekday_long(std.time.weekday(std.time.at_offset(std.sys.Clock.wall(), 9 * 3600).date)).lower() }

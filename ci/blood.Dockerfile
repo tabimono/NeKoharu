@@ -32,3 +32,10 @@ RUN set -e; get() { curl -fsSL "$1" -o "$2"; echo "$3  $2" | sha256sum -c --quie
     clang -std=c99 -D_GNU_SOURCE -O2 -fPIC -shared -DAVIF_CODEC_DAV1D=1 -DAVIF_CODEC_RAV1E=1 -Iinclude -I/usr/include/rav1e -Ithird_party/libyuv/include src/*.c third_party/libyuv/source/*.c -ldav1d -lrav1e -lm -Wl,-soname,libavif.so.16 -o /usr/local/lib/libavif.so.16; ln -s libavif.so.16 /usr/local/lib/libavif.so; rm -r /tmp/avif.tar.gz /tmp/libavif-1.4.2; \
     get https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8230/pdfium-linux-x64.tgz /tmp/pdfium.tgz c6574db9540041abed514ec5ab51a764a281b9c36bee764b81397ac39ead63a8; \
     mkdir -p /usr/local/include/pdfium; tar xf /tmp/pdfium.tgz -C /usr/local/include/pdfium --strip-components=1 include; tar xf /tmp/pdfium.tgz -C /usr/local lib/libpdfium.so; rm /tmp/pdfium.tgz; ldconfig
+RUN set -e; get() { curl -fsSL "$1" -o "$2"; echo "$3  $2" | sha256sum -c --quiet; }; \
+    get https://github.com/lexbor/lexbor/archive/refs/tags/v3.0.0.tar.gz /tmp/lexbor.tar.gz eafaa79ef9871f0bbb1978eda8677d184f7ecdcaa203d7cd25b3f86e32c014c2; \
+    tar xf /tmp/lexbor.tar.gz -C /tmp; cd /tmp/lexbor-3.0.0/source; mkdir /tmp/lexbor; \
+    find lexbor -path lexbor/ports -prune -o -name '*.h' -print | tar cf - -T - | tar xf - -C /usr/local/include; \
+    for own in core css dom html ns punycode selectors style tag unicode; do find lexbor/$own -name '*.c'; done > /tmp/lexbor/all; find lexbor/ports/posix -name '*.c' >> /tmp/lexbor/all; \
+    n=0; while read -r c; do n=$((n+1)); echo "$c /tmp/lexbor/$n.o"; done < /tmp/lexbor/all | xargs -P4 -n2 sh -c 'clang -std=c99 -D_GNU_SOURCE -O2 -fPIC -fvisibility=hidden -I. -DLEXBOR_STATIC -c "$0" -o "$1"'; \
+    ar rcs /usr/local/lib/liblexbor.a /tmp/lexbor/*.o; rm -r /tmp/lexbor /tmp/lexbor.tar.gz /tmp/lexbor-3.0.0

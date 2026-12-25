@@ -1,0 +1,36 @@
+/// A web page, read as a browser reads it.
+namespace native
+
+/// One thread reads a page at a time; `close` it once its elements aren't used any more.
+@derive(Copy) pub struct Html { priv handle: i64 }
+/// An element of an open page.
+@derive(Copy, Eq, Hash) pub struct Element { priv page: i64, priv node: i64 }
+
+pub fn Html.open(text: [u8]) -> Html needs { C } { Html { handle: C.html_open(text) } }
+pub fn Html.close(h: Html) needs { C } { C.html_close(h.handle) }
+/// The elements the CSS `selector` finds, in the page's order.
+pub fn Html.select(h: Html, selector: str) -> Vec<Element> needs { C } { chosen(h.handle, 0, selector) }
+/// Those in the element.
+pub fn Element.select(e: Element, selector: str) -> Vec<Element> needs { C } { chosen(e.page, e.node, selector) }
+pub fn Html.first(h: Html, selector: str) -> Option<Element> needs { C } { h.select(selector).get_cloned(0) }
+pub fn Element.first(e: Element, selector: str) -> Option<Element> needs { C } { e.select(selector).get_cloned(0) }
+priv fn chosen(page: i64, node: i64, selector: str) -> Vec<Element> needs { C } {
+    let r = (try taken(C.html_select(page, node, selector))).ok() ?? return []
+    let out: Vec<Element> = []
+    while r.more() { out.push(Element { page, node: r.i64() }) }
+    out
+}
+pub fn Element.attr(e: Element, name: str) -> Option<str> needs { C } {
+    let r = (try taken(C.html_attr(e.node, name))).ok() ?? return .None
+    if r.more() { .Some(r.text()) } else { .None }
+}
+/// Its tag, in lower case.
+pub fn Element.name(e: Element) -> str needs { C } { std.text.from_utf8_lossy(bytes_of(C.html_name(e.node))) }
+/// All the text in it.
+pub fn Element.text(e: Element) -> str needs { C } { std.text.from_utf8_lossy(bytes_of(C.html_text(e.node))) }
+/// Its HTML, and that of what's in it.
+pub fn Element.markup(e: Element) -> str needs { C } { std.text.from_utf8_lossy(bytes_of(C.html_markup(e.node))) }
+pub fn Element.parent(e: Element) -> Option<Element> needs { C } {
+    let node = C.html_parent(e.node)
+    if node == 0 { .None } else { .Some(Element { page: e.page, node }) }
+}

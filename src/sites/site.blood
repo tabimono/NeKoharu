@@ -1,0 +1,173 @@
+/// The sites, in the order the gallery lists them, and what each answers.
+namespace sites
+
+@derive(Copy, Eq, std.Hash) pub enum Site { Kindle, PixivComic, ComicWalker, ShonenJumpPlus, TonariNoYoungJump, ComicDays, SundayWebry, ComicAction, ZenonPlus, Magcomi, KurageBunch, ComicGardo, ComicEarthStar, ComicTrail, Webtoons, NaverWebtoon }
+pub const SITES: [Site; 16] = [Site.Kindle, Site.PixivComic, Site.ComicWalker, Site.ShonenJumpPlus, Site.TonariNoYoungJump, Site.ComicDays, Site.SundayWebry, Site.ComicAction, Site.ZenonPlus, Site.Magcomi, Site.KurageBunch, Site.ComicGardo, Site.ComicEarthStar, Site.ComicTrail, Site.Webtoons, Site.NaverWebtoon]
+
+/// A list a site has besides its search: its library is the books of the signed-in account, and ongoing the series still running.
+@derive(Copy, Eq, std.Hash) pub enum Catalog { Popular, Latest, Library, Ongoing }
+pub fn Catalog.name(c: Catalog) -> str { match c { .Popular => "popular", .Latest => "latest", .Library => "library", .Ongoing => "ongoing" } }
+
+/// A series as a list shows it.
+@derive(Eq, std.Json) pub struct SeriesLink { pub title: str, pub url: str, pub cover: Option<str> = .None }
+/// One page of a search or a catalog, and where the next starts, as only its site reads it; none on the last.
+@derive(Eq) pub struct Listing { pub series: Vec<SeriesLink>, pub next: Option<str> }
+/// A series: its chapters in reading order.
+@derive(Eq) pub struct Series { pub title: str, pub cover: Option<str>, pub chapters: Vec<ChapterLink> }
+/// A chapter that's locked is paid and not bought, or otherwise not readable by the signed-in user.
+@derive(Eq) pub struct ChapterLink { pub title: str, pub url: str, pub locked: bool }
+
+/// How a chapter's pages turn; a webtoon's is one strip from top to bottom.
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") pub enum Way { Rtl, Ltr, Vertical }
+/// A side of a two-page spread.
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") pub enum Side { Left, Right }
+
+/// A chapter, its pages in reading order.
+pub struct Chapter {
+    pub title: str
+    /// The series' title, which names the chapter's project.
+    pub series: Option<str>
+    pub way: Option<Way>
+    /// Which side of a spread its first page takes; none when the site doesn't say.
+    pub first: Option<Side>
+    sheets: Vec<Sheet> = []
+    /// The Kindle book whose pages only a new project needs, as the site renders them for it.
+    book: Option<Book> = .None
+}
+/// A page's image, and how its site hides it.
+@derive(Eq) pub struct Sheet { url: str, veil: Veil = .None }
+@derive(Eq) enum Veil { None, From(str), Baku, Grid { key: str, size: Option<u32> }, Xor(str), Signed(Option<Token>) }
+
+pub fn Site.id(s: Site) -> str {
+    match s {
+        .Kindle => "kindle",
+        .PixivComic => "pixiv-comic",
+        .ComicWalker => "comic-walker",
+        .Webtoons => "webtoons",
+        .NaverWebtoon => "naver-webtoon",
+        _ => s.giga().id.clone(),
+    }
+}
+pub fn Site.name(s: Site) -> str {
+    match s {
+        .Kindle => "Kindle JP",
+        .PixivComic => "pixiv Comic",
+        .ComicWalker => "カドコミ",
+        .Webtoons => "WEBTOON",
+        .NaverWebtoon => "네이버 웹툰",
+        _ => s.giga().name.clone(),
+    }
+}
+pub fn Site.catalogs(s: Site) -> Vec<Catalog> {
+    match s {
+        .Kindle => [.Library],
+        .PixivComic | .ComicWalker => [.Popular, .Latest],
+        .ShonenJumpPlus => [.Latest, .Ongoing],
+        .Webtoons | .NaverWebtoon => [.Popular],
+        _ => [.Ongoing],
+    }
+}
+/// The page the user signs in on, when it has one: a GigaViewer site's front page, whose header opens its sign-in.
+pub fn Site.sign_in(s: Site) -> Option<str> {
+    match s {
+        .Kindle => .Some(KINDLE),
+        .PixivComic => .Some("https://accounts.pixiv.net/login?source=comic&return_to=https%3A%2F%2Fcomic.pixiv.net%2F"),
+        .ComicWalker => .Some("https://comic-walker.com/auth/signin?callbackUrl=https%3A%2F%2Fcomic-walker.com%2F"),
+        .NaverWebtoon => .Some("https://nid.naver.com/nidlogin.login?url=https%3A%2F%2Fcomic.naver.com%2Findex"),
+        .TonariNoYoungJump | .SundayWebry | .ComicTrail | .Webtoons => .None,
+        _ => .Some(s.giga().site.clone()),
+    }
+}
+priv fn Site.reads(s: Site, u: std.url.Url) -> bool {
+    u.scheme == "https" && match s {
+        .Kindle => u.host == "read.amazon.co.jp",
+        .PixivComic => u.host == "comic.pixiv.net",
+        .ComicWalker => u.host == "comic-walker.com",
+        .Webtoons => u.host == "www.webtoons.com",
+        .NaverWebtoon => u.host == "comic.naver.com" || u.host == "m.comic.naver.com",
+        _ => s.giga().site == "https://${u.host}/",
+    }
+}
+/// The site that reads `url`.
+pub fn of(url: str) -> Option<Site> {
+    let u = std.url.parse(url) catch { _ => return .None }
+    for s in SITES { if s.reads(u) { return .Some(s) } }
+    .None
+}
+
+/// The page of its search for `text` that `next` starts, the first when it's none.
+pub fn Site.search(s: Site, w: Web, text: str, next: Option<str>) -> Listing needs { native.C, std.sys.Clock } fails { Missed } {
+    match s {
+        .Kindle => w.kindle_search(text, next)?
+        .PixivComic => w.pixiv_search(text, next)?
+        .ComicWalker => w.walker_search(text, next)?
+        .Webtoons => w.webtoons_search(text, next)?
+        .NaverWebtoon => w.naver_search(text, next)?
+        _ => w.giga_search(s.giga(), text)?
+    }
+}
+/// The page of one of its catalogs that `next` starts.
+pub fn Site.catalog(s: Site, w: Web, c: Catalog, next: Option<str>) -> Listing needs { native.C, std.sys.Clock } fails { Missed } {
+    match s {
+        .Kindle => w.library("", next)?
+        .PixivComic => if c == .Popular { w.pixiv_popular()? } else { w.pixiv_latest(next)? }
+        .ComicWalker => if c == .Popular { w.walker_popular(next)? } else { w.walker_latest()? }
+        .Webtoons => w.webtoons_popular()?
+        .NaverWebtoon => w.naver_popular()?
+        _ => if c == .Latest { w.giga_latest(s.giga())? } else { w.giga_ongoing(s.giga())? }
+    }
+}
+pub fn Site.series(s: Site, w: Web, url: str) -> Series needs { native.C, std.sys.Clock } fails { Missed } {
+    match s {
+        .Kindle => w.kindle_series(url)?
+        .PixivComic => w.pixiv_series(url)?
+        .ComicWalker => w.walker_series(url)?
+        .Webtoons => w.webtoons_series(url)?
+        .NaverWebtoon => w.naver_series(url)?
+        _ => w.giga_series(s.giga(), url)?
+    }
+}
+pub fn Site.chapter(s: Site, w: Web, url: str) -> Chapter needs { native.C, std.sys.Clock } fails { Missed } {
+    match s {
+        .Kindle => w.kindle_chapter(url)?
+        .PixivComic => w.pixiv_chapter(url)?
+        .ComicWalker => w.walker_chapter(url)?
+        .Webtoons => w.webtoons_chapter(url)?
+        .NaverWebtoon => w.naver_chapter(url)?
+        _ => w.giga_chapter(url)?
+    }
+}
+/// The pages a chapter has.
+pub fn Chapter.pages(c: Chapter, w: Web) -> Vec<Sheet> needs { native.C, std.sys.Clock } fails { Missed } { if c.book is .Some(b) { w.rendered(b)? } else { c.sheets.clone() } }
+
+/// A page's image.
+pub fn Web.page(w: Web, p: Sheet) -> Vec<u8> needs { native.C, std.sys.Clock } fails { Missed } {
+    match p.veil {
+        .None => w.got(p.url, [])?.body.clone()
+        .From(site) => w.image(p.url, site)?
+        .Baku => solved(w.got(p.url, [])?.body)?
+        .Grid { key, size } => w.pixiv_page(p.url, key, size)?
+        .Xor(key) => xored(w.got(p.url, [])?.body, key)?
+        .Signed(token) => w.kindle_page(p.url, token)?
+    }
+}
+/// A series' cover, from the address its site gave.
+pub fn Site.cover(s: Site, w: Web, url: str) -> Vec<u8> needs { native.C, std.sys.Clock } fails { Missed } {
+    match s {
+        .Webtoons => w.image(url, WEBTOONS)?
+        .NaverWebtoon => w.image(url, NAVER)?
+        _ => w.got(url, [])?.body.clone()
+    }
+}
+/// Whether someone is signed in to it, and their name when it says that; it doesn't tell about most sites.
+pub fn Site.account(s: Site, w: Web) -> Option<Option<str>> needs { native.C, std.sys.Clock } fails { Missed } {
+    match s {
+        .Kindle => w.kindle_account()?
+        .PixivComic => w.pixiv_account()?
+        _ => .None
+    }
+}
+
+/// A picture as RGBA, and pixels as a PNG.
+fn pixels(bytes: Vec<u8>) -> (u32, u32, Vec<u8>) needs { native.C } fails { Missed } { page.decoded(bytes) catch { e => fail missed("a page can't be read: $e") } }
+fn png(w: u32, h: u32, own: Vec<u8>) -> Vec<u8> needs { native.C } fails { Missed } { native.image_encode(.Png, 100, w, h, own) catch { native.Failed { message, .. } => fail missed(message) } }

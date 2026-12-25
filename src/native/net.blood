@@ -11,11 +11,15 @@ pub fn Net.close(n: Net) needs { C } { C.net_close(n.handle) }
 
 /// Sends a request, its answer into memory. It may take `limit` milliseconds in all, or with 0 any time.
 pub fn Net.send(n: Net, method: str, url: str, headers: Vec<(str, str)>, body: [u8], limit: i64) -> Request needs { C } {
-    Request { handle: C.net_send(n.handle, method, url, lines_of(headers), body, "", 0, limit) }
+    Request { handle: C.net_send(n.handle, method, url, lines_of(headers), body, "", 0, limit, 0) }
+}
+/// Asks for a web page or what's on one, compressed if the server likes; an answer that sends it elsewhere is its answer.
+pub fn Net.get(n: Net, url: str, headers: Vec<(str, str)>, limit: i64) -> Request needs { C } {
+    Request { handle: C.net_send(n.handle, "GET", url, lines_of(headers), "", "", 0, limit, 1) }
 }
 /// Sends a request whose answer goes into the file at `path`, from `offset` on.
 pub fn Net.fetch(n: Net, url: str, headers: Vec<(str, str)>, path: str, offset: u64) -> Request needs { C } {
-    Request { handle: C.net_send(n.handle, "GET", url, lines_of(headers), "", path, offset.to_i64(), 0) }
+    Request { handle: C.net_send(n.handle, "GET", url, lines_of(headers), "", path, offset.to_i64(), 0, 0) }
 }
 /// Header lines; a break within one, which would start another, is dropped.
 priv fn lines_of(headers: Vec<(str, str)>) -> str { std.text.join(["$name: $value".replace("\r", "").replace("\n", "") for (name, value) in headers], "\n") }
@@ -55,7 +59,18 @@ pub fn http_date(text: str) -> Option<i64> needs { C } {
 /// Ends it, done or not.
 pub fn Request.end(q: Request) needs { C } { C.net_end(q.handle) }
 
-priv fn bytes_of(res: i64) -> Vec<u8> needs { C } { if (try taken(res)).ok() is .Some(r) { r.bytes.clone() } else { [] } }
+fn bytes_of(res: i64) -> Vec<u8> needs { C } { if (try taken(res)).ok() is .Some(r) { r.bytes.clone() } else { [] } }
+
+/// What AES-128-GCM sealed with its tag at the end, under an IV of any length.
+pub fn gcm_open(key: [u8], iv: [u8], aad: [u8], sealed: [u8]) -> Vec<u8> needs { C } fails { Failed } { taken(C.gcm_open(key, iv, aad, sealed))?.bytes.clone() }
+
+/// The files of an archive in memory, by their names in it.
+pub fn unpacked(archive: [u8]) -> Vec<(str, Vec<u8>)> needs { C } fails { Failed } {
+    let r = taken(C.archive_files(archive))?
+    let out: Vec<(str, Vec<u8>)> = []
+    while r.more() { out.push((r.text(), r.blob())) }
+    out
+}
 
 /// An archive's files in order: a zip, a tar in any wrapping, a RAR, a 7z.
 @derive(Copy) pub struct Archive { priv handle: i64 }

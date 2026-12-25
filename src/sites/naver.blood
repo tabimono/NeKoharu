@@ -1,0 +1,58 @@
+/// Naver Webtoon's free episodes, through the API its own pages read: its search, the day's serials by popularity, a series'
+/// title and episodes, and an episode's images from its viewer. Its image host serves only requests with the site as the
+/// Referer.
+namespace sites
+
+const NAVER: str = "https://comic.naver.com/"
+
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct NaverTitle { title_id: u64, title_name: str, thumbnail_url: str }
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct NaverFound { search_list: Vec<NaverTitle>, page_info: PageInfo }
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct PageInfo { page: u32, total_pages: u32 }
+/// Each weekday's serials, by the day's English name in capitals.
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Weekdays { title_list_map: Map<str, Vec<NaverTitle>> }
+/// A page of a series' episodes, the first first.
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Articles { article_list: Vec<Article>, page_info: PageInfo }
+/// One that has a charge is paid.
+@derive(std.Json) priv struct Article { no: u32, subtitle: str, charge: bool }
+
+fn Web.naver_search(w: Web, text: str, next: Option<str>) -> Listing needs { native.C, std.sys.Clock } fails { Missed } {
+    let found = w.naver<NaverFound>("search/webtoon", [("keyword", text.clone()), ("page", "${page(next, 1)?}")])?
+    Listing { series: [t.link() for t in found.search_list], next: if found.page_info.more() { .Some("${found.page_info.page + 1}") } else { .None } }
+}
+/// The site's front page shows the serials of the day in Korea.
+fn Web.naver_popular(w: Web) -> Listing needs { native.C, std.sys.Clock } fails { Missed } {
+    let days = w.naver<Weekdays>("webtoon/titlelist/weekday", [("order", "user")])?
+    Listing { series: [t.link() for t in days.title_list_map.get_cloned(weekday().upper()) ?? []], next: .None }
+}
+fn Web.naver_series(w: Web, url: str) -> Series needs { native.C, std.sys.Clock } fails { Missed } {
+    let .Some(id) = parameter(address(url)?, "titleId") else { fail missed("$url isn't a series' episode list") }
+    let title = w.naver<NaverTitle>("article/list/info", [("titleId", id.clone())])?
+    let chapters: Vec<ChapterLink> = []
+    let number: u32 = 1
+    loop {
+        let own = w.naver<Articles>("article/list", [("titleId", id.clone()), ("page", "$number"), ("sort", "ASC")])?
+        for a in own.article_list { chapters.push(ChapterLink { title: a.subtitle.clone(), url: "${NAVER}webtoon/detail?titleId=$id&no=${a.no}", locked: a.charge }) }
+        if !own.page_info.more() { break }
+        number += 1
+    }
+    Series { title: title.title_name.clone(), cover: .Some(title.thumbnail_url.clone()), chapters }
+}
+fn Web.naver_chapter(w: Web, url: str) -> Chapter needs { native.C, std.sys.Clock } fails { Missed } {
+    let own = native.Html.open(w.text(url)?)
+    defer own.close()
+    let .Some(title) = meta(own, "og:title") else { fail missed("the episode's page has no title") }
+    let sheets: Vec<Sheet> = []
+    // The viewer's first image is the age rating, which isn't the episode's.
+    for image in own.select("#sectionContWide img[id^=\"content_image_\"]") { if image.attr("src") is .Some(at) { sheets.push(Sheet { url: at, veil: .From(NAVER) }) } }
+    Chapter { title, series: .None, way: .Some(.Vertical), first: .None, sheets }
+}
+
+priv fn Web.naver<T: std.Json>(w: Web, path: str, pairs: Vec<(str, str)>) -> T needs { native.C, std.sys.Clock } fails { Missed } {
+    let a = w.asked(query("${NAVER}api/$path", pairs), [])?
+    // It refuses an adult series to a visitor no one signed in as.
+    if a.status == 401 { fail missed("Naver Webtoon asks you to sign in for this series") }
+    if a.status >= 400 { fail missed("the site answered ${a.status} for ${a.url}") }
+    read<T>(a.text())?
+}
+priv fn PageInfo.more(p: PageInfo) -> bool { p.page < p.total_pages }
+priv fn NaverTitle.link(t: NaverTitle) -> SeriesLink { SeriesLink { title: t.title_name.clone(), url: "${NAVER}webtoon/list?titleId=${t.title_id}", cover: .Some(t.thumbnail_url.clone()) } }

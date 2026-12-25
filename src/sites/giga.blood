@@ -1,0 +1,168 @@
+/// Sites on GigaViewer, Hatena's manga viewer, which many Japanese publishers run: an episode's data from the JSON its page
+/// carries, a series' episodes from the list its viewer pages through, and pages, shuffled on a grid, put back as the viewer's
+/// puzzle solver does. That follows the viewer's code as read on 2026-11-23. Every site's search page lists its results alike;
+/// their series lists differ in markup but hold the same cards, which `cards` reads.
+namespace sites
+
+/// Its root, ending in a slash, and its series list from there.
+struct Giga { id: str, name: str, site: str, list: str = "series" }
+fn Site.giga(s: Site) -> Giga {
+    match s {
+        .TonariNoYoungJump => Giga { id: "tonarinoyj", name: "となりのヤングジャンプ", site: "https://tonarinoyj.jp/" }
+        .ComicDays => Giga { id: "comic-days", name: "コミックDAYS", site: "https://comic-days.com/" }
+        .SundayWebry => Giga { id: "sunday-webry", name: "サンデーうぇぶり", site: "https://www.sunday-webry.com/" }
+        .ComicAction => Giga { id: "comic-action", name: "webアクション", site: "https://comic-action.com/" }
+        .ZenonPlus => Giga { id: "comic-zenon", name: "ゼノンプラス", site: "https://comic-zenon.com/" }
+        .Magcomi => Giga { id: "magcomi", name: "マグコミ", site: "https://magcomi.com/" }
+        .KurageBunch => Giga { id: "kuragebunch", name: "くらげバンチ", site: "https://kuragebunch.com/", list: "series/kuragebunch" }
+        .ComicGardo => Giga { id: "comic-gardo", name: "コミックガルド", site: "https://comic-gardo.com/" }
+        .ComicEarthStar => Giga { id: "comic-earthstar", name: "コミック アース・スター", site: "https://comic-earthstar.com/" }
+        .ComicTrail => Giga { id: "comic-trail", name: "コミックトレイル", site: "https://comic-trail.com/" }
+        _ => Giga { id: "shonen-jump-plus", name: "少年ジャンプ＋", site: "https://shonenjumpplus.com/" }
+    }
+}
+
+/// What an episode's page carries in its `#episode-json`.
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct GigaEpisode { readable_product: Product }
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Product { title: str, series: Option<Aggregate> = .None, page_structure: Option<Structure> = .None }
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Aggregate { id: str, title: str, thumbnail_uri: Option<str> = .None }
+/// It's `baku` when its pages are shuffled; its start is which of a spread's two sides its first page takes, in reading order,
+/// `former` or `latter`.
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Structure { cho_ju_giga: Option<str> = .None, reading_direction: Option<str> = .None, start_position: Option<str> = .None, pages: Vec<StructurePage> }
+/// `main` for the episode's own pages, besides its ads and links.
+@derive(std.Json) priv struct StructurePage { r#type: str, src: Option<str> = .None }
+/// An episode in its series' list.
+@derive(std.Json) priv struct GigaListed { title: str, viewer_uri: str, purchase_info: Purchase }
+@derive(std.Json) priv struct Purchase { can_read: bool }
+
+/// A thumbnail template's size when its image doesn't give one.
+priv const THUMBNAIL: str = "528"
+/// How many episodes the viewer's list gives at once.
+priv const PER_PAGE: u64 = 50
+priv const EPISODE: str = "a[href*=\"/episode/\"]"
+
+fn Web.giga_search(w: Web, g: Giga, text: str) -> Listing needs { native.C, std.sys.Clock } fails { Missed } {
+    let own = native.Html.open(w.text(query("${g.site}search", [("q", text.clone())]))?)
+    defer own.close()
+    let out: Vec<SeriesLink> = []
+    // Each result's thumbnail links its first episode, and its image is named after the series; the older pages and the newer
+    // ones share only that.
+    for link in own.select(".search-container section li $EPISODE") {
+        let (.Some(image), .Some(url)) = (link.first("img"), link.attr("href")) else { continue }
+        let title = image.attr("alt") ?? ""
+        if title != "" { out.push(SeriesLink { title, url, cover: if image.attr("data-src") is .Some(at) { .Some(at) } else { image.attr("src") } }) }
+    }
+    Listing { series: out, next: .None }
+}
+/// The series list groups serials by the weekday they update on in Japan: today's are the latest.
+fn Web.giga_latest(w: Web, g: Giga) -> Listing needs { native.C, std.sys.Clock } fails { Missed } {
+    let own = native.Html.open(w.text("${g.site}${g.list}")?)
+    defer own.close()
+    let out: Vec<SeriesLink> = []
+    for item in own.select("h2.series-list-date-week.${weekday()} + ul.series-list > li.series-list-item > a") {
+        let (.Some(title), .Some(url)) = (item.first(".series-list-title"), item.attr("href")) else { continue }
+        out.push(SeriesLink { title: bare(title.text()), url, cover: if item.first(".series-list-thumb img") is .Some(image) { image.attr("data-src") } else { .None } })
+    }
+    Listing { series: out, next: .None }
+}
+fn Web.giga_ongoing(w: Web, g: Giga) -> Listing needs { native.C, std.sys.Clock } fails { Missed } {
+    let own = native.Html.open(w.text("${g.site}${g.list}")?)
+    defer own.close()
+    Listing { series: giga_cards(own), next: .None }
+}
+fn Web.giga_series(w: Web, g: Giga, url: str) -> Series needs { native.C, std.sys.Clock } fails { Missed } {
+    let .Some(series) = w.giga_product(url)?.series else { fail missed("$url isn't a series' episode") }
+    let chapters: Vec<ChapterLink> = []
+    loop {
+        let listed = read<Vec<GigaListed>>(w.text(query("${g.site}api/viewer/pagination_readable_products", [("type", "episode"), ("aggregate_id", series.id.clone()), ("sort_order", "asc"), ("offset", "${chapters.len()}")]))?)?
+        for e in listed { chapters.push(ChapterLink { title: e.title.clone(), url: e.viewer_uri.clone(), locked: !e.purchase_info.can_read }) }
+        if listed.len() < PER_PAGE { return Series { title: series.title.clone(), cover: series.thumbnail_uri.clone(), chapters } }
+    }
+}
+fn Web.giga_chapter(w: Web, url: str) -> Chapter needs { native.C, std.sys.Clock } fails { Missed } {
+    let product = w.giga_product(url)?
+    let .Some(own) = product.page_structure else { fail missed("${product.title} isn't readable") }
+    let way: Way = match own.reading_direction ?? "" { "ltr" => .Ltr, "vertical" => .Vertical, _ => .Rtl }
+    // A spread's former side is its right one when it reads right to left.
+    let former = own.start_position == .Some("former")
+    let first: Option<Side> = if way == .Vertical || !former && own.start_position != .Some("latter") { .None } else if former == (way == .Rtl) { .Some(.Right) } else { .Some(.Left) }
+    let sheets: Vec<Sheet> = []
+    for p in own.pages { if p.r#type == "main" && p.src is .Some(url) { sheets.push(Sheet { url: url.clone(), veil: if own.cho_ju_giga == .Some("baku") { .Baku } else { .None } }) } }
+    Chapter { title: product.title.clone(), series: if product.series is .Some(s) { .Some(s.title.clone()) } else { .None }, way: .Some(way), first, sheets }
+}
+
+priv fn Web.giga_product(w: Web, url: str) -> Product needs { native.C, std.sys.Clock } fails { Missed } {
+    let own = native.Html.open(w.text(url)?)
+    defer own.close()
+    let data: Option<str> = if own.first("script#episode-json") is .Some(script) { script.attr("data-value") } else { .None }
+    let .Some(text) = data else { fail missed("$url isn't an episode") }
+    let GigaEpisode { readable_product } = read<GigaEpisode>(text)?
+    move readable_product
+}
+
+/// The series cards of a series list: each a list item, or an element of class `series-item` or a `-series-item`, with a link
+/// to one of its episodes, its thumbnail, and its title, which the sites put in a data attribute, a heading, or the
+/// thumbnail's alt text. A series listed under several weekdays is kept where it's first.
+fn giga_cards(own: native.Html) -> Vec<SeriesLink> needs { native.C } {
+    let cards: Vec<native.Element> = []
+    let titles: Vec<str> = []
+    let out: Vec<SeriesLink> = []
+    for link in own.select(EPISODE) {
+        let .Some(card) = card_of(link) else { continue }
+        if cards.contains(card) { continue }
+        cards.push(card)
+        // A card's thumbnail is in its link; a badge may come before it.
+        let inner = card.first("$EPISODE img")
+        let thumbnail = if inner is .Some(_) { inner } else { card.first("img") }
+        let title: Option<str> = .None
+        if card.first("[data-series-title], [data-series-name]") is .Some(named) { title = if named.attr("data-series-title") is .Some(t) { .Some(t) } else { named.attr("data-series-name") } }
+        if title is .None && card.first("h2, h3, h4") is .Some(heading) { title = .Some(bare(heading.text())) }
+        if title is .None && thumbnail is .Some(image) { title = image.attr("alt") }
+        let (.Some(name), .Some(url)) = (title, link.attr("href")) else { continue }
+        if name == "" || titles.contains(name) { continue }
+        titles.push(name.clone())
+        out.push(SeriesLink { title: name, url, cover: cover(card, thumbnail) })
+    }
+    out
+}
+priv fn card_of(link: native.Element) -> Option<native.Element> needs { native.C } {
+    let at = link.parent()
+    while at is .Some(e) {
+        if e.name() == "li" { return .Some(e) }
+        for own in (e.attr("class") ?? "").split_whitespace() { if own == "series-item" || own.ends_with("-series-item") { return .Some(e) } }
+        at = e.parent()
+    }
+    .None
+}
+priv fn real(url: str) -> bool { url.starts_with("https://") && !url.contains("spacer") }
+/// A card's cover: its thumbnail's lazy or plain source, past spacers and inline placeholders, or else the first source of the
+/// copy a Next.js page keeps in `<noscript>`, which the page is read with as text. A source may be a template whose size the
+/// page's script fills in; left unfilled, the image server answers with a sliver of its average color.
+priv fn cover(card: native.Element, thumbnail: Option<native.Element>) -> Option<str> needs { native.C } {
+    if thumbnail is .Some(image) {
+        for name in ["data-src", "src"] {
+            let url = image.attr(name) ?? continue
+            if real(url) { return .Some(url.replace("{width}", image.attr("width") ?? THUMBNAIL).replace("{height}", image.attr("height") ?? THUMBNAIL)) }
+        }
+    }
+    let html = card.markup()
+    let at = (try html.find("srcSet=\"")).ok() ?? (try html.find("srcset=\"")).ok() ?? return .None
+    // An entry ends at the space before its density; its address may hold commas.
+    let first = html[at + 8..].clone().split("\"")[0].clone().split(" ")[0].clone()
+    if real(first) { .Some(first) } else { .None }
+}
+
+/// The viewer's puzzle solver: a page's 4 × 4 grid of cells, each a multiple of 8 pixels, transposed, with what's right of and
+/// below the grid where it is.
+fn solved(bytes: Vec<u8>) -> Vec<u8> needs { native.C } fails { Missed } {
+    let (wide, high, own) = pixels(bytes)?
+    let (width, w, h) = (wide.to_u64(), (wide / 32 * 8).to_u64(), (high / 32 * 8).to_u64())
+    let out = own.clone()
+    for row in 0u64..4 { for column in 0u64..4 {
+        for y in 0..h {
+            let (from, to) = (((row * h + y) * width + column * w) * 4, ((column * h + y) * width + row * w) * 4)
+            for i in 0..w * 4 { out[to + i] = own[from + i] }
+        }
+    } }
+    png(wide, high, out)?
+}
