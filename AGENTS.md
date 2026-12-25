@@ -74,6 +74,7 @@ Tsurugi, NeKoharu before it, is a local-first manga translator: a native desktop
 - `vendor/ui` is a patched copy of the toolchain 0.0.21's; it builds with later ones, so a newer toolchain needs no merge of it. Its loop is run by `src/app/main.blood` itself, because a closure that needs services can't pass through `Window.run_with`.
 - Test windows only in a headless compositor, never on the desktop someone is working at. A virtual pointer or keyboard has to stay plugged in for the whole test; one made per click is gone before the app sees it.
 - The reference's libtorch needs glibc 2.43, so models run on the host, not in the image; hide ROCm from it, which crashes on this machine's card. Give a model a page's crops at most at once, or it runs out of memory.
+- A tensor lives until its run ends unless `only` or `keep` lets it go, where the reference frees it with its last use: free a network's large steps as they pass, or its peak grows by gigabytes.
 - Pages are read with `pix.jpeg`, not the `image` package's decoder: a few levels' difference moves the detector's boxes.
 - Compare language models with the reference one at a time: with the card's memory short, part of a model runs on the CPU and its words change.
 - Keys and sign-ins are tested on a D-Bus session and keyring of their own, with an `xdg-open` that only logs the page ahead of the real one on the `PATH`, and an `agy` that answers like Antigravity's: the user's accounts stay out of tests.

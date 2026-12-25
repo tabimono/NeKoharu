@@ -59,7 +59,9 @@ pub fn Model.drop(move m: Model) needs { native.Torch } { for t in m.owned { t.d
 /// Runs inside a `torch_begin`.
 pub fn Model.run(m: Model, pixels: native.Tensor) -> Output needs { native.Torch, native.C } {
     let mark = native.torch_mark()
-    let feature = m.projector.run(m.dino(pixels.as_kind(m.kind))).only(mark)
+    let maps = m.dino(pixels.as_kind(m.kind))
+    native.keep(mark, maps)
+    let feature = m.projector.run(maps).only(mark)
     let (hs, reference) = m.transformer.run(feature, m.refpoint_embed.narrow(0, 0, QUERIES), m.query_feat.narrow(0, 0, QUERIES))
     let boxes = moved_by(run_mlp(m.bbox_embed, hs), reference)
     let last = hs.at(0, -1)
@@ -100,15 +102,15 @@ priv fn DinoEmbeddings.run(e: DinoEmbeddings, pixels: native.Tensor) -> native.T
 
 /// The four feature maps the projector reads.
 priv fn Model.dino(m: Model, pixels: native.Tensor) -> Vec<native.Tensor> needs { native.Torch } {
-    let hidden = m.embeddings.run(pixels)
+    let mark = native.torch_mark()
+    let hidden = m.embeddings.run(pixels).only(mark)
     let outputs: Vec<native.Tensor> = []
     for i in 0..m.layers.len() {
-        let mark = native.torch_mark()
-        hidden = m.layers[i].run(hidden, i == 3 || i == 6 || i == 9).only(mark)
-        if (i + 1) % 3 == 0 {
-            let mark = native.torch_mark()
-            outputs.push(m.feature_map(hidden).only(mark))
-        }
+        hidden = m.layers[i].run(hidden, i == 3 || i == 6 || i == 9)
+        if (i + 1) % 3 == 0 { outputs.push(m.feature_map(hidden)) }
+        let kept = outputs.clone()
+        kept.push(hidden)
+        native.keep(mark, kept)
     }
     outputs
 }
@@ -143,7 +145,9 @@ priv fn DinoLayer.run(l: DinoLayer, hidden: native.Tensor, full: bool) -> native
     let mark = native.torch_mark()
     let attention = l.attention(l.norm1.run(input)).view([batch, tokens, DINO]).only(mark)
     let hidden = hidden.add(attention.mul(l.scale1)).only(mark)
-    let out = l.fc2.run(l.fc1.run(l.norm2.run(hidden)).gelu())
+    let wider = native.torch_mark()
+    let wide = l.fc1.run(l.norm2.run(hidden)).only(wider)
+    let out = l.fc2.run(wide.gelu()).only(wider)
     hidden.add(out.mul(l.scale2))
 }
 priv fn DinoLayer.attention(l: DinoLayer, x: native.Tensor) -> native.Tensor needs { native.Torch } {
@@ -189,19 +193,24 @@ priv fn projector(mut w: nn.Weights, name: str) -> Projector needs { native.Torc
     Projector { cv1, cv2, bottlenecks, norm: w.layer_norm("$name.stages.0.1", HIDDEN, 0.000001) }
 }
 priv fn Projector.run(p: Projector, features: Vec<native.Tensor>) -> native.Tensor needs { native.Torch, native.C } {
-    let values = p.cv1.run(native.cat(features, 1)).split([HIDDEN / 2, HIDDEN / 2], 1)
+    let mark = native.torch_mark()
+    let values = p.cv1.run(native.cat(features, 1)).only(mark).split([HIDDEN / 2, HIDDEN / 2], 1)
     let x = values[1]
     for (cv1, cv2) in p.bottlenecks {
         x = cv2.run(cv1.run(x))
         values.push(x)
     }
-    channel_norm(p.norm, p.cv2.run(native.cat(values, 1)))
+    let mixed = p.cv2.run(native.cat(values, 1)).only(mark)
+    channel_norm(p.norm, mixed)
 }
 @derive(Copy) priv struct ConvX { conv: nn.Conv, bn: nn.LayerNorm }
 priv fn conv_x(mut w: nn.Weights, name: str, inputs: i64, outputs: i64, kernel: i64) -> ConvX needs { native.Torch } {
     ConvX { conv: w.conv("$name.conv", inputs, outputs, kernel, nn.Moves { padding: kernel / 2, bias: false }), bn: w.layer_norm("$name.bn", outputs, 0.000001) }
 }
-priv fn ConvX.run(c: ConvX, x: native.Tensor) -> native.Tensor needs { native.Torch } { channel_norm(c.bn, c.conv.run(x.contiguous())).silu() }
+priv fn ConvX.run(c: ConvX, x: native.Tensor) -> native.Tensor needs { native.Torch } {
+    let mark = native.torch_mark()
+    channel_norm(c.bn, c.conv.run(x.contiguous()).only(mark)).silu().only(mark)
+}
 priv fn channel_norm(n: nn.LayerNorm, x: native.Tensor) -> native.Tensor needs { native.Torch } { n.run(x.permute([0, 2, 3, 1])).permute([0, 3, 1, 2]) }
 
 priv struct EncoderGroup { output: nn.Linear, norm: nn.LayerNorm, bbox: Vec<nn.Linear>, class: nn.Linear }
@@ -224,6 +233,7 @@ priv fn encoder_group(mut w: nn.Weights, name: str, i: i64) -> EncoderGroup need
 /// The hidden states after each layer, and the boxes the queries refer to. Upstream also embeds the feature map's positions,
 /// which its decoder doesn't read.
 priv fn Transformer.run(t: Transformer, feature: native.Tensor, refpoints: native.Tensor, queries: native.Tensor) -> (native.Tensor, native.Tensor) needs { native.Torch, native.C } {
+    let mark = native.torch_mark()
     let (height, width) = (feature.size(2), feature.size(3))
     let memory = feature.flatten(2, -1).transpose(1, 2)
     let (output_memory, proposals) = encoder_output_proposals(memory, height, width)
@@ -240,6 +250,7 @@ priv fn Transformer.run(t: Transformer, feature: native.Tensor, refpoints: nativ
     let query_position = run_mlp(t.ref_point_head, sine_embed_for_position(references))
     let reference_points = references.unsqueeze(2)
     let output = queries.unsqueeze(0)
+    native.keep(mark, [memory, references, query_position, reference_points, output])
     let intermediate: Vec<native.Tensor> = []
     for layer in t.layers {
         let mark = native.torch_mark()
@@ -352,8 +363,15 @@ priv fn SegmentationHead.run(h: SegmentationHead, feature: native.Tensor, querie
     let x = feature.bilinear(side, side)
     // Only the final mask tensor is caller-visible. Running the six spatial blocks first and projecting the final query is
     // algebraically identical to materializing all six intermediate mask tensors upstream.
-    for b in h.blocks { x = x.add(b.pwconv1.run(b.norm.run(b.dwconv.run(x).permute([0, 2, 3, 1]))).gelu().permute([0, 3, 1, 2])).only(mark) }
-    let x = h.spatial_proj.run(x)
+    // Each step's picture takes 225 MB and goes once the next has read it.
+    for b in h.blocks {
+        let inner = native.torch_mark()
+        let y = b.norm.run(b.dwconv.run(x).permute([0, 2, 3, 1])).only(inner)
+        let y = b.pwconv1.run(y).only(inner)
+        let y = y.gelu().only(inner)
+        x = x.add(y.permute([0, 3, 1, 2])).only(mark)
+    }
+    let x = h.spatial_proj.run(x).only(mark)
     let q = h.query_proj.run(queries.add(h.second.run(h.first.run(h.norm_in.run(queries)).gelu())))
     q.matmul(x.flatten(2, -1)).view([x.size(0), q.size(1), side, side]).add(h.bias)
 }
