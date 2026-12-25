@@ -6,7 +6,7 @@ Everyone participating in the Tsurugi community is expected to follow our [Code 
 
 ## Getting started
 
-- Search existing [issues](https://github.com/tabimono/NeKoharu/issues) and pull requests.
+- Search existing [issues](https://github.com/tabimono/Tsurugi/issues) and pull requests.
 - Small bug fixes, documentation improvements, tests, and other focused changes can usually be submitted directly.
 - Before starting a new product feature, significant UI change, model or provider integration, platform integration, public API, schema change, or architectural refactor, open an issue and discuss the problem and direction with the maintainers.
 

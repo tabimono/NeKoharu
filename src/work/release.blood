@@ -1,7 +1,7 @@
 /// A newer version than this one, which GitHub tells.
 namespace work
 
-priv const LATEST: str = "https://api.github.com/repos/tabimono/NeKoharu/releases/latest"
+priv const LATEST: str = "https://api.github.com/repos/tabimono/Tsurugi/releases/latest"
 
 @derive(Eq, std.Json) priv struct Published { tag_name: str, html_url: str, body: Option<str> = .None }
 /// A version, what's new in it, and the page it's downloaded from.

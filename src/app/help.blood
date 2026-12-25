@@ -12,10 +12,10 @@ enum HelpMsg {
 }
 
 const HELP: [(str, str); 4] = [
-    ("menu.github", "https://github.com/tabimono/NeKoharu")
+    ("menu.github", "https://github.com/tabimono/Tsurugi")
     ("menu.discord", "https://discord.gg/mHvHkxGnUY")
     ("menu.donate", "https://github.com/sponsors/mayocream")
-    ("menu.feedback", "https://github.com/tabimono/NeKoharu/issues")
+    ("menu.feedback", "https://github.com/tabimono/Tsurugi/issues")
 ]
 priv const AUTHOR: str = "Mayo Takanashi"
 priv const ABOUT: f32 = 320.0

@@ -103,4 +103,4 @@ Tsurugi, NeKoharu before it, is a local-first manga translator: a native desktop
 - What the canvas shows without an edit, such as a value being tried, has to clear `Project.drawn`, or it isn't drawn until something else changes.
 - The look is Blood's own site's: near-black, blood red `#dc1f3a`, square corners, one monospaced face. Colours are in `src/app/theme.blood`; give no style a `radius`, except a marker over a picture.
 - The interface's fonts are `assets/fonts`, built into the program and written to the store for the window to open. A letter is 0.6 of its size wide, more than a system face's: measure a label or leave it room, and look at Russian, French and Spanish.
-- What still says `koharu` has to: the `koharu/…` model references, the `koharu` attributes and `.khr` of projects, upstream's repositories, and the GitHub repository's address, `tabimono/NeKoharu`.
+- What still says `koharu` has to: the `koharu/…` model references, the `koharu` attributes and `.khr` of projects, and upstream's repositories.
