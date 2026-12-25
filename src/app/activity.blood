@@ -15,6 +15,10 @@ priv const MEASURED: u64 = 32_000_000
     right: str = ""
     done: f32 = 0.0
     percent: str = ""
+    /// How many of a chapter's images came.
+    loading: str = ""
+    loaded: f32 = 0.0
+    loaded_percent: str = ""
     /// The run's stage, its page, and how far it is.
     stage: str = ""
     page: str = ""
@@ -79,6 +83,11 @@ fn State.told(mut s: State) needs { native.C, std.sys.Clock } {
             a.left = if known && total > done && speed > 0.0 && turn == 1 { s.words.with("activity.timeLeft", "time", lasting(locale, (total - done).to_f64() / speed)) } else if known { s.words.with("activity.downloaded", "completed", own).replace("{{total}}", bytes(locale, total.to_f64(), "")) } else { own }
         }
     }
+    if s.browse.loading is .Some(l) {
+        a.loading = s.words.with("activity.loadingPages", "loaded", "${l.loaded}").replace("{{total}}", "${l.total}")
+        a.loaded = l.loaded.to_f32() / l.total.to_f32().max(1.0)
+        a.loaded_percent = native.number(locale, "percent scale/100 precision-integer", a.loaded.to_f64())
+    }
     for run in s.runs.all {
         if run.standing is .Running && a.stage == "" {
             a.stage = s.words.t(if run.stage is .Some(stage) { "phase.${stage.name()}" } else { "activity.processing" })
@@ -94,7 +103,7 @@ fn State.told(mut s: State) needs { native.C, std.sys.Clock } {
 fn State.activity_card(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
     let a: view Activity = s.activity
-    let busy = a.download != "" || a.stage != "" || s.importing() || s.sending is .Some(_)
+    let busy = a.download != "" || a.loading != "" || a.stage != "" || s.importing() || s.sending is .Some(_)
     if !busy && a.failures.len() == 0 { return }
     v.col("activity", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { left: 12.0, right: 12.0, top: 12.0, bottom: 8.0 }, style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
         let style = v.style(ui.Style { bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 16.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.15, clip_children: true })
@@ -108,6 +117,10 @@ fn State.activity_card(s: State, mut v: ui.View<Msg>) {
                 icon(mut v, "fold", if s.folded { .ChevronUp } else { .ChevronDown }, 12.0, t.muted)
             }
             if s.folded { return }
+            if a.loading != "" {
+                rule(mut v, t, "above-loading", false)
+                s.going(mut v, "loading", a.loading, "", a.loaded_percent, a.loaded, ("", ""), false)
+            }
             if a.download != "" {
                 rule(mut v, t, "above-download", false)
                 s.going(mut v, "download", a.download, "", a.percent, a.done, (a.left.clone(), a.right.clone()), false)

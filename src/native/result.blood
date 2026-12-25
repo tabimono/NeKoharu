@@ -64,6 +64,10 @@ pub shareable extern service C {
     fn html_text(node: i64) -> i64 = "kh_html_text";
     fn html_markup(node: i64) -> i64 = "kh_html_markup";
     fn html_parent(node: i64) -> i64 = "kh_html_parent";
+    fn ws_open(url: [u8]) -> i64 = "kh_ws_open";
+    fn ws_say(ws: i64, text: [u8]) -> u8 = "kh_ws_say";
+    fn ws_hear(ws: i64, ms: i32) -> i64 = "kh_ws_hear";
+    fn ws_close(ws: i64) -> () = "kh_ws_close";
     fn archive_files(bytes: [u8]) -> i64 = "kh_archive_files";
     fn archive_open(path: [u8]) -> i64 = "kh_archive_open";
     fn archive_next(archive: i64) -> i64 = "kh_archive_next";

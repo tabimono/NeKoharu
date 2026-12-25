@@ -135,7 +135,7 @@ priv fn State.provider(s: State, mut v: ui.View<Msg>, vendor: str, on: bool, rig
 /// A field a provider's settings are typed into.
 priv fn State.slot_style(s: State, mut v: ui.View<Msg>, empty: bool, bad: bool) -> ui.StyleId {
     let t = s.theme
-    v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(if bad { t.danger } else { t.input }), pressed_border: .Some(if bad { t.danger } else { t.primary }), radius: 8.0, color: .Some(if empty { t.muted } else { t.fg }), caret_ink: .Some(t.fg), font: font(12.0), pad: ui.Insets.xy(10.0, 7.0) })
+    v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(if bad { t.danger } else { t.input }), pressed_border: .Some(if bad { t.danger } else { t.primary }), radius: 8.0, color: .Some(if empty { t.muted } else { t.fg }), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(12.0), pad: ui.Insets.xy(10.0, 7.0) })
 }
 priv fn State.typed_in(s: State, slot: Slot, vendor: str) -> Option<str> { if s.typed is .Some(own) && own.slot == slot && own.vendor == vendor { .Some(own.text.clone()) } else { .None } }
 

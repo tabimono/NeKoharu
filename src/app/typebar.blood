@@ -726,7 +726,7 @@ priv fn State.measured(s: State, mut v: ui.View<Msg>, m: Measure, i: Icon, label
         }
         v.describe(0, s.words.t(label))
         let clear = ui.Color.clear()
-        let field = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), color: .Some(if text == "" { t.muted } else { t.fg }), caret_ink: .Some(t.fg), font: font(11.0), pad: ui.Insets.xy(4.0, 3.0) })
+        let field = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), color: .Some(if text == "" { t.muted } else { t.fg }), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(11.0), pad: ui.Insets.xy(4.0, 3.0) })
         v.field("value", hint, text, ui.FieldSpec { h: .Fixed { pt: 20.0 }, style: field }) { move typed => .Lettering(.Draft { which: m, text: typed }) }
         v.on_key(.Enter, ui.Mods {}, .Lettering(.Commit))
         for (mods, by) in [(ui.Mods {}, 1.0f64), (ui.Mods { shift: true }, 10.0), (ui.Mods { opt: true }, 0.1)] {
@@ -858,7 +858,7 @@ fn State.ruby_card(s: State, mut v: ui.View<Msg>, at: ui.Rect) {
         v.decorative()
         v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: (at.x + at.w / 2.0 - 109.0).max(8.0), top: at.y + at.h + 13.0 } }) { mut v =>
             v.row("card", ui.Box { w: .Fixed { pt: 218.0 }, h: .Fixed { pt: 38.0 }, align: .Center, gap: 4.0, style: v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 12.0, shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.12, pad: ui.Insets.all(6.0) }) }) { mut v =>
-                let field = v.style(ui.Style { bg: .Some(t.floating), hover_bg: .Some(t.floating), color: .Some(if s.ruby == "" { t.muted } else { t.fg }), caret_ink: .Some(t.fg), font: font(12.0), pad: ui.Insets.xy(6.0, 3.0) })
+                let field = v.style(ui.Style { bg: .Some(t.floating), hover_bg: .Some(t.floating), color: .Some(if s.ruby == "" { t.muted } else { t.fg }), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(12.0), pad: ui.Insets.xy(6.0, 3.0) })
                 v.field("ruby", s.words.t("inspector.ruby"), s.ruby, ui.FieldSpec { w: .Fixed { pt: 176.0 }, h: .Fixed { pt: 24.0 }, style: field }) { move text => .Lettering(.SetRuby(text)) }
                 v.on_key(.Enter, ui.Mods {}, .Lettering(.CloseRuby(true)))
                 if s.ruby != "" { icon_button(mut v, t, "remove", .X, s.words.t("inspector.removeRuby"), 24.0, false, t.muted, .Lettering(.NoRuby)) }
@@ -879,7 +879,7 @@ fn State.shelf(s: State, mut v: ui.View<Msg>, at: ui.Rect) {
     let list = (saved.len().to_f32() * 45.0 + 4.0).min(288.0)
     let tall = 29.0 + (if saved.len() > 0 { list } else { 27.0 }) + 37.0
     let below = at.y + at.h + 4.0
-    let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), radius: 6.0, color: .Some(t.fg), caret_ink: .Some(t.fg), font: font(11.0), pad: ui.Insets.xy(6.0, 3.0) })
+    let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), radius: 6.0, color: .Some(t.fg), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(11.0), pad: ui.Insets.xy(6.0, 3.0) })
     v.stack("shelf", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, if s.shelf_menu is .Some(_) { .Lettering(.ShelfMenu(.None)) } else if s.naming is .Some(_) { .Lettering(.Name(.None)) } else { .Lettering(.Shelf(.None)) })
         v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })

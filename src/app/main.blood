@@ -21,6 +21,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) needs { native.C } {
             if s.picking is .Some(p) { s.picker(mut v, p) }
         }
         if s.replacing is .Some(folder) { s.ask(mut v, s.words.t("export.replaceTitle"), s.words.with("export.replaceDescription", "folder", folder), s.words.t("export.replace"), false, .Send(.Replace(false)), .Send(.Replace(true))) }
+        if s.browse.removing is .Some(own) { s.ask(mut v, s.words.t("gallery.removeTitle"), s.words.with("gallery.removeDescription", "title", own.title), s.words.t("gallery.removeAction"), true, .Gallery(.Drop(.None)), .Gallery(.Dropped)) }
         if s.doomed is .Some(name) { s.ask(mut v, s.words.t("start.deleteTitle"), s.words.with("start.deleteDescription", "name", name), s.words.t("start.deleteAction"), true, .Doom(.None), .Delete) }
         if s.failure != "" {
             v.col("failure", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(40.0), style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
@@ -52,11 +53,12 @@ priv fn State.end(mut s: State) needs { native.C, std.sys.Stdio, std.sys.Clock, 
 priv fn asked(args: Vec<str>) -> Option<Msg> { if args.len() > 0 { .Some(.Open(args[0].clone())) } else { .None } }
 
 /// `ui.Window.run_with`, where the canvas is painted before each `draw`.
-priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, talker: Talker, window: std.sync.Atomic<u64>, move first: Option<Msg>) -> u8 needs { native.Sd, ui.WindowHost, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, talker: Talker, gallery: work.Gallery, window: std.sync.Atomic<u64>, move first: Option<Msg>) -> u8 needs { native.Sd, ui.WindowHost, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     let sh = ui.Window.open(1440.0, 900.0, "Koharu", if state.theme.dark { .Dark } else { .Light }, ui.SurfaceMode.Standard {})
     if !sh.is_open() {
         desk.close()
         talker.asks.close()
+        gallery.close()
         lanes.close()
         return 2
     }
@@ -78,6 +80,7 @@ priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, talker: Talke
                 }
                 state.bring(sh, lanes, mut w)
                 state.size = w.draft.vp()
+                state.reading.near = w.eph.pointer_y >= state.size.h - REACH && w.eph.pointer_y <= state.size.h && w.eph.pointer_x >= 0.0
                 state.fonts_top = w.scroll_of(list_id(true))
                 state.rows_top = w.scroll_of(rows_id())
                 state.told_top = w.scroll_of(told_in().child("told"))
@@ -88,11 +91,14 @@ priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, talker: Talke
                 if state.wish(lanes) && !state.listening { w.send(.Hear) }
                 if desk.waiting() { w.send(.Asked) }
                 if talker.news.len() > 0 { w.send(.Spoke) }
+                if gallery.news.len() > 0 { w.send(.Browsed) }
                 state.follow_chat(w.scroll_of(chat_in().child("turns")))
                 state.point_gpu(mut w)
                 state.lay_areas(sh.host_handle())
                 state.lay_told(sh.host_handle())
                 state.lay_chat(sh.host_handle())
+                state.lay_gallery(sh.host_handle(), w.scroll_of(shelves_id()))
+                state.ask_gallery(gallery)
                 state.lay_names(sh.host_text())
                 paint(mut state, mut sh, w.draft.vp())
                 for r in std.mem.replace(mut state.reveals, []) {
@@ -107,9 +113,10 @@ priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, talker: Talke
             }
             .On { msg } => {
                 if msg is .Spoke { while move talker.news.try_recv().ok() is .Some((turn, told)) { state.spoke(turn, move told) } }
-                let cmds = if msg is .Asked { state.answers(desk, lanes, ui.dispatch_prepare(mut w)) } else { on(mut state, lanes, move msg, ui.dispatch_prepare(mut w)) }
+                let cmds = if msg is .Asked { state.answers(desk, lanes, ui.dispatch_prepare(mut w)) } else if msg is .Browsed { state.hears(gallery, lanes, ui.dispatch_prepare(mut w)) } else { on(mut state, lanes, move msg, ui.dispatch_prepare(mut w)) }
                 ui.dispatch_commit(mut w, move cmds)
                 for ask in std.mem.replace(mut state.chat.asks, []) { let _ = talker.asks.send(ask.clone()) }
+                state.ask_gallery(gallery)
                 turn = .Draw
             }
         }
@@ -117,17 +124,18 @@ priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, talker: Talke
     window.store(0, .SeqCst)
     desk.close()
     talker.asks.close()
+    gallery.close()
     state.store(lanes)
     state.end()
-    state.rest(lanes, talker)
+    state.rest(lanes, talker, gallery)
     0
 }
 
 /// Ends the lanes, and the app at once when a model doesn't stop midway, which would hold it for as long as it takes.
-priv fn State.rest(mut s: State, lanes: work.Lanes, talker: Talker) needs { native.Sd, std.sys.Clock, std.sys.Process } {
+priv fn State.rest(mut s: State, lanes: work.Lanes, talker: Talker, gallery: work.Gallery) needs { native.Sd, std.sys.Clock, std.sys.Process } {
     lanes.close()
     let from = std.sys.Clock.now()
-    while s.idle.len() < 2 || s.fetching || s.bringing.len() > 0 || s.asking > 0 || s.awaited > 0 || s.sending is .Some(_) || s.chat.runs > 0 && talker.over.load(.SeqCst) < s.chat.runs {
+    while s.idle.len() < 2 || s.fetching || s.bringing.len() > 0 || s.asking > 0 || s.awaited > 0 || s.sending is .Some(_) || s.chat.runs > 0 && talker.over.load(.SeqCst) < s.chat.runs || gallery.signing.load(.SeqCst) > 0 {
         for news in lanes.heard() {
             if news is .Ended { job, .. } { s.idle.push(job.lane()) }
             if news is .Fonts { .. } { s.fetching = false }
@@ -139,6 +147,8 @@ priv fn State.rest(mut s: State, lanes: work.Lanes, talker: Talker) needs { nati
         if std.sys.Clock.now() - from > 2_000_000_000 { std.sys.Process.exit(0) }
         std.sys.Clock.sleep(HEARD)
     }
+    // A site may keep the gallery's threads waiting, which have nothing to finish.
+    std.sys.Process.exit(0)
 }
 
 pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
@@ -173,6 +183,7 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, 
         let code: u8 = 0
         let desk = agent.Desk.new()
         let talker = Talker.new()
+        let gallery = work.Gallery.new(home, state.chosen.signed)
         let callers = std.sync.Channel.unbounded<std.os.Fd>()
         // The window's own, once it's open, which a call wakes.
         let window = std.sync.Atomic.new<u64>(0)
@@ -190,13 +201,15 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, 
             let f = fork { lanes.run(.SignIn) }
             let g = fork { lanes.run(.Exports) }
             let n = fork { talker.run(lanes, desk, { => ui.wake(window.load(.SeqCst)) }) }
-            code = run(mut state, lanes, desk, talker, window, asked(args))
+            let o = fork { gallery.runs({ => ui.wake(window.load(.SeqCst)) }) }
+            code = run(mut state, lanes, desk, talker, gallery, window, asked(args))
             let _ = std.tasks.Task.join(move h)
             let _ = std.tasks.Task.join(move i)
             let _ = std.tasks.Task.join(move j)
             let _ = std.tasks.Task.join(move k)
             let _ = std.tasks.Task.join(move m)
             let _ = std.tasks.Task.join(move n)
+            let _ = std.tasks.Task.join(move o)
             let _ = std.tasks.Task.join(move a)
             let _ = std.tasks.Task.join(move b)
             let _ = std.tasks.Task.join(move c)
@@ -208,6 +221,7 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, 
         lanes.release()
         desk.release()
         talker.release()
+        gallery.release()
         std.sync.Channel.close_drain<std.os.Fd>(move callers) { move fd => std.sys.Net.close_quiet(move fd) }
         code
     }

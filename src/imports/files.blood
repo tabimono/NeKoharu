@@ -106,14 +106,18 @@ priv fn images(path: str) -> Vec<(str, Vec<u8>)> needs { native.C } fails { Bad 
 /// The page of an image pasted, which has no name.
 pub fn pasted(move bytes: Vec<u8>) -> Vec<Found> needs { native.C } fails { Bad } { [Found { name: .None, ..found("clipboard", "", move bytes)? }] }
 
+/// An image in sRGB.
+pub fn srgb(move bytes: Vec<u8>) -> Vec<u8> needs { native.C } fails { scene.Error, native.Failed } {
+    if !native.image_profiled(bytes.view_of()) { return bytes }
+    let (w, h, pixels) = page.decoded(bytes)?
+    native.image_srgb(bytes.view_of(), w, h, pixels.view_of())? ?? bytes
+}
+
 /// An image at `path` as it goes into a project: in sRGB, as every page is drawn, read by the models, and exported.
 priv fn found(path: str, name: str, move bytes: Vec<u8>) -> Found needs { native.C } fails { Bad } {
     try {
         let .Some((w, h)) = scene.size_of(bytes) else { fail Bad { message: "$path isn't an image" } }
-        if native.image_profiled(bytes.view_of()) {
-            let (w, h, pixels) = page.decoded(bytes)?
-            if native.image_srgb(bytes.view_of(), w, h, pixels.view_of())? is .Some(own) { bytes = own.clone() }
-        }
+        bytes = srgb(move bytes)?
         let cut: Vec<scene.Rect> = if long(w, h) { regions(w, page.decoded(bytes)?.2) } else { [] }
         return Found { name: .Some(name.clone()), bytes: move bytes, regions: cut }
     } catch {

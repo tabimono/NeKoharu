@@ -1,10 +1,17 @@
 /// Lucide's icons (ISC licence), as SVG path data on a 24×24 grid.
 namespace app
 
-@derive(Copy, Eq) enum Icon { SquarePen, AlignLeft, AlignCenter, AlignRight, LargeSmall, Bold, ChevronsLeftRight, Pilcrow, RefreshCw, RemoveFormatting, TypeOutline, UnfoldHorizontal, UnfoldVertical, Bookmark, SquareSlash, Columns, Ruby, Layers, BookOpenText, History, LockOpen, CaseSensitive, WholeWord, ArrowUp, ArrowDown, Languages, Healing, LayerMask, Lasso, WandSparkles, Pipette, Stamp, Link, Minus, Pin, GripVertical, Remove, Info, SplinePointer, Keyboard, Folder, FolderPlus, Plus, Trash2, MousePointer2, Type, Hand, Eye, EyeOff, Lock, Image, Shapes, PanelsTopLeft, MessageCircle, ScanText, Brush, SquareDashed, X, Bot, Sparkles, Play, Square, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Check, Settings, RotateCw, Search, Download, CircleAlert, FilePlus2, FolderOpen, MoreHorizontal, ArrowLeft, Palette, Pencil, Cpu, Sun, Moon, Monitor, KeyRound, Eraser, Gpu, Star, Italic, TriangleAlert, LoaderCircle }
+@derive(Copy, Eq) enum Icon { SquarePen, AlignLeft, AlignCenter, AlignRight, LargeSmall, Bold, ChevronsLeftRight, Pilcrow, RefreshCw, RemoveFormatting, TypeOutline, UnfoldHorizontal, UnfoldVertical, Bookmark, SquareSlash, Columns, Ruby, Layers, BookOpenText, History, LockOpen, CaseSensitive, WholeWord, ArrowUp, ArrowDown, Languages, Healing, LayerMask, Lasso, WandSparkles, Pipette, Stamp, Link, Minus, Pin, GripVertical, Remove, Info, SplinePointer, Keyboard, Folder, FolderPlus, Plus, Trash2, MousePointer2, Type, Hand, Eye, EyeOff, Lock, Image, Shapes, PanelsTopLeft, MessageCircle, ScanText, Brush, SquareDashed, X, Bot, Sparkles, Play, Square, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Check, Settings, RotateCw, Search, Download, CircleAlert, FilePlus2, FolderOpen, MoreHorizontal, ArrowLeft, Palette, Pencil, Cpu, Sun, Moon, Monitor, KeyRound, Eraser, Gpu, Star, Italic, TriangleAlert, LoaderCircle, PenLine, Library, LogIn, LogOut, CircleCheck, BookOpen, ArrowLeftRight }
 
 fn Icon.path(i: Icon) -> str {
     match i {
+        .PenLine => "M13 21h8 M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"
+        .Library => "M16 6l4 14 M12 6v14 M8 8v12 M4 4v16"
+        .LogIn => "M10 17l5-5-5-5 M15 12H3 M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"
+        .LogOut => "M16 17l5-5-5-5 M21 12H9 M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"
+        .CircleCheck => "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0 M16 9l-5.5 5.5L8 12"
+        .BookOpen => "M12 7v14 M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"
+        .ArrowLeftRight => "M8 3L4 7l4 4 M4 7h16 M16 21l4-4-4-4 M20 17H4"
         .AlignLeft => "M21 5H3 M15 12H3 M17 19H3"
         .AlignCenter => "M21 5H3 M17 12H7 M19 19H5"
         .AlignRight => "M21 5H3 M21 12H9 M21 19H7"

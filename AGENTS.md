@@ -94,3 +94,4 @@ Koharu is a local-first manga translator: a Rust workspace with a TypeScript int
 - `vendor/md` and `vendor/ansi` are Blood's own packages at the toolchain's version, without their tests.
 - A closure's parameter used inside another closure can't be used after it (`UseUninit`, which only a build reports): give the inner part a function of its own.
 - Providers ask the keyring on the bus and wait for it as long as it asks the user: a test bus without an unlocked one stops them.
+- The gallery signs in through the user's own browser over its debugging port (`src/work/door.blood`). Try that only on the headless screen, without an account; WEBTOON's host can't be reached from this network.

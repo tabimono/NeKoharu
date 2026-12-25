@@ -19,6 +19,8 @@ pub enum Part {
     Ground(scene.Rgba)
     /// A page, from page pixels as the drawing takes them.
     Page(Frame)
+    /// Another, moved `by` page pixels, as a spread's pages are.
+    Beside { frame: Frame, by: geom.Point }
     /// It moved `by`, only where `clip`, on the page, covers it; `key` names that path among all drawn.
     Through { frame: Frame, by: geom.Point, clip: geom.Path, key: str }
     /// `tint` over `area` of the page, but where `clear` draws.
@@ -65,14 +67,13 @@ priv fn Renderer.parts(mut r: Renderer, mut p: Painter, parts: Vec<Part>) needs 
         match m {
             .Ground(color) => p.out.push(native.Command { op: .Fill, rect: p.clip, color: tint(color) })
             .Page(frame) => r.nodes(mut p, frame.nodes)?
+            .Beside { frame, by } => r.shifted(mut p, frame, by)?
             .Through { frame, by, clip, key } => {
                 let map = affine(p.to_output)
                 let rect = expanded(p.to_output.map_rect(clip.bounds())).intersect(p.clip)
                 if rect.is_empty() { continue }
                 p.out.push(native.Command { op: .Push, rect })
-                let moved = Painter { to_output: p.to_output.after(geom.Affine.translate(by.x, by.y)), clip: p.clip, out: std.mem.replace(mut p.out, []) }
-                r.nodes(mut moved, frame.nodes)?
-                p.out = std.mem.replace(mut moved.out, [])
+                r.shifted(mut p, frame, by)?
                 p.out.push(native.Command { op: .Push, rect })
                 r.line(mut p, clip, map, key, .Some(scene.Rgba { r: 1.0, g: 1.0, b: 1.0 }), .None, .None)
                 p.out.push(native.Command { op: .Pop, rect, compose: 1 })
@@ -100,6 +101,12 @@ priv fn Renderer.parts(mut r: Renderer, mut p: Painter, parts: Vec<Part>) needs 
             .Line { path, map, key, fill, stroke, dash } => r.line(mut p, path, map, key, fill, stroke, dash)
         }
     }
+}
+
+priv fn Renderer.shifted(mut r: Renderer, mut p: Painter, frame: Frame, by: geom.Point) needs { native.C } fails { native.Failed } {
+    let moved = Painter { to_output: p.to_output.after(geom.Affine.translate(by.x, by.y)), clip: p.clip, out: std.mem.replace(mut p.out, []) }
+    r.nodes(mut moved, frame.nodes)?
+    p.out = std.mem.replace(mut moved.out, [])
 }
 
 priv fn Renderer.line(mut r: Renderer, mut p: Painter, path: geom.Path, map: scene.Projection, name: str, fill: Option<scene.Rgba>, stroke: Option<(f64, scene.Rgba)>, dash: Option<(f64, f64)>) needs { native.C } {

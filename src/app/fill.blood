@@ -33,7 +33,7 @@ fn State.fill_bar(s: State, mut v: ui.View<Msg>) {
             }
             v.describe(0, s.words.t("fill.model"))
             if !(model is .Lama) {
-                let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), radius: 8.0, color: .Some(t.fg), caret_ink: .Some(t.fg), font: font(11.0), pad: ui.Insets.xy(8.0, 5.0) })
+                let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), radius: 8.0, color: .Some(t.fg), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(11.0), pad: ui.Insets.xy(8.0, 5.0) })
                 v.field("prompt", s.words.t("fill.prompt"), s.asked, ui.FieldSpec { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 28.0 }, style: field }) { move text => .Ask(text) }
                 v.on_key(.Enter, ui.Mods {}, .Fill)
             }

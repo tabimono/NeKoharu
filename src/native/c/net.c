@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 #include <unistd.h>
 
 typedef struct { CURLM *multi; } kh_net;
@@ -275,3 +276,72 @@ int64_t kh_gcm_open(const uint8_t *key, size_t key_n, const uint8_t *iv, size_t 
   free(out);
   return kh_done(r);
 }
+
+/* A WebSocket to a program on this machine. */
+int64_t kh_ws_open(const uint8_t *url, size_t n) {
+  kh_result *r = kh_result_new();
+  CURL *easy = curl_easy_init();
+  if (!easy) abort();
+  char *own = terminated(url, n);
+  curl_easy_setopt(easy, CURLOPT_URL, own);
+  free(own);
+  curl_easy_setopt(easy, CURLOPT_CONNECT_ONLY, 2L);
+  curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(easy, CURLOPT_PROXY, "");
+  curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, 10000L);
+  CURLcode code = curl_easy_perform(easy);
+  if (code) {
+    curl_easy_cleanup(easy);
+    return kh_fail(r, 1, curl_easy_strerror(code));
+  }
+  kh_put_i64(r, (int64_t)(intptr_t)easy);
+  return kh_done(r);
+}
+/* Waits up to `ms` for the socket to have something to read, or room to write. */
+static bool ws_ready(CURL *easy, bool write, int ms) {
+  curl_socket_t s = CURL_SOCKET_BAD;
+  curl_easy_getinfo(easy, CURLINFO_ACTIVESOCKET, &s);
+  if (s == CURL_SOCKET_BAD) return false;
+  fd_set set;
+  FD_ZERO(&set);
+  FD_SET(s, &set);
+  struct timeval t = {ms / 1000, ms % 1000 * 1000};
+  return select((int)s + 1, write ? NULL : &set, write ? &set : NULL, NULL, &t) > 0;
+}
+/* Sends a text; whether it went. */
+uint8_t kh_ws_say(int64_t h, const uint8_t *text, size_t n) {
+  CURL *easy = (CURL *)(intptr_t)h;
+  size_t done = 0;
+  for (;;) {
+    size_t sent = 0;
+    CURLcode code = curl_ws_send(easy, text + done, n - done, &sent, 0, CURLWS_TEXT);
+    done += sent;
+    if (!code && done >= n) return 1;
+    if (code && code != CURLE_AGAIN) return 0;
+    if (code && !ws_ready(easy, true, 5000)) return 0;
+  }
+}
+/* The next text that comes, or nothing within `ms`; it fails once the other side is gone. */
+int64_t kh_ws_hear(int64_t h, int32_t ms) {
+  CURL *easy = (CURL *)(intptr_t)h;
+  kh_result *r = kh_result_new();
+  char part[16384];
+  bool begun = false;
+  for (;;) {
+    size_t got = 0;
+    const struct curl_ws_frame *meta = NULL;
+    CURLcode code = curl_ws_recv(easy, part, sizeof part, &got, &meta);
+    if (code == CURLE_AGAIN) {
+      /* The rest of a text that has begun is on its way. */
+      if (ws_ready(easy, false, begun ? 5000 : ms)) continue;
+      return begun ? kh_fail(r, 2, "the text broke off") : kh_done(r);
+    }
+    if (code) return kh_fail(r, 1, curl_easy_strerror(code));
+    if (meta->flags & CURLWS_CLOSE) return kh_fail(r, 1, "closed");
+    if (!(meta->flags & CURLWS_TEXT)) continue;
+    kh_put(r, part, got);
+    begun = true;
+    if (!meta->bytesleft && !(meta->flags & CURLWS_CONT)) return kh_done(r);
+  }
+}
+void kh_ws_close(int64_t h) { curl_easy_cleanup((CURL *)(intptr_t)h); }

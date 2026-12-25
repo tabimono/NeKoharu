@@ -33,6 +33,14 @@ fn Around.name(a: Around) -> str { match a { .Default => "default", .Black => "b
     bar: Option<Spot> = .None
     /// The looks saved from texts, in the order they were saved.
     saved: Vec<Saved> = []
+    /// Whether the window without a project shows the gallery; the series the user opened there, the last first; how each chapter
+    /// reads, by its project's name; and whether the user ever signed in to a site.
+    gallery: bool = false
+    shelf: Vec<sites.SeriesLink> = []
+    readings: Map<str, Turns> = Map.new()
+    signed: bool = false
+    /// Whether pages turn from left to right where a chapter doesn't say.
+    ltr: bool = false
     stages: Vec<pipeline.Stage> = [.Detect, .Recognize, .Inpaint, .Translate]
 }
 

@@ -1,0 +1,160 @@
+/// The reader: the open project's pages fit to the window, two at a time as a book's spread while the window is wider than
+/// tall, with no editing. Keys, presses on either half and the wheel turn pages, in the chapter's direction.
+namespace app
+
+enum ReadMsg {
+    /// Reads, or edits again.
+    Mode(bool)
+    /// This many spreads on, or back; and to the first or the last.
+    Turn(i64)
+    End(bool)
+    /// The first page beside another, or alone, against what the chapter says.
+    Shift
+    Flip
+    Wheel(f32)
+    /// The pointer came near the bottom, or left it.
+    Point
+}
+
+struct Reading {
+    on: bool = false
+    shifted: bool = false
+    /// When the wheel last turned.
+    turned: u64 = 0
+    /// Whether the pointer is near the bottom, which shows the page indicator.
+    near: bool = false
+}
+
+/// How near the bottom, in points, the pointer brings up the page indicator.
+const REACH: f32 = 80.0
+
+/// The chapter's own way, which wins over the user's.
+priv fn State.way(s: State) -> Option<sites.Way> { if s.chosen.readings.get_cloned(s.open[0].name) is .Some(own) { own.way } else { .None } }
+/// Whether pages turn to the left, as Japanese manga reads. A webtoon turns forward downward and to the right.
+priv fn State.leftward(s: State) -> bool { if s.way() is .Some(way) { way is .Rtl } else { !s.chosen.ltr } }
+/// Whether two pages show side by side: while the reader is wider than tall, but not for a webtoon's strip, a chapter its site
+/// calls vertical or an imported image cut into pages.
+priv fn State.spreading(s: State) -> bool {
+    if s.room.width <= s.room.height || s.way() == .Some(.Vertical) { return false }
+    for id in s.open[0].session.project.order { if s.open[0].session.project.page(id) is .Some(p) && p.background is .Some(b) && b.r#region is .Some(_) { return false } }
+    true
+}
+/// Whether the first page has none beside it: the side it takes is the one a spread begins on its other side. A chapter that
+/// doesn't say has its cover alone.
+priv fn State.cover_alone(s: State) -> bool {
+    let side: Option<sites.Side> = if s.chosen.readings.get_cloned(s.open[0].name) is .Some(own) { own.first } else { .None }
+    let alone = if side is .Some(on) { on is .Left == s.leftward() } else { true }
+    alone != s.reading.shifted
+}
+/// The spread that holds the page at `index`: its first page's place, and how many it shows.
+priv fn State.spread(s: State, index: u64) -> (u64, u64) {
+    if !s.spreading() { return (index, 1) }
+    let alone = s.cover_alone()
+    if alone && index == 0 { return (0, 1) }
+    let first = if alone { index - (index - 1) % 2 } else { index - index % 2 }
+    (first, if first + 1 < s.open[0].session.project.order.len() { 2 } else { 1 })
+}
+
+/// Shows the spread that holds the page shown: its first page, and the next facing it.
+fn State.spread_out(mut s: State) {
+    if s.open.len() == 0 { return }
+    s.open[0].facing = .None
+    if !s.reading.on { return }
+    let .Some(id) = s.open[0].page else { return }
+    let .Ok(at) = (try s.open[0].session.project.order.index_of(id)) else { return }
+    let (first, count) = s.spread(at)
+    s.go(s.open[0].session.project.order[first])
+    if count > 1 { s.open[0].facing = .Some((s.open[0].session.project.order[first + 1], s.leftward())) }
+}
+
+fn State.on_reader(mut s: State, msg: ReadMsg, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { scene.Error, native.Failed } {
+    if s.open.len() == 0 { return }
+    let order = s.open[0].session.project.order.clone()
+    match msg {
+        .Mode(on) => {
+            if on == s.reading.on { return }
+            s.finish()?
+            s.open[0].canvas.cancel()
+            s.reading = Reading { on }
+            s.open[0].canvas.view.fit()
+            c.focus(if on { reader_id() } else { canvas_id() })
+        }
+        .Turn(by) => if s.open[0].page is .Some(id) && (try order.index_of(id)) is .Ok(at) {
+            let (first, count) = s.spread(at)
+            if by > 0 && first + count < order.len() { s.go(order[first + count]) }
+            if by < 0 && first > 0 { s.go(order[s.spread(first - 1).0]) }
+        }
+        .End(last) => if order.len() > 0 { s.go(order[if last { order.len() - 1 } else { 0 }]) }
+        .Shift => s.reading.shifted = !s.reading.shifted
+        .Flip => s.chosen.ltr = !s.chosen.ltr
+        // One turn for each gesture of the wheel, not each of its steps.
+        .Wheel(dy) => {
+            let now = std.sys.Clock.now()
+            if now - s.reading.turned < 250_000_000 || std.f32.abs(dy) * SCROLL / NOTCH < 4.0 { return }
+            s.reading.turned = now
+            s.on_reader(.Turn(if dy > 0.0 { 1 } else { -1 }), mut c)?
+        }
+        .Point => {}
+    }
+}
+
+fn reader_id() -> ui.Id { ui.key("root").child("editor").child("reader") }
+
+fn State.reader(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let o: view Project = s.open[0]
+    let leftward = s.leftward()
+    let (left, right): (i64, i64) = if leftward { (1, -1) } else { (-1, 1) }
+    if s.menu is .None && s.send_as is .None && s.replacing is .None {
+        for (key, by) in [(ui.KeyIn.Left, left), (ui.KeyIn.Right, right), (ui.KeyIn.Down, 1i64), (ui.KeyIn.PageDown, 1i64), (ui.KeyIn.Space, 1i64), (ui.KeyIn.Up, -1i64), (ui.KeyIn.PageUp, -1i64)] { v.key(key, ui.Mods {}, .Reader(.Turn(by))) }
+        v.key(.Home, ui.Mods {}, .Reader(.End(false)))
+        v.key(.End, ui.Mods {}, .Reader(.End(true)))
+    }
+    let (wide, high) = ((s.room.width.to_f64() / s.room.scale).to_f32(), (s.room.height.to_f64() / s.room.scale).to_f32())
+    let near = s.reading.near
+    v.stack("reader", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.canvas), clip_children: true }) }) { mut v =>
+        if o.page is .Some(_) && ui.ExternalSlot.new(o.slot) is .Some(slot) { v.image("page", ui.Size { w: wide, h: high }, ui.ImageId.external(slot)) }
+        if near { s.indicator(mut v) }
+        s.activity_card(mut v)
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { .. } => .Take
+            .Up { .. } => .Send(.Reader(.Turn(if e.x < wide / 2.0 { left } else { right })))
+            .Move => if near != (high - e.y < REACH) { .Send(.Reader(.Point)) } else { .Pass }
+            .Leave => .Send(.Reader(.Point))
+            .Wheel { dy, .. } => .Send(.Reader(.Wheel(dy)))
+            _ => .Pass
+        }
+    }
+    v.describe(0, s.words.t("reader.next"))
+}
+
+/// Which pages show, and how they turn.
+priv fn State.indicator(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let order: view Vec<scene.Id> = s.open[0].session.project.order
+    let at: Option<u64> = if s.open[0].page is .Some(id) { (try order.index_of(id)).ok() } else { .None }
+    v.col("under", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
+        let pill = v.style(ui.Style { bg: .Some(t.panel), border_w: 1.0, border: .Some(t.border), radius: 16.0, shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.1 })
+        v.row("pill", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0), style: pill }) { mut v =>
+            let label = s.words.t("reader.noPages")
+            if at is .Some(i) {
+                let (first, count) = s.spread(i)
+                label = if count > 1 { "${first + 1}–${first + 2} / ${order.len()}" } else { "${i + 1} / ${order.len()}" }
+            }
+            v.text("pages", label, ink(mut v, t.muted, font(10.0)))
+            if s.spreading() { chip(mut v, t, "cover", .BookOpen, s.words.t("reader.coverAlone"), s.cover_alone(), .Reader(.Shift)) }
+            if s.way() is .None { chip(mut v, t, "way", .ArrowLeftRight, s.words.t(if s.chosen.ltr { "reader.ltr" } else { "reader.rtl" }), false, .Reader(.Flip)) }
+        }
+    }
+}
+priv fn chip(mut v: ui.View<Msg>, t: Theme, key: str, i: Icon, label: str, on: bool, move msg: Msg) {
+    let color = if on { t.fg } else { t.muted }
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: if on { .Some(t.hover()) } else { .None }, hover_bg: .Some(t.hover()) }) }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if on { ui.CHECKED } else { 0 }, label)
+        icon(mut v, "icon", i, 12.0, color)
+        v.text("label", label, ink(mut v, color, medium(10.0)))
+    }
+}

@@ -239,14 +239,30 @@ priv fn Canvas.ruled(mut c: Canvas, mut lib: page.Library, colors: Colors, mut o
     pointed: Option<scene.Id>
     blinks: bool
     pointer: Option<geom.Point>
+    reading: bool
+    facing: Option<(scene.Id, bool)>
 }
 
 pub fn Canvas.look(c: Canvas, with: Settings, colors: Colors, blinks: bool) -> Look {
     Look {
+        reading: c.reading, facing: if c.facing.len() > 0 { .Some((c.facing[0].0.page, c.facing[0].1)) } else { .None }
         page: c.frame[0].page, revision: c.frame[0].revision, view: c.view, with, colors, original: c.original, selection: c.selection.clone()
         hover: c.hover, step: c.step, marked: c.marked, typed: if c.typing.len() > 0 { .Some((c.typing[0].layer, c.typing[0].version)) } else { .None }, anchors: c.picked(), told: c.told, pointed: c.pointed, blinks
         pointer: if c.pointer is .Some(at) && (c.view.rulers || c.ringed(with)) { .Some(at.screen) } else { .None }
     }
+}
+
+/// The page, and the one facing it, each in the middle of the spread's height.
+priv fn Canvas.spread(c: Canvas, p: Pen, colors: Colors) -> Vec<page.Part> {
+    let (page, high) = (c.frame[0].size, c.view.page.height)
+    let out: Vec<page.Part> = [.Ground(colors.workspace), .Bar { rect: geom.Rect.sized(0.0, 0.0, c.view.page.width.to_f64(), high.to_f64()), map: p.map, color: WHITE }]
+    let left: f64 = 0.0
+    for (frame, on_left) in c.facing {
+        if on_left { left = frame.size.width.to_f64() }
+        out.push(.Beside { frame: frame.clone(), by: geom.Point { x: if on_left { 0.0 } else { page.width.to_f64() }, y: (high - frame.size.height).to_f64() / 2.0 } })
+    }
+    out.push(.Beside { frame: c.frame[0].clone(), by: geom.Point { x: left, y: (high - page.height).to_f64() / 2.0 } })
+    out
 }
 
 /// Whether the brush's ring follows the pointer.
@@ -256,6 +272,7 @@ priv fn Canvas.ringed(c: Canvas, with: Settings) -> bool { with.tool.is_brush() 
 /// and handles, following a drag, the hover, the text typed into, and over everything the rulers.
 pub fn Canvas.parts(mut c: Canvas, mut r: page.Renderer, with: Settings, colors: Colors, blinks: bool) -> Vec<page.Part> needs { native.C } fails { native.Failed } {
     let (pen, frame) = (Pen.of(c.view, colors), c.frame[0].clone())
+    if c.reading { return c.spread(pen, colors) }
     let whole = geom.Rect.sized(0.0, 0.0, frame.size.width.to_f64(), frame.size.height.to_f64())
     let typed: Option<scene.Id> = if c.typing.len() > 0 { c.typing[0].layer } else { .None }
     let shown = frame.clone()

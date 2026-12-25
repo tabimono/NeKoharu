@@ -304,7 +304,7 @@ priv fn State.measure(s: State, mut v: ui.View<Msg>, n: Number, key: str, ends: 
         v.text_box("name", s.words.t(key), .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.fg, medium(11.0)))
         v.row("number", ui.Box { w: .Fixed { pt: 80.0 }, h: .Fixed { pt: 28.0 }, align: .Center, style: v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(t.input), bg: .Some(t.field()) }) }) { mut v =>
             icon_button(mut v, t, "less", .Minus, s.words.t(ends.0), 24.0, false, t.muted, .Step { which: n, by: -1.0 })
-            let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), color: .Some(t.fg), caret_ink: .Some(t.fg), font: font(12.0), text_align: .Some(.Center) })
+            let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), color: .Some(t.fg), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(12.0), text_align: .Some(.Center) })
             v.field("value", "", s.written(n), ui.FieldSpec { h: .Fixed { pt: 24.0 }, style: field }) { move text => .Number { which: n, text } }
             v.on_key(.Up, ui.Mods {}, .Step { which: n, by: 1.0 })
             v.on_key(.Down, ui.Mods {}, .Step { which: n, by: -1.0 })
@@ -345,7 +345,7 @@ priv fn State.picker_of(s: State, mut v: ui.View<Msg>) {
         v.on_drag { e => if e.kind is .Cancel { .None } else { .Some(.Tint { to: Hsv { h: (e.ratio_x() * 360.0).min(359.9), s: own.s, v: own.v }, done: e.kind is .End }) } }
     }
     v.row("code", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0 }) { mut v =>
-        let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), radius: 8.0, color: .Some(t.fg), caret_ink: .Some(t.fg), font: ui.Font.sized(11.0, ui.FACE_MONO), pad: ui.Insets.xy(8.0, 7.0) })
+        let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), radius: 8.0, color: .Some(t.fg), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: ui.Font.sized(11.0, ui.FACE_MONO), pad: ui.Insets.xy(8.0, 7.0) })
         v.field("hex", s.words.t("colorPicker.hexCode"), s.hex ?? hex(own.color()), ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: field }) { move text => .Hex(text) }
         if s.open.len() > 0 && s.settings_at is .None {
             v.col("sample", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(t.input), bg: .Some(t.field()), hover_bg: .Some(t.hover()) }) }) { mut v =>

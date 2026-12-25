@@ -368,6 +368,8 @@ pub struct Style {
     pressed_color: Option<ui.Color> = Option.None
     /// Optional direct caret / IME underline ink override; wins over `color` and backdrop contrast.
     caret_ink: Option<ui.Color> = Option.None
+    /// The colour of an empty field's label, which shows in place of its text; `color` without one.
+    hint: Option<ui.Color> = Option.None
     /// Typography for `View.text`, `View.text_box`, `View.button_styled`, `View.button_box`,
     /// `View.label_styled`, and `View.text_field_in_styled`. Defaults to `ui.Font.body()`.
     font: ui.Font = ui.Font {}

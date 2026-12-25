@@ -2350,7 +2350,9 @@ priv fn declare_field_styled<Msg>(mut v: View<Msg>, key: str, label: str, w: Siz
     // An empty editable field displays its label as placeholder text; read-only empties stay blank.
     // Branch directly around `put_id_styled` so a >23-byte heap `str` is borrowed instead of copied into a local.
     let node = if text.len == 0 && !read_only {
-        put_id_styled(mut v, id, .Button, w, h, 0.0, .None, label, font, style_slot)
+        let own = v.decl.styles[style_slot.to_u64()]
+        let slot = if own.hint is .Some(_) { v.decl.intern_style(ui.engine.NO_SLOT, ui.Style { color: own.hint, ..own }) } else { style_slot }
+        put_id_styled(mut v, id, .Button, w, h, 0.0, .None, label, font, slot)
     } else {
         put_id_styled(mut v, id, .Button, w, h, 0.0, .None, text, font, style_slot)
     }

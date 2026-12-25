@@ -1,0 +1,327 @@
+/// The gallery's threads: some ask the sites for their lists and who is signed in, one for what the user opens, some fetch covers
+/// and a chapter's pages, one puts those in order, and one signs in to a site. Each has a way to the sites of its own.
+namespace work
+
+/// What the window asks of the gallery.
+pub enum Want {
+    /// The page of a list that `next` starts: the site's catalog, or its search for `query` without one.
+    List { key: str, site: sites.Site, catalog: Option<sites.Catalog>, query: str, next: Option<str> }
+    Account(sites.Site)
+    Cover { series: str, url: str }
+    Series(str)
+    /// The chapter at an address, whose project is among those in `library`.
+    Read { url: str, library: str }
+    SignIn(sites.Site)
+    SignOut(sites.Site)
+}
+/// What it tells the window.
+pub enum Shown {
+    /// None of a list that failed.
+    Listed { key: str, first: bool, page: Option<sites.Listing> }
+    Account { site: sites.Site, who: Option<Option<str>>, reason: str }
+    /// A cover's middle, `COVER_W` × `COVER_H` RGBA pixels; none of one that can't be had.
+    Cover { url: str, pixels: Option<Vec<u8>> }
+    Opened { url: str, series: Option<sites.Series>, reason: str }
+    Read { reading: Option<Reading>, reason: str }
+    /// The chapter's next page, one file of it.
+    Page { turn: u64, bytes: Vec<u8> }
+    /// How many of the site's images came, and why no more do.
+    Loading { turn: u64, loaded: u64, total: u64, reason: str }
+    /// The sign-in's window is closed, or the site is signed out of.
+    Signed { site: sites.Site, reason: str }
+}
+/// A chapter to read: its project's name, how its pages turn, and the pages, none when the project is there already. Once a
+/// chapter has one, its pages belong to the user.
+pub struct Reading { pub name: str, pub way: Option<sites.Way>, pub first: Option<sites.Side>, pub sheets: Option<Vec<sites.Sheet>> }
+
+pub const COVER_W: u64 = 240
+pub const COVER_H: u64 = 320
+/// The most images of a chapter asked for before the next one that's placed.
+priv const AHEAD: u64 = 8
+
+@derive(Copy, Eq) pub enum Hand { Asks, Opens, Fetches, Places, Signs }
+/// How many threads each needs.
+pub const HANDS: [Hand; 21] = [Hand.Signs, Hand.Signs, Hand.Asks, Hand.Asks, Hand.Asks, Hand.Asks, Hand.Asks, Hand.Asks, Hand.Asks, Hand.Asks, Hand.Opens, Hand.Places, Hand.Signs, Hand.Fetches, Hand.Fetches, Hand.Fetches, Hand.Fetches, Hand.Fetches, Hand.Fetches, Hand.Fetches, Hand.Fetches]
+
+priv enum Fetch { Cover { series: str, url: str }, Sheet { turn: u64, index: u64, sheet: sites.Sheet } }
+priv struct Load { turn: u64, sheets: Vec<sites.Sheet>, strip: bool }
+
+pub struct Gallery {
+    priv vault: secrets.Vault
+    priv asks: std.sync.Channel<Want>
+    priv opens: std.sync.Channel<Want>
+    priv signs: std.sync.Channel<Want>
+    priv fetches: std.sync.Channel<Fetch>
+    priv loads: std.sync.Channel<Load>
+    /// The images that came, by the load and their places in it.
+    priv came: std.sync.Channel<(u64, u64, Result<Vec<u8>, str>)>
+    pub news: std.sync.Channel<Shown>
+    /// The load whose pages are wanted.
+    priv turn: std.sync.Atomic<u64>
+    /// The cookies of the sign-ins once they're read, and how often they changed.
+    priv jar: std.sync.Mutex<Option<Vec<sites.Cookie>>>
+    priv jars: std.sync.Atomic<u64>
+    /// Whether the user ever signed in to a site here, so others never wait on the credential store.
+    priv signed: std.sync.Atomic<bool>
+    /// How many sign-ins' windows are open, which close with ours.
+    pub signing: std.sync.Atomic<u32>
+    priv around: Around
+}
+/// `folder` is the settings'.
+pub fn Gallery.new(folder: str, signed: bool) -> Gallery needs { std.sys.Env } {
+    Gallery {
+        vault: secrets.Vault { folder: folder.clone() }, asks: std.sync.Channel.unbounded<Want>(), opens: std.sync.Channel.unbounded<Want>(), signs: std.sync.Channel.unbounded<Want>()
+        fetches: std.sync.Channel.unbounded<Fetch>(), loads: std.sync.Channel.unbounded<Load>(), came: std.sync.Channel.unbounded<(u64, u64, Result<Vec<u8>, str>)>(), news: std.sync.Channel.unbounded<Shown>()
+        turn: std.sync.Atomic.new<u64>(0), jar: std.sync.Mutex.new<Option<Vec<sites.Cookie>>>(.None), jars: std.sync.Atomic.new<u64>(1), signed: std.sync.Atomic.new<bool>(signed), signing: std.sync.Atomic.new<u32>(0), around: Around.here()
+    }
+}
+pub fn Gallery.want(g: Gallery, move w: Want) {
+    let to: view std.sync.Channel<Want> = match w {
+        .List { .. } | .Account(_) => g.asks
+        .Series(_) | .Read { .. } => g.opens
+        .SignIn(_) | .SignOut(_) => g.signs
+        .Cover { series, url } => {
+            let _ = g.fetches.send(.Cover { series: series.clone(), url: url.clone() })
+            return
+        }
+    }
+    let _ = to.send(move w)
+}
+/// Loads a chapter's pages, a webtoon's through its strip, in place of what was being loaded.
+pub fn Gallery.load(g: Gallery, sheets: Vec<sites.Sheet>, strip: bool) -> u64 {
+    g.stop()
+    let turn = g.turn.load(.SeqCst)
+    let _ = g.loads.send(Load { turn, sheets: sheets.clone(), strip })
+    turn
+}
+/// No more pages are wanted.
+pub fn Gallery.stop(g: Gallery) {
+    let _ = g.turn.fetch_add(1, .SeqCst)
+    let _ = g.came.send((0, 0, .Err("")))
+}
+pub fn Gallery.close(g: Gallery) {
+    g.stop()
+    g.asks.close()
+    g.opens.close()
+    g.signs.close()
+    g.fetches.close()
+    g.loads.close()
+    g.came.close()
+}
+pub fn Gallery.release(move g: Gallery) {
+    let Gallery { asks, opens, signs, fetches, loads, came, news, jar, .. } = move g
+    let _ = std.sync.Mutex.into_inner(move jar)
+    std.sync.Channel.release<Want>(move asks)
+    std.sync.Channel.release<Want>(move opens)
+    std.sync.Channel.release<Want>(move signs)
+    std.sync.Channel.release<Fetch>(move fetches)
+    std.sync.Channel.release<Load>(move loads)
+    std.sync.Channel.release<(u64, u64, Result<Vec<u8>, str>)>(move came)
+    std.sync.Channel.release<Shown>(move news)
+}
+fn Gallery.open(g: Gallery) -> bool { !g.loads.is_closed() }
+
+/// The cookies the sites get, read from the vault at first.
+fn Gallery.cookies(g: Gallery) -> Vec<sites.Cookie> needs { native.C, std.sys.Fs, std.sys.Random } {
+    if !g.signed.load(.SeqCst) { return [] }
+    g.jar.with { mut held =>
+        if held is .None {
+            let text: Option<Option<str>> = try g.vault.get(JAR)
+            held = .Some(if text is .Some(.Some(own)) { (try std.json.decode<Vec<sites.Cookie>>(own)).ok() ?? [] } else { [] })
+        }
+        held.clone() ?? []
+    }
+}
+/// What the vault calls them.
+priv const JAR: str = "gallery"
+/// Keeps other cookies from now on.
+fn Gallery.keep(g: Gallery, jar: Vec<sites.Cookie>) needs { native.C, std.sys.Fs, std.sys.Random } fails { secrets.Refused } {
+    if jar.len() == 0 { g.vault.remove(JAR)? } else { g.vault.set(JAR, std.json.encode(jar))? }
+    g.jar.with { mut held => held = .Some(jar.clone()) }
+    g.signed.store(jar.len() > 0, .SeqCst)
+    let _ = g.jars.fetch_add(1, .SeqCst)
+}
+
+/// Does what `hand` does until the gallery closes, and wakes the window for what it tells.
+pub fn Gallery.run(g: Gallery, hand: Hand, wake: () -> ()) needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    if hand is .Places { return g.place(wake) }
+    let w = sites.Web.open([])
+    let carried: u64 = 0
+    loop {
+        let fetch: Option<Fetch> = if hand is .Fetches { .Some(move (g.fetches.recv() ?? break)) } else { .None }
+        let want: Option<Want> = match hand { .Asks => .Some(move (g.asks.recv() ?? break)), .Opens => .Some(move (g.opens.recv() ?? break)), .Signs => .Some(move (g.signs.recv() ?? break)), _ => .None }
+        if !g.open() { break }
+        let jars = g.jars.load(.SeqCst)
+        if jars != carried {
+            w.carry(g.cookies())
+            carried = jars
+        }
+        if move want is .Some(own) {
+            let news = g.answer(w, own)
+            let _ = g.news.send(move news)
+            wake()
+        }
+        if move fetch is .Some(own) {
+            match move own {
+                .Cover { series, url } => {
+                    let pixels: Option<Vec<u8>> = try covered(w, series, url)
+                    let _ = g.news.send(.Cover { url, pixels })
+                    wake()
+                }
+                .Sheet { turn, index, sheet } => {
+                    let got: Result<Vec<u8>, str> = if turn != g.turn.load(.SeqCst) { .Err("") } else { try { .Ok(imports.srgb(w.page(sheet)?)?) } catch {
+                        sites.Missed { message } => .Err(message.clone())
+                        native.Failed { message, .. } => .Err(message.clone())
+                        e => .Err("$e")
+                    } }
+                    let _ = g.came.send((turn, index, move got))
+                }
+            }
+        }
+    }
+    w.close()
+}
+
+/// A cover's middle, as high to its width as the gallery shows it.
+priv fn covered(w: sites.Web, series: str, url: str) -> Vec<u8> needs { native.C, std.sys.Clock } fails { sites.Missed, scene.Error } {
+    let site = sites.of(series) ?? fail nobody(series)
+    let (width, height, data) = page.decoded(site.cover(w, url)?)?
+    let (wide, high) = (width.to_u64(), height.to_u64())
+    let (cw, ch) = if wide * COVER_H > high * COVER_W { (std.num.max(high * COVER_W / COVER_H, 1), high) } else { (wide, std.num.max(wide * COVER_H / COVER_W, 1)) }
+    let (left, top) = ((wide - cw) / 2, (high - ch) / 2)
+    let cut: Vec<u8> = Vec.with_capacity(cw * ch * 4)
+    for y in top..top + ch { cut.append_copy(data[(y * wide + left) * 4..(y * wide + left + cw) * 4].to_vec()) }
+    pix.resized_bytes(cut, 4, cw, ch, COVER_W, COVER_H, .Bilinear)
+}
+priv fn nobody(url: str) -> sites.Missed { sites.Missed { message: "no extension reads ${host(url)}" } }
+priv fn host(url: str) -> str { if (try std.url.parse(url)) is .Ok(u) { u.host.clone() } else { "" } }
+
+priv fn Gallery.answer(g: Gallery, w: sites.Web, want: Want) -> Shown needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    match want {
+        .List { key, site, catalog, query, next } => {
+            let page: Option<sites.Listing> = try { if catalog is .Some(c) { site.catalog(w, c, next)? } else { site.search(w, query, next)? } }.ok()
+            .Listed { key: key.clone(), first: next is .None, page }
+        }
+        .Account(site) => try { .Account { site, who: site.account(w)?, reason: "" } } catch { sites.Missed { message } => .Account { site, who: .None, reason: message.clone() } }
+        .Series(url) => try { .Opened { url: url.clone(), series: .Some((sites.of(url) ?? fail nobody(url)).series(w, url)?), reason: "" } } catch { sites.Missed { message } => .Opened { url: url.clone(), series: .None, reason: message.clone() } }
+        .Read { url, library } => try { .Read { reading: .Some(read(w, url, library)?), reason: "" } } catch { sites.Missed { message } => .Read { reading: .None, reason: message.clone() } }
+        .SignIn(site) => .Signed { site, reason: g.signs_in(site) }
+        .SignOut(site) => try {
+            if site.sign_in() is .Some(page) && (try std.url.parse(page)) is .Ok(u) {
+                let now = std.sys.Clock.wall().ns / 1_000_000_000
+                g.keep([c.clone() for c in g.cookies() if !c.goes_to(u, now)])?
+            }
+            .Signed { site, reason: "" }
+        } catch { secrets.Refused { message } => .Signed { site, reason: message.clone() } }
+        .Cover { url, .. } => .Cover { url: url.clone(), pixels: .None }
+    }
+}
+/// Has the user sign in, and says why that failed.
+priv fn Gallery.signs_in(g: Gallery, site: sites.Site) -> str needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let _ = g.signing.fetch_add(1, .SeqCst)
+    defer { let _ = g.signing.fetch_sub(1, .SeqCst) }
+    try {
+        let before = g.cookies()
+        let after = signed_in(g.around, site.sign_in() ?? return "", before, { => g.open() })? ?? return ""
+        // What another sign-in or a sign-out changed meanwhile stays.
+        for c in g.cookies() { if !before.any({ b => b.same(c) }) && !after.any({ a => a.same(c) }) { after.push(c.clone()) } }
+        if after != before { g.keep(after)? }
+        return ""
+    } catch {
+        native.Failed { message, .. } => return message.clone()
+        secrets.Refused { message } => return message.clone()
+    }
+}
+priv fn read(w: sites.Web, url: str, library: str) -> Reading needs { native.C, std.sys.Fs, std.sys.Clock } fails { sites.Missed } {
+    let site = sites.of(url) ?? fail nobody(url)
+    let chapter = site.chapter(w, url)?
+    let name = project_name(chapter.series, chapter.title, host(url))
+    let held = std.sys.Fs.exists("$library/$name.khr") ?? true
+    Reading { name, way: chapter.way, first: chapter.first, sheets: if held { .None } else { .Some(chapter.pages(w)?) } }
+}
+
+/// The most bytes of a series and title a project's name keeps, so its path stays under Windows' 260 characters.
+priv const TITLE: u64 = 150
+
+/// The project "‹series› ‹title› – ‹site›", made a file name on every system. The series is cut before the title, which tells
+/// its chapters apart.
+fn project_name(series: Option<str>, title: str, site: str) -> str {
+    let own = cut(title, TITLE)
+    let whole = sites.bare(if series is .Some(s) { "${cut(s, TITLE - own.len())} $own" } else { own })
+    file_name(if whole == "" { site.clone() } else { "$whole – $site" })
+}
+/// As much of `text` as fits `most` bytes in whole characters.
+priv fn cut(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let end = most
+    while !text.is_char_boundary(end) { end -= 1 }
+    text[..end].clone()
+}
+/// As https://docs.rs/sanitize-filename/0.6.0 makes a name for Windows.
+priv fn file_name(text: str) -> str {
+    let out = ""
+    // `"*/:<>?\|`
+    let refused: Vec<u32> = [0x22, 0x2a, 0x2f, 0x3a, 0x3c, 0x3e, 0x3f, 0x5c, 0x7c]
+    for c in text.chars() {
+        let code: u32 = c
+        if code >= 0x20 && !(code >= 0x80 && code < 0xa0) && !refused.contains(code) { out.push_char(c) }
+    }
+    if out.trim_matches(".") == "" { return "" }
+    let stem = out.split(".")[0].lower()
+    if stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" || stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem.byte(3) >= '0' && stem.byte(3) <= '9' { return "" }
+    while out.ends_with(".") || out.ends_with(" ") { out = out[..out.len() - 1].clone() }
+    cut(out, 255)
+}
+
+/// Gives a load's pages to the window in reading order, a few images asked for ahead.
+priv fn Gallery.place(g: Gallery, wake: () -> ()) needs { native.C } {
+    loop {
+        let load = move (g.loads.recv() ?? return)
+        let total = load.sheets.len()
+        let (loaded, sent): (u64, u64) = (0, 0)
+        let ahead: Map<u64, Result<Vec<u8>, str>> = Map.new()
+        let strip = imports.Strip.new()
+        let tell: (u64, str) = (0, "")
+        let _ = g.news.send(.Loading { turn: load.turn, loaded, total, reason: "" })
+        wake()
+        while loaded < total && load.turn == g.turn.load(.SeqCst) {
+            while sent < std.num.min(total, loaded + AHEAD) {
+                let _ = g.fetches.send(.Sheet { turn: load.turn, index: sent, sheet: load.sheets[sent].clone() })
+                sent += 1
+            }
+            let (turn, index, got) = move (g.came.recv() ?? return)
+            if turn != load.turn { continue }
+            let _ = ahead.replace(index, move got)
+            while move ahead.remove(loaded) is .Some(own) {
+                let reason = ""
+                match move own {
+                    .Ok(bytes) => try {
+                        let pages: Vec<Vec<u8>> = if load.strip { strip.push(bytes)? } else { [move bytes] }
+                        if load.strip && loaded + 1 == total { pages.append_move(strip.finish()?) }
+                        for page in move pages { let _ = g.news.send(.Page { turn, bytes: move page }) }
+                        loaded += 1
+                    } catch {
+                        native.Failed { message, .. } => reason = message.clone()
+                        e => reason = "$e"
+                    }
+                    .Err(why) => reason = move why
+                }
+                if reason != "" { reason = "failed to load page ${loaded + 1}: $reason" }
+                let _ = g.news.send(.Loading { turn, loaded, total, reason: reason.clone() })
+                wake()
+                if reason != "" {
+                    g.stop()
+                    break
+                }
+            }
+        }
+    }
+}
+/// Runs every thread of the gallery until it closes.
+pub fn Gallery.runs(g: Gallery, wake: () -> ()) needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
+    let taken = std.sync.Atomic.new<u64>(0)
+    scope {
+        let all = [fork { g.run(HANDS[taken.fetch_add(1, .SeqCst)], wake) } for _ in HANDS]
+        for one in move all { let _ = std.tasks.Task.join(move one) }
+    }
+}

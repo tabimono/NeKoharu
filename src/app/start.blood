@@ -3,16 +3,29 @@ namespace app
 
 fn start(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
-    v.col("start", ui.Box { w: .Fill, h: .Fill, align: .Center, style: v.style(ui.Style { bg: .Some(t.canvas), pad: ui.Insets.xy(40.0, 48.0) }) }) { mut v =>
+    v.col("start", ui.Box { w: .Fill, h: .Fill, align: .Center, style: v.style(ui.Style { bg: .Some(t.canvas), pad: ui.Insets.xy(40.0, 56.0) }) }) { mut v =>
         v.col("page", ui.Box { w: .Fill, h: .Fill, max_w: 880.0 }) { mut v =>
-            v.row("head", ui.Box { w: .Fill, h: .Hug, align: .End }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Start, gap: 8.0 }) { mut v =>
                 v.col("about", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                     v.text("title", s.words.t("start.title"), ink(mut v, t.fg, semibold(24.0)))
                     v.text("about", s.words.t("start.description"), ink(mut v, t.muted, font(12.0)))
                 }
+                v.row("views", ui.Box { w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.all(2.0), style: v.style(ui.Style { bg: .Some(t.canvas), border_w: 1.0, border: .Some(t.input), radius: 8.0 }) }) { mut v =>
+                    for (key, i, on) in [("start.projectList", Icon.Folder, false), ("gallery.title", Icon.Library, true)] {
+                        let picked = on == s.chosen.gallery
+                        let color = if picked { t.on_primary } else { t.muted }
+                        v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: if picked { .Some(t.primary) } else { .None }, hover_bg: .Some(if picked { t.primary } else { t.hover() }) }) }) { mut v =>
+                            v.on_click(.Gallery(.Open(on)))
+                            v.describe(if picked { ui.CHECKED } else { 0 }, s.words.t(key))
+                            icon(mut v, "icon", i, 12.0, color)
+                            v.text("label", s.words.t(key), ink(mut v, color, medium(10.0)))
+                        }
+                    }
+                }
                 icon_button(mut v, t, "settings", .Settings, s.words.t("menu.settings"), 32.0, false, t.muted, .Settings(.Some(.Appearance)))
             }
             v.spacer("gap", .Fill, .Fixed { pt: 28.0 })
+            if s.chosen.gallery { return s.gallery(mut v) }
             let frame = v.style(ui.Style { bg: .Some(t.panel), border_w: 1.0, border: .Some(t.border), radius: 16.0, clip_children: true })
             v.row("panel", ui.Box { w: .Fill, h: .Fill, style: frame }) { mut v =>
                 s.new_project(mut v)
@@ -37,11 +50,18 @@ priv fn State.new_project(s: State, mut v: ui.View<Msg>) {
         let label = s.words.t("start.projectName")
         v.text("label", label, ink(mut v, t.fg, medium(10.0)))
         v.spacer("d", .Fill, .Fixed { pt: 8.0 })
-        let field = v.style(ui.Style { bg: .Some(t.canvas), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), radius: 8.0, color: .Some(t.fg), caret_ink: .Some(t.fg), font: font(12.0), pad: ui.Insets.xy(10.0, 10.0) })
-        v.field("name", label, s.name, ui.FieldSpec { h: .Fixed { pt: 36.0 }, style: field }) { move text => .Named(text) }
+        let field = v.style(ui.Style { bg: .Some(t.canvas), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), radius: 8.0, color: .Some(t.fg), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(12.0), pad: ui.Insets.xy(10.0, 10.0) })
+        v.field("name", s.words.t("start.projectNamePlaceholder"), s.name, ui.FieldSpec { h: .Fixed { pt: 36.0 }, style: field }) { move text => .Named(text) }
         v.on_key(.Enter, ui.Mods {}, .Create)
         v.spacer("e", .Fill, .Fixed { pt: 10.0 })
-        button(mut v, t, "create", s.words.t("start.create"), is_file_name(s.name), false, .Fill, .Create)
+        let ready = is_file_name(s.name)
+        let filled = v.style(ui.Style { radius: 8.0, bg: .Some(t.primary), hover_bg: .Some(if ready { ui.Color.over_srgb(t.primary, t.fg, 0.1) } else { t.primary }), opacity: if ready { 1.0 } else { 0.5 } })
+        v.row("create", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, gap: 6.0, style: filled }) { mut v =>
+            v.on_click(.Create)
+            v.describe(if ready { 0 } else { ui.DISABLED }, s.words.t("start.create"))
+            icon(mut v, "icon", .Plus, 14.0, t.on_primary)
+            v.text("label", s.words.t("start.create"), ink(mut v, t.on_primary, medium(11.0)))
+        }
         v.spacer("f", .Fill, .Fill)
         paragraph(mut v, "hint", s.words.t("start.storageHint"), 10.0, t.muted, 250.0, .Start)
     }
@@ -70,23 +90,37 @@ priv fn State.projects(s: State, mut v: ui.View<Msg>) {
     v.col("projects", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
             v.text("title", s.words.t("start.yourProjects"), ink(mut v, t.fg, semibold(12.0)))
-            v.text("count", "${s.names.len()}", ink(mut v, t.muted, font(10.0)))
+            v.col("count", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(8.0, 2.0), style: v.style(ui.Style { bg: .Some(t.well), radius: 8.0 }) }) { mut v => v.text("number", "${s.names.len()}", ink(mut v, t.muted, font(9.0))) }
+            if s.names.len() > 0 {
+                v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+                v.row("search", ui.Box { w: .Fixed { pt: 192.0 }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0, pad: ui.Insets { left: 8.0, right: 2.0 }, style: v.style(ui.Style { bg: .Some(t.well), radius: 6.0 }) }) { mut v =>
+                    icon(mut v, "icon", .Search, 12.0, t.muted)
+                    let field = v.style(ui.Style { bg: .Some(t.well), hover_bg: .Some(t.well), color: .Some(t.fg), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(11.0), pad: ui.Insets.xy(2.0, 6.0) })
+                    v.field("query", s.words.t("start.search"), s.sought, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: field }) { move text => .Projects(text) }
+                    if s.sought != "" { icon_button(mut v, t, "clear", .X, s.words.t("common.clearSearch"), 24.0, false, t.muted, .Projects("")) }
+                }
+            }
         }
         rule(mut v, t, "rule", false)
-        if s.names.len() == 0 {
-            v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
-                v.text("title", s.words.t("start.emptyTitle"), ink(mut v, t.fg, medium(12.0)))
-                v.text("about", s.words.t("start.emptyDescription"), ink(mut v, t.muted, font(10.0)))
+        let sought = s.sought.trim().lower()
+        let found = [name.clone() for name in s.names if name.lower().contains(sought)]
+        if found.len() == 0 {
+            // As far up as the head is high, so it's in the middle of the whole panel.
+            v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { bottom: 56.0 } }) { mut v =>
+                if s.names.len() > 0 { v.text("none", s.words.t("start.noResults"), ink(mut v, t.muted, font(11.0))) } else { empty(mut v, t, .Folder, s.words.t("start.emptyTitle"), s.words.t("start.emptyDescription")) }
             }
             return
         }
         v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets.all(8.0) }) { mut v =>
-            for name in s.names {
+            for name in found {
                 v.row(name, ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, align: .Center, gap: 12.0, pad: ui.Insets { left: 12.0, right: 10.0 }, style: v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
                     v.on_click(.Open(s.library.path(name)))
                     v.col("badge", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, pad: ui.Insets.all(8.0), style: v.style(ui.Style { bg: .Some(t.accent), radius: 8.0 }) }) { mut v => icon(mut v, "icon", .Folder, 16.0, t.on_accent) }
-                    v.text_box("name", name, .Fill, .Hug, ink(mut v, t.fg, medium(12.0)))
-                    icon_button(mut v, t, "delete", .Trash2, s.words.with("start.deleteLabel", "name", name), 28.0, false, t.muted, .Doom(.Some(name.clone())))
+                    v.col("about", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        v.text_box("name", name, .Fill, .Fixed { pt: 16.0 }, ink(mut v, t.fg, medium(11.0)))
+                        v.text("kind", s.words.t("start.projectKind"), ink(mut v, t.muted, font(9.0)))
+                    }
+                    if v.hover_within(v.scope_id()) { icon_button(mut v, t, "delete", .Trash2, s.words.with("start.deleteLabel", "name", name), 28.0, false, t.muted, .Doom(.Some(name.clone()))) }
                 }
             }
         }

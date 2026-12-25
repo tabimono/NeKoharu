@@ -18,6 +18,8 @@ Package {
         Dep { name: "pipeline", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "pix" },
         Dep { name: "runtime", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env] },
+        Dep { name: "secrets", allow_ffi: true, caps: [.Fs, .Random] },
+        Dep { name: "sites", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "scene", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
     ]
 }

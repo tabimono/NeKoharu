@@ -1,0 +1,90 @@
+/// Signing in to a site: its own page in a window of the user's Chrome, Chromium or Edge, in a profile made for it and gone
+/// after, over https://chromedevtools.github.io/devtools-protocol/tot/, which gives the cookies the gallery reads with.
+namespace work
+
+/// What browsers that can are called, the first found opens.
+priv const BROWSERS: [str; 8] = ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "microsoft-edge-stable", "microsoft-edge", "brave", "brave-browser"]
+
+/// Where to find a browser and make its profile, read from the environment.
+struct Around { path: str, temporary: str }
+fn Around.here() -> Around needs { std.sys.Env } { Around { path: std.sys.Env.var("PATH") ?? "", temporary: std.sys.temp_dir() } }
+
+priv fn Around.browser(a: Around) -> Option<str> needs { std.sys.Fs } {
+    for name in BROWSERS { for folder in a.path.split(":") { if folder != "" && (std.sys.Fs.exists("$folder/$name") ?? false) { return .Some("$folder/$name") } } }
+    .None
+}
+
+/// A cookie as the browser tells it: `expires` in seconds since 1970, or -1 with the browser's end.
+@derive(std.Json) priv struct Crumb { name: str, value: str, domain: str, path: str, expires: f64 = -1.0, secure: bool = false }
+/// The same as it's given to one.
+@derive(std.Json) priv struct Given { name: str, value: str, domain: str, path: str, secure: bool, @std.Json(omit_empty: true) expires: Option<f64> = .None }
+@derive(std.Json) priv struct Crumbs { cookies: Vec<Crumb> = [] }
+@derive(std.Json) priv struct Reply { id: u64 = 0, result: Crumbs = Crumbs {} }
+@derive(std.Json) priv struct Browser { webSocketDebuggerUrl: str }
+@derive(std.Json) priv struct Page { r#type: str, webSocketDebuggerUrl: str = "" }
+
+/// Asks the browser, or one of its pages, and gives the cookies it answers with, if any.
+priv fn ask(s: native.Socket, method: str, params: str) -> Vec<sites.Cookie> needs { native.C } fails { native.Failed } {
+    if !s.say("{\"id\":1,\"method\":\"$method\",\"params\":$params}") { fail native.Failed { code: 1, message: "the browser is gone" } }
+    loop {
+        let text = s.hear(10_000)?
+        if text == "" { fail native.Failed { code: 1, message: "the browser doesn't answer" } }
+        let r: Option<Reply> = try std.json.decode<Reply>(text)
+        if r is .Some(own) && own.id == 1 {
+            return [sites.Cookie { name: c.name.clone(), value: c.value.clone(), domain: c.domain.clone(), path: c.path.clone(), secure: c.secure, until: if c.expires < 0.0 { .None } else { .Some(c.expires.to_i64()) } } for c in own.result.cookies]
+        }
+    }
+}
+
+/// What the browser serves at `url` once it listens; empty when it never does.
+priv fn told(net: native.Net, url: str) -> str needs { native.C } {
+    let q = net.get(url, [], 2_000)
+    while q.progress() == .Running { net.wait(100) }
+    defer q.end()
+    if q.progress() == .Done && q.status() == 200 { std.text.from_utf8_lossy(q.take()) } else { "" }
+}
+
+/// Opens `page` for the user to sign in on, and gives every cookie of the browser at the time they closed it; `jar` is what it
+/// starts with. None when the gallery closed first.
+fn signed_in(a: Around, page: str, jar: Vec<sites.Cookie>, open: () -> bool) -> Option<Vec<sites.Cookie>> needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { native.Failed } {
+    let program = a.browser() ?? fail native.Failed { code: 1, message: "signing in needs Chrome, Chromium or Edge installed" }
+    let r = std.sys.Random.bytes(10) catch { _ => fail native.Failed { code: 1, message: "no random numbers" } }
+    let profile = "${a.temporary}/koharu-sign-in-${std.text.join(["$b" for b in r[2..].to_vec()], "")}"
+    // A port it picks itself, or a pipe, makes the browser tell pages it's automated.
+    let port = 20_000 + (r[0].to_u32() * 256 + r[1].to_u32()) % 40_000
+    std.sys.Fs.make_dir_all(profile) catch { std.sys.IoError { kind, .. } => fail native.Failed { code: 1, message: "$profile: $kind" } }
+    defer { let _ = try std.sys.Fs.remove_tree(profile) }
+    let command = std.sys.argv_command([program.clone(), "--user-data-dir=$profile", "--remote-debugging-port=$port", "--app=about:blank", "--window-size=480,720", "--no-first-run", "--no-default-browser-check", "--disable-background-mode", "--password-store=basic", "--disable-sync"])
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, ..std.sys.SpawnOptions.piped() }) catch { e => fail native.Failed { code: 1, message: "$program: ${e.kind}" } }
+    defer child.abort()
+    let net = native.Net.open()
+    defer net.close()
+    let found: Option<Browser> = .None
+    let from = std.sys.Clock.now()
+    while found is .None {
+        if !open() { return .None }
+        if std.sys.Clock.now() - from > 30_000_000_000 { fail native.Failed { code: 1, message: "$program doesn't open" } }
+        std.sys.Clock.sleep(std.time.millis(100))
+        found = try std.json.decode<Browser>(told(net, "http://127.0.0.1:$port/json/version"))
+    }
+    let browser = native.Socket.open(if found is .Some(b) { b.webSocketDebuggerUrl.clone() } else { "" })?
+    defer browser.close()
+    let given: Vec<Given> = [Given { name: c.name.clone(), value: c.value.clone(), domain: c.domain.clone(), path: c.path.clone(), secure: c.secure, expires: if c.until is .Some(t) { .Some(t.to_f64()) } else { .None } } for c in jar]
+    if given.len() > 0 { let _ = ask(browser, "Storage.setCookies", "{\"cookies\":${std.json.encode(given)}}")? }
+    let pages: Vec<Page> = (try std.json.decode<Vec<Page>>(told(net, "http://127.0.0.1:$port/json/list"))).ok() ?? []
+    for p in pages {
+        if p.r#type != "page" { continue }
+        let own = native.Socket.open(p.webSocketDebuggerUrl)?
+        defer own.close()
+        let _ = ask(own, "Page.navigate", "{\"url\":${std.json.encode(page)}}")?
+        break
+    }
+    let last = jar.clone()
+    // The browser ends with its last window, and what it answered before is what the user left.
+    loop {
+        if !open() { return .None }
+        last = ask(browser, "Storage.getCookies", "{}") catch { _ => break }
+        std.sys.Clock.sleep(std.time.millis(400))
+    }
+    .Some(last)
+}

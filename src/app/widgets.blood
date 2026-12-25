@@ -18,14 +18,14 @@ fn icon_button(mut v: ui.View<Msg>, t: Theme, key: str, i: Icon, label: str, siz
     }
 }
 
-/// A filled button.
+/// A button that stands out, or destroys.
 fn button(mut v: ui.View<Msg>, t: Theme, key: str, label: str, enabled: bool, danger: bool, w: ui.Sizing, move msg: Msg) {
-    let fill = if danger { t.danger } else { t.primary }
+    let (fill, over) = if danger { (t.faint_danger(false), t.faint_danger(true)) } else { (t.primary, ui.Color.over_srgb(t.primary, t.fg, 0.1)) }
     let style = v.style(ui.Style {
         radius: 8.0, pad: ui.Insets.xy(14.0, 0.0), opacity: if enabled { 1.0 } else { 0.5 }
-        bg: .Some(fill), hover_bg: .Some(if enabled { ui.Color.over_srgb(fill, t.fg, 0.1) } else { fill })
+        bg: .Some(fill), hover_bg: .Some(if enabled { over } else { fill })
     })
-    pressable(mut v, key, label, w, 34.0, style, ink(mut v, t.on_primary, medium(12.0)), move msg)
+    pressable(mut v, key, label, w, 34.0, style, ink(mut v, if danger { t.danger } else { t.on_primary }, medium(12.0)), move msg)
 }
 
 /// A quiet button.

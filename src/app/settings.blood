@@ -1,11 +1,11 @@
 /// The settings, in the editor's place while they're open.
 namespace app
 
-@derive(Copy, Eq) enum Tab { Appearance, Canvas, Keyboard, Hardware, Pipeline, Providers, Typesetting }
+@derive(Copy, Eq) enum Tab { Appearance, Canvas, Keyboard, Hardware, Pipeline, Providers, Typesetting, Gallery }
 /// A setting that's a number.
 @derive(Copy, Eq) enum Number { Dilation, Text, Onomatopoeia, Window, Gridline, Subdivisions, Brush, Tolerance }
 
-priv const TABS: [(Tab, str, Icon); 7] = [(Tab.Appearance, "appearance", Icon.Palette), (Tab.Canvas, "canvas", Icon.Pencil), (Tab.Keyboard, "keyboard", Icon.Keyboard), (Tab.Hardware, "hardware", Icon.Gpu), (Tab.Pipeline, "pipeline", Icon.Cpu), (Tab.Providers, "providers", Icon.KeyRound), (Tab.Typesetting, "typesetting", Icon.Type)]
+priv const TABS: [(Tab, str, Icon); 8] = [(Tab.Appearance, "appearance", Icon.Palette), (Tab.Canvas, "canvas", Icon.Pencil), (Tab.Keyboard, "keyboard", Icon.Keyboard), (Tab.Hardware, "hardware", Icon.Gpu), (Tab.Pipeline, "pipeline", Icon.Cpu), (Tab.Providers, "providers", Icon.KeyRound), (Tab.Typesetting, "typesetting", Icon.Type), (Tab.Gallery, "gallery", Icon.Library)]
 priv const NAV: f32 = 256.0
 /// How long the settings wait for the next change before they're written.
 priv const SETTLE: std.time.Duration = std.time.millis(260)
@@ -37,6 +37,7 @@ fn State.on_settings(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.C
             if tab is .None { s.store(lanes) }
             if s.settings_at is .None && tab is .Some(_) { s.relist(lanes) }
             if tab is .Some(.Providers) { s.request(lanes, .Providers, .Providers) }
+            if tab is .Some(.Gallery) { s.ask_accounts() }
             if tab is .Some(.Hardware) { s.await_of(lanes, .Hardware, 1) }
             if tab is .Some(.Typesetting) && s.fonts.len() == 0 && !s.listing {
                 s.listing = true
@@ -189,7 +190,7 @@ fn State.settings_page(s: State, mut v: ui.View<Msg>, tab: Tab) needs { native.C
                             v.text("title", s.words.t("settings.$key.title"), ink(mut v, t.fg, semibold(20.0)))
                             v.text_box("text", s.words.t("settings.$key.description"), .Fill, .Hug, ink(mut v, t.muted, font(12.0)))
                         }
-                        match tab { .Appearance => s.appearance(mut v), .Canvas => s.around(mut v), .Keyboard => s.keyboard(mut v), .Pipeline => s.stages(mut v), .Providers => s.providers(mut v), .Hardware => s.hardware(mut v), .Typesetting => s.typesetting(mut v) }
+                        match tab { .Appearance => s.appearance(mut v), .Canvas => s.around(mut v), .Keyboard => s.keyboard(mut v), .Pipeline => s.stages(mut v), .Providers => s.providers(mut v), .Hardware => s.hardware(mut v), .Gallery => s.site_accounts(mut v), .Typesetting => s.typesetting(mut v) }
                     }
                 }
             }
@@ -273,7 +274,7 @@ fn State.number_field(s: State, mut v: ui.View<Msg>, n: Number, key: str, width:
     let t = s.theme
     v.col(key, ui.Box { w: .Fixed { pt: width }, h: .Hug, gap: 4.0 }) { mut v =>
         v.text_box("name", s.words.t(key), .Fill, .Hug, ink(mut v, t.muted, font(10.0)))
-        let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), radius: 8.0, color: .Some(if s.written(n) == "" { t.muted } else { t.fg }), caret_ink: .Some(t.fg), font: font(12.0), pad: ui.Insets.xy(10.0, 7.0) })
+        let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), radius: 8.0, color: .Some(if s.written(n) == "" { t.muted } else { t.fg }), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(12.0), pad: ui.Insets.xy(10.0, 7.0) })
         v.field("value", if n is .Window { "" } else { s.words.t("model.default") }, s.written(n), ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: field }) { move text => .Number { which: n, text } }
         v.on_key(.Up, ui.Mods {}, .Step { which: n, by: 1.0 })
         v.on_key(.Down, ui.Mods {}, .Step { which: n, by: -1.0 })

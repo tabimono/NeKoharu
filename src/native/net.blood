@@ -61,6 +61,18 @@ pub fn Request.end(q: Request) needs { C } { C.net_end(q.handle) }
 
 fn bytes_of(res: i64) -> Vec<u8> needs { C } { if (try taken(res)).ok() is .Some(r) { r.bytes.clone() } else { [] } }
 
+/// A WebSocket to a program on this machine.
+@derive(Copy) pub struct Socket { priv handle: i64 }
+pub fn Socket.open(url: str) -> Socket needs { C } fails { Failed } {
+    let r = taken(C.ws_open(url))?
+    Socket { handle: r.i64() }
+}
+/// Sends a text, and says whether it went.
+pub fn Socket.say(s: Socket, text: str) -> bool needs { C } { C.ws_say(s.handle, text) != 0 }
+/// The next text that comes, empty when none does within `ms`; it fails once the other side is gone.
+pub fn Socket.hear(s: Socket, ms: i32) -> str needs { C } fails { Failed } { std.text.from_utf8_lossy(taken(C.ws_hear(s.handle, ms))?.bytes) }
+pub fn Socket.close(s: Socket) needs { C } { C.ws_close(s.handle) }
+
 /// What AES-128-GCM sealed with its tag at the end, under an IV of any length.
 pub fn gcm_open(key: [u8], iv: [u8], aad: [u8], sealed: [u8]) -> Vec<u8> needs { C } fails { Failed } { taken(C.gcm_open(key, iv, aad, sealed))?.bytes.clone() }
 

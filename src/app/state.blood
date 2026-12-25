@@ -118,6 +118,12 @@ enum Msg {
     Show(Panel)
     Told(ToldMsg)
     Chat(ChatMsg)
+    Gallery(GalleryMsg)
+    Reader(ReadMsg)
+    /// The gallery's threads told something.
+    Browsed
+    /// What's searched for among the projects.
+    Projects(str)
     /// The agent's run told something.
     Spoke
     Seek(SeekMsg)
@@ -152,6 +158,8 @@ struct Project {
     name: str
     session: scene.Session
     page: Option<scene.Id>
+    /// The page the reader shows beside it, and whether that's on its left.
+    facing: Option<(scene.Id, bool)> = .None
     /// The pages picked in the rail, and the one a range is picked from.
     chosen: Vec<scene.Id> = []
     anchor: Option<u64> = .None
@@ -323,6 +331,10 @@ struct State {
     lit: Option<u64> = .None
     areas: Vec<Area> = []
     chat: Chat = Chat {}
+    browse: Browse = Browse {}
+    reading: Reading = Reading {}
+    /// What's searched for among the projects.
+    sought: str = ""
     /// The agent's settings, and as the file has them.
     speaks: AgentConfig = AgentConfig {}
     spoken: AgentConfig = AgentConfig {}
@@ -397,6 +409,7 @@ fn on(mut s: State, lanes: work.Lanes, move msg: Msg, move c: ui.Cmds<Msg>) -> u
         std.sys.IoError { .. } => s.fail(s.words.t("errors.title"))
         e => s.fail("$e")
     }
+    s.browsing()
     s.build()
     s.follow()
     let _ = try s.retype()
@@ -537,6 +550,9 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
         .Show(panel) => s.to_panel(panel)
         .Told(msg) => s.on_told(lanes, move msg, mut c)?
         .Chat(msg) => s.on_chat(lanes, move msg, mut c)?
+        .Gallery(msg) => s.on_gallery(move msg)
+        .Projects(text) => s.sought = text
+        .Reader(msg) => s.on_reader(msg, mut c)?
         .Seek(msg) => s.on_seek(move msg, mut c)?
         .Shift(to) => s.history = to
         .GoTo(step) => {
@@ -582,7 +598,7 @@ fn State.choose(mut s: State, index: u64, add: bool, range: bool) {
     s.go(id)
 }
 /// Shows the page `id`.
-priv fn State.go(mut s: State, id: scene.Id) {
+fn State.go(mut s: State, id: scene.Id) {
     if s.open[0].page == .Some(id) { return }
     if s.open[0].session.project.page(id) is .Some(p) {
         let size = p.size
@@ -593,12 +609,15 @@ priv fn State.go(mut s: State, id: scene.Id) {
     s.open[0].canvas.cancel()
 }
 
-priv fn State.show(mut s: State, lanes: work.Lanes, name: str, move session: scene.Session, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, native.Sd, native.C } {
+fn State.show(mut s: State, lanes: work.Lanes, name: str, move session: scene.Session, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, native.Sd, native.C } {
     s.leave(lanes)
     let first = first_page(session.project)
     let project = Project { name: name.clone(), session: move session, page: first }
     if first is .Some(id) && project.session.project.page(id) is .Some(p) { project.canvas.view.show(p.size) }
     s.open.push(move project)
+    s.sought = ""
+    s.reading = Reading {}
+    s.leave_gallery()
     s.failure = ""
     if s.offered.len() == 0 && s.asking == 0 { s.relist(lanes) }
     c.focus(canvas_id())
@@ -609,6 +628,8 @@ priv fn State.show(mut s: State, lanes: work.Lanes, name: str, move session: sce
 priv fn State.leave(mut s: State, lanes: work.Lanes) needs { std.sys.Clock, native.Sd, native.C } {
     s.stop(lanes)
     s.new_chat(lanes)
+    s.browse.loading = .None
+    s.browse.unload = true
     s.runs.all.clear()
     s.choice = .None
     s.actions = .None
@@ -683,7 +704,10 @@ priv fn every(layers: Vec<scene.Layer>, mut out: Vec<scene.Id>) {
 /// The project changed: a page undo took away gives its place to another, and the rail's picture is drawn again.
 fn State.touched(mut s: State, mut c: ui.Cmds<Msg>) {
     let held = s.open[0].page is .Some(id) && s.open[0].session.project.page(id) is .Some(_)
-    if !held { s.open[0].page = first_page(s.open[0].session.project) }
+    if !held {
+        s.open[0].page = .None
+        if first_page(s.open[0].session.project) is .Some(id) { s.go(id) }
+    }
     let order = s.open[0].session.project.order.clone()
     s.open[0].chosen.retain { x => order.contains(x) }
     if s.open[0].page is .Some(id) { s.stale(id) }
@@ -706,18 +730,27 @@ priv fn State.next_thumb(mut s: State, mut c: ui.Cmds<Msg>) needs { std.sys.Cloc
 /// Builds the page again after a change, so the panels and presses see it as it is.
 fn State.build(mut s: State) needs { native.C } {
     if s.open.len() == 0 || s.renderer.len() == 0 { return }
+    s.spread_out()
     let .Some(id) = s.open[0].page else {
         s.open[0].canvas.frame.clear()
         s.open[0].canvas.controls.clear()
         return
     }
-    if s.open[0].canvas.frame.len() > 0 && s.open[0].canvas.frame[0].page == id && s.open[0].canvas.frame[0].revision == s.open[0].session.revision { return }
+    s.open[0].canvas.reading = s.reading.on
+    let revision = s.open[0].session.revision
+    let paired = if s.open[0].facing is .Some((other, left)) { s.open[0].canvas.facing.len() > 0 && s.open[0].canvas.facing[0].0.page == other && s.open[0].canvas.facing[0].0.revision == revision && s.open[0].canvas.facing[0].1 == left } else { s.open[0].canvas.facing.len() == 0 }
+    if paired && s.open[0].canvas.frame.len() > 0 && s.open[0].canvas.frame[0].page == id && s.open[0].canvas.frame[0].revision == revision { return }
     try {
         let frame = s.renderer[0].frame(s.open[0].session, id)?
         if s.open[0].session.project.page(id) is .Some(on) { s.open[0].canvas.show(s.renderer[0], move frame, on) }
         if s.open[0].canvas.typing.len() > 0 && s.open[0].canvas.typing[0].layer is .Some(own) && s.lettered_as(own) is .Some(text) {
             let meta = s.open[0].session.project.meta.clone()
             s.open[0].canvas.typing[0].rebase(mut s.renderer[0].library, meta, text)?
+        }
+        // After the page itself, so building it keeps what the page draws.
+        if s.open[0].facing is .Some((other, left)) {
+            let beside = s.renderer[0].frame(s.open[0].session, other)?
+            s.open[0].canvas.face([(move beside, left)])
         }
     } catch {
         native.Failed { message, .. } => s.fail(message)

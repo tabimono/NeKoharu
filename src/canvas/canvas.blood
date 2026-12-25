@@ -66,6 +66,9 @@ pub struct Canvas {
     gesture: Gesture = .None
     /// Counts the gesture's steps, for what's drawn to follow.
     step: u64 = 0
+    /// It's only read: the page shows as it is, with the one facing it and whether that's on its left, if any. It takes no input.
+    pub reading: bool = false
+    pub facing: Vec<(page.Frame, bool)> = []
     /// The rulers' numbers laid out.
     marks: Map<i64, page.Layout> = Map.new()
     /// The colour they're laid out in.
@@ -97,10 +100,18 @@ pub fn Canvas.show(mut c: Canvas, r: page.Renderer, move frame: page.Frame, on: 
     c.texts = on.story()
     c.shapes.clear()
     for x in c.controls { if !x.locked && on.layer(x.layer) is .Some(layer) && Shape.of(layer) is .Some(shape) { c.shapes.push(shape) } }
-    if c.view.page != on.size { c.view.show(on.size) }
     c.selection.retain { x => holds(on.layers, x) }
     if c.hover is .Some(id) && c.control(id) is .None { c.hover = .None }
     c.frame = [move frame]
+    c.face([])
+}
+
+/// Shows `facing` beside the page, or none.
+pub fn Canvas.face(mut c: Canvas, move facing: Vec<(page.Frame, bool)>) {
+    c.facing = move facing
+    let size = c.frame[0].size
+    for (own, _) in c.facing { size = scene.Size { width: size.width + own.size.width, height: std.num.max(size.height, own.size.height) } }
+    if c.view.page != size { c.view.show(size) }
 }
 priv fn Canvas.parted(mut c: Canvas, layers: Vec<scene.Layer>) {
     for layer in layers {

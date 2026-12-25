@@ -44,6 +44,9 @@ fn Theme.thin(t: Theme, color: ui.Color, alpha: f32) -> ui.Color {
 /// The text colour, faint, as hovered things are tinted.
 fn Theme.hover(t: Theme) -> ui.Color { t.thin(t.fg, 0.06) }
 
+/// What a button that destroys is filled with.
+fn Theme.faint_danger(t: Theme, over: bool) -> ui.Color { ui.Color.over_srgb(t.panel, t.danger, (if t.dark { 0.2 } else { 0.1 }) + if over { 0.1 } else { 0.0 }) }
+
 /// What a field to fill in is filled with.
 fn Theme.field(t: Theme) -> ui.Color { if t.dark { ui.Color.over_srgb(t.panel, t.input, 0.3) } else { t.panel } }
 

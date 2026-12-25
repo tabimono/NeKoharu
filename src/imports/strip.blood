@@ -1,4 +1,4 @@
-/// A webtoon's episode in one image, cut into pages at its gutters. Follows SmartStitch's pixel comparison:
+/// A webtoon's strip, from a chapter's images joined or an episode in one image, cut into pages at its gutters. Follows SmartStitch's pixel comparison:
 /// https://github.com/MechTechnology/SmartStitch/blob/8a80e75ceb22f97acb6e85533d2c2817f84add89/core/detectors/pixel_comparison.py
 namespace imports
 
@@ -18,18 +18,60 @@ fn long(width: u32, height: u32) -> bool { height.to_u64() > REACH && height / 5
 
 /// The regions of a strip of RGBA rows that its pages show, top to bottom.
 fn regions(width: u32, data: Vec<u8>) -> Vec<scene.Rect> {
-    let row = width.to_u64() * 4
-    let flat: Vec<bool> = [is_flat(data, y * row, width.to_u64()) for y in 0..data.len() / row]
+    let flat = flats(width, data)
     let out: Vec<scene.Rect> = []
     let top: u64 = 0
     while top < flat.len() {
-        let height = next(flat, top)
+        let height = next(flat, [], top)
         out.push(scene.Rect { x: 0, y: top.to_i32(), width, height: height.to_u32() })
         top += height
     }
     out
 }
 
+/// A webtoon's chapter, whose site slices its strip at a fixed height, often through a balloon: its images joined again, and
+/// cut into pages at the gutters.
+pub struct Strip {
+    priv width: u32 = 0
+    /// What isn't cut yet: RGBA rows, whether each is flat, and the rows the site's images after the first start at.
+    priv data: Vec<u8> = []
+    priv flat: Vec<bool> = []
+    priv seams: Vec<u64> = []
+}
+pub fn Strip.new() -> Strip { Strip {} }
+/// Adds the strip's next image, and gives the pages that finishes. One of another width ends the strip before it, as pages are
+/// never resized.
+pub fn Strip.push(mut s: Strip, image: Vec<u8>) -> Vec<Vec<u8>> needs { native.C } fails { scene.Error, native.Failed } {
+    let (width, _, data) = page.decoded(image)?
+    // A strip is opaque, as a reader shows it.
+    for i in 0..data.len() / 4 { data[i * 4 + 3] = 255 }
+    let out: Vec<Vec<u8>> = []
+    if width != s.width {
+        out = s.finish()?
+        s.width = width
+    } else if s.flat.len() > 0 { s.seams.push(s.flat.len()) }
+    s.flat.append_move(flats(width, data))
+    s.data.append_copy(data)
+    while s.flat.len() > REACH { out.push(s.take()?) }
+    out
+}
+/// The pages the rest of the strip makes.
+pub fn Strip.finish(mut s: Strip) -> Vec<Vec<u8>> needs { native.C } fails { native.Failed } {
+    let out: Vec<Vec<u8>> = []
+    while s.flat.len() > 0 { out.push(s.take()?) }
+    out
+}
+priv fn Strip.take(mut s: Strip) -> Vec<u8> needs { native.C } fails { native.Failed } {
+    let rows = next(s.flat, s.seams, 0)
+    let cut = rows * s.width.to_u64() * 4
+    let page = native.image_encode(.Png, 100, s.width, rows.to_u32(), s.data[..cut])?
+    s.data.drop_front(cut)
+    s.flat.drop_front(rows)
+    s.seams = [seam - rows for seam in s.seams if seam > rows]
+    page
+}
+
+priv fn flats(width: u32, data: Vec<u8>) -> Vec<bool> { [is_flat(data, y * width.to_u64() * 4, width.to_u64()) for y in 0..data.len() / (width.to_u64() * 4)] }
 priv fn is_flat(data: Vec<u8>, at: u64, width: u64) -> bool {
     if width < 2 * MARGIN + 2 { return true }
     for i in (at + MARGIN * 4)..(at + (width - MARGIN - 1) * 4) {
@@ -40,11 +82,17 @@ priv fn is_flat(data: Vec<u8>, at: u64, width: u64) -> bool {
 }
 
 /// How many rows the next page takes from `top`: all that are left when they fit one, else up to the tallest gutter in reach
-/// of the height, then in reach at all.
-priv fn next(flat: Vec<bool>, top: u64) -> u64 {
+/// of the height, then in reach at all, then where the site cut nearest the height.
+priv fn next(flat: Vec<bool>, seams: Vec<u64>, top: u64) -> u64 {
     if flat.len() - top <= HEIGHT { return flat.len() - top }
-    gutter(flat, top, HEIGHT / 2, HEIGHT) ?? gutter(flat, top, HEIGHT, REACH) ?? HEIGHT
+    gutter(flat, top, HEIGHT / 2, HEIGHT) ?? gutter(flat, top, HEIGHT, REACH) ?? seam(seams) ?? HEIGHT
 }
+priv fn seam(seams: Vec<u64>) -> Option<u64> {
+    let best: Option<u64> = .None
+    for own in seams { if own > HEIGHT / 2 && own <= REACH && (if best is .Some(b) { off(own) < off(b) } else { true }) { best = .Some(own) } }
+    best
+}
+priv fn off(row: u64) -> u64 { if row > HEIGHT { row - HEIGHT } else { HEIGHT - row } }
 
 /// Where in (`after`, `to`] to cut: the middle of the tallest stretch of a gutter there, the lower of two as tall.
 priv fn gutter(flat: Vec<bool>, from: u64, after: u64, to: u64) -> Option<u64> {

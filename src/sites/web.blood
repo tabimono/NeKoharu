@@ -8,6 +8,8 @@ fn missed(message: str) -> Missed { Missed { message: message.clone() } }
 /// A cookie of a sign-in. One whose domain starts with a dot goes to every host in it.
 @derive(Eq, std.Json) pub struct Cookie { pub name: str, pub value: str, pub domain: str, pub path: str, pub secure: bool, pub until: Option<i64> }
 
+/// Whether one takes the other's place.
+pub fn Cookie.same(c: Cookie, d: Cookie) -> bool { c.name == d.name && c.domain == d.domain && c.path == d.path }
 /// Whether a request to `u` carries it, now that it's `now`, in seconds since 1970.
 pub fn Cookie.goes_to(c: Cookie, u: std.url.Url, now: i64) -> bool {
     let host = u.host.lower()
@@ -89,7 +91,7 @@ fn page(next: Option<str>, first: u32) -> u32 fails { Missed } { if next is .Som
 fn meta(p: native.Html, property: str) -> Option<str> needs { native.C } { (p.first("meta[property=\"$property\"]") ?? return .None).attr("content") }
 
 /// `text` without the spaces around it, Japanese ones too.
-fn bare(text: str) -> str {
+pub fn bare(text: str) -> str {
     let (from, to, inked): (Option<u64>, u64, bool) = (.None, 0, false)
     for (at, c) in std.text.char_indices(text) {
         if inked { to = at }

@@ -1,0 +1,448 @@
+/// The gallery: the sites Koharu reads, searched together or looked through by their lists, and the series the user opened. A
+/// chapter opens as a project, its pages loaded into it in order.
+namespace app
+
+enum GalleryMsg {
+    /// Whether the window without a project shows the gallery, not the projects.
+    Open(bool)
+    Draft(str)
+    Submit
+    Series(str)
+    Read(str)
+    Back
+    /// Every page of a site's list.
+    All { site: sites.Site, catalog: Option<sites.Catalog> }
+    /// A row scrolls this far sideways, by its bar while that's held.
+    Slide { key: str, to: f32, held: bool }
+    /// A series is taken off the shelf, asked about first.
+    Drop(Option<sites.SeriesLink>)
+    Dropped
+    /// Signs in to a site, or out of it.
+    Sign { site: sites.Site, inward: bool }
+}
+
+/// How a chapter's pages turn, as its site said when it was read into its project.
+@derive(Copy, Eq, std.Json) struct Turns { way: Option<sites.Way> = .None, first: Option<sites.Side> = .None }
+
+/// A site's list as far as it's loaded.
+struct List {
+    series: Vec<sites.SeriesLink> = []
+    /// How many of them its first page has, whether another follows that, and where the next one to load starts.
+    first: u64 = 0
+    goes_on: bool = false
+    next: Option<str> = .None
+    /// When the first page was asked for, and whether it, or a later one, is on its way.
+    at: u64 = 0
+    pending: bool = true
+    going: bool = false
+}
+/// A cover asked for, uploaded, or that can't be had.
+@derive(Copy, Eq) enum Cover { Asked, Here(ui.ImageId), Missing }
+/// What the user opened that isn't here yet, while nothing else can be.
+@derive(Eq) enum Doing { Nothing, Opening, Address, Reading(str) }
+/// A chapter's pages coming into the open project: the last placed, and how many of the site's images came.
+struct Loading { turn: u64 = 0, previous: Option<scene.Id> = .None, loaded: u64 = 0, total: u64 = 0 }
+/// Who is signed in to a site; `None` while it's asked.
+enum Account { Asked, Nobody, Known(str) }
+
+/// A row of the gallery: its place, its cards, and the list they're all of.
+struct Shelf { key: str, title: str, detail: str = "", all: Option<(sites.Site, Option<sites.Catalog>)> = .None, own: bool = false, top: f32, tall: f32, series: Vec<sites.SeriesLink> }
+
+struct Browse {
+    draft: str = ""
+    query: str = ""
+    full: Option<(sites.Site, Option<sites.Catalog>)> = .None
+    opened: Option<(str, sites.Series)> = .None
+    /// How many chapters it has, in words.
+    chapters: str = ""
+    removing: Option<sites.SeriesLink> = .None
+    doing: Doing = .Nothing
+    lists: Map<str, List> = Map.new()
+    covers: Map<str, Cover> = Map.new()
+    /// The covers uploaded, the oldest first, and those that came since the window last drew.
+    order: Vec<str> = []
+    came: Vec<(str, Vec<u8>)> = []
+    slid: Map<str, f32> = Map.new()
+    grabbed: Option<str> = .None
+    /// Titles as they're set, two lines at most, by their width.
+    titles: Map<str, (str, str)> = Map.new()
+    /// What of it shows, asked for when that changes.
+    showing: str = ""
+    /// A number for each change of what's listed, and the rows as laid at that, this wide.
+    changes: u64 = 0
+    laid: Option<(u64, f32)> = .None
+    rows: Vec<Shelf> = []
+    /// How far down the list that shows is scrolled.
+    top: f32 = 0.0
+    accounts: Map<str, Account> = Map.new()
+    signing: Vec<sites.Site> = []
+    loading: Option<Loading> = .None
+    /// What the gallery's threads are asked next: whether to load no more pages, the pages to load, and the rest.
+    unload: bool = false
+    sheets: Option<(Vec<sites.Sheet>, bool)> = .None
+    wants: Vec<work.Want> = []
+}
+
+/// How long a site's answers are kept before it's asked again, in nanoseconds.
+priv const FRESH: u64 = 300_000_000_000
+/// The most covers kept.
+priv const COVERS: u64 = 400
+
+const CARD: f32 = 104.0
+const CARD_GAP: f32 = 12.0
+const GUTTER: f32 = 20.0
+/// A card's height without its cover: the gap above its title, and a line of that.
+const BELOW: f32 = 6.0
+const TITLE_LINE: f32 = 13.0
+const CHAPTER: f32 = 34.0
+fn cover_height(width: f32) -> f32 { width * 4.0 / 3.0 }
+
+/// How wide the panel of the window without a project is, inside its border.
+fn start_width(vp: ui.Size) -> f32 { (vp.w - 80.0).min(880.0) - 2.0 }
+/// How many cards a row of a whole list has, and how wide they are.
+fn grid_of(width: f32) -> (u64, f32) {
+    let room = width - 2.0 * GUTTER
+    let count = std.num.max(((room + CARD_GAP) / (CARD + CARD_GAP)).to_u64(), 1)
+    (count, ((room + CARD_GAP) / count.to_f32() - CARD_GAP))
+}
+
+fn list_key(site: sites.Site, catalog: Option<sites.Catalog>, query: str) -> str { if catalog is .Some(c) { "${site.id()}/${c.name()}" } else { "${site.id()}/search/$query" } }
+fn State.in_gallery(s: State) -> bool { s.chosen.gallery && s.open.len() == 0 }
+
+/// The lists the gallery's rows are of.
+priv fn State.listed_now(s: State) -> Vec<(sites.Site, Option<sites.Catalog>)> {
+    let out: Vec<(sites.Site, Option<sites.Catalog>)> = []
+    for site in sites.SITES { if s.browse.query != "" { out.push((site, .None)) } else { for c in site.catalogs() { out.push((site, .Some(c))) } } }
+    out
+}
+/// Whether any of them is still on its way.
+fn State.searching(s: State) -> bool {
+    for (site, catalog) in s.listed_now() { if s.browse.lists.get_view(list_key(site, catalog, s.browse.query)) is .Some(own) { if own.pending { return true } } else { return true } }
+    false
+}
+
+priv fn State.want_list(mut s: State, site: sites.Site, catalog: Option<sites.Catalog>, next: Option<str>) {
+    s.browse.wants.push(.List { key: list_key(site, catalog, s.browse.query), site, catalog, query: s.browse.query.clone(), next: next.clone() })
+}
+/// Asks for what the gallery came to show.
+fn State.browsing(mut s: State) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let key = if !s.in_gallery() || s.settings_at is .Some(_) { "" } else if s.browse.opened is .Some((url, _)) { "series $url" } else if s.browse.full is .Some((site, catalog)) { "all ${list_key(site, catalog, s.browse.query)}" } else { "home ${s.browse.query}" }
+    if key == s.browse.showing { return }
+    s.browse.showing = key.clone()
+    s.browse.laid = .None
+    s.reveals.push(Reveal { id: shelves_id(), top: 0.0, bottom: 0.0, room: 0.0 })
+    if key == "" || s.browse.opened is .Some(_) { return }
+    let wanted: Vec<(sites.Site, Option<sites.Catalog>)> = if s.browse.full is .Some((site, catalog)) { [(site, catalog)] } else { s.listed_now() }
+    for (site, catalog) in wanted {
+        let own = list_key(site, catalog, s.browse.query)
+        let stale = if s.browse.lists.get_view(own) is .Some(held) { !held.pending && now - held.at > FRESH } else { true }
+        if !stale { continue }
+        // What was listed shows until the new page comes.
+        let list = s.browse.lists.remove(own) ?? List {}
+        list.pending = list.series.len() == 0
+        list.at = now
+        let _ = s.browse.lists.replace(own, move list)
+        s.want_list(site, catalog, .None)
+    }
+}
+/// Leaves what was looked at, but what the sites told.
+fn State.leave_gallery(mut s: State) {
+    s.browse.draft = ""
+    s.browse.query = ""
+    s.browse.full = .None
+    s.browse.opened = .None
+    s.browse.removing = .None
+    s.browse.slid = Map.new()
+    s.browse.changes += 1
+}
+
+fn State.on_gallery(mut s: State, move msg: GalleryMsg) needs { std.sys.Clock } {
+    match move msg {
+        .Open(on) => {
+            if on == s.chosen.gallery { return }
+            s.chosen.gallery = on
+            s.leave_gallery()
+        }
+        .Draft(text) => {
+            s.browse.draft = text
+            if s.browse.draft.trim() == "" && s.browse.query != "" {
+                s.browse.query = ""
+                s.browse.changes += 1
+            }
+        }
+        .Submit => {
+            let text = sites.bare(s.browse.draft)
+            if text == "" || s.browse.doing != .Nothing { return }
+            s.browse.opened = .None
+            s.browse.full = .None
+            s.browse.changes += 1
+            let start = text.lower()
+            if (start.starts_with("http://") || start.starts_with("https://")) && (try std.url.parse(text)) is .Ok(_) {
+                s.browse.doing = .Address
+                s.browse.wants.push(.Series(text))
+            } else { s.browse.query = text }
+        }
+        .Series(url) => {
+            if s.browse.doing != .Nothing { return }
+            s.browse.doing = .Opening
+            s.browse.wants.push(.Series(url))
+        }
+        .Read(url) => if s.browse.doing == .Nothing { s.read_chapter(url) }
+        .Back => if s.browse.opened is .Some(_) { s.browse.opened = .None } else { s.browse.full = .None }
+        .All { site, catalog } => s.browse.full = .Some((site, catalog))
+        .Slide { key, to, held } => {
+            s.browse.grabbed = if held { .Some(key.clone()) } else { .None }
+            let _ = s.browse.slid.replace(key, to)
+        }
+        .Drop(series) => s.browse.removing = series
+        .Dropped => if std.mem.replace(mut s.browse.removing, .None) is .Some(own) {
+            s.chosen.shelf.retain { x => x.url != own.url }
+            s.browse.changes += 1
+        }
+        .Sign { site, inward } => {
+            if s.browse.signing.contains(site) { return }
+            s.browse.signing.push(site)
+            s.browse.wants.push(if inward { .SignIn(site) } else { .SignOut(site) })
+        }
+    }
+}
+priv fn State.read_chapter(mut s: State, url: str) {
+    s.browse.doing = .Reading(url.clone())
+    s.browse.wants.push(.Read { url: url.clone(), library: s.library.root.clone() })
+}
+/// Asks who is signed in to each site that has a sign-in, unless that's known.
+fn State.ask_accounts(mut s: State) {
+    for site in sites.SITES {
+        if site.sign_in() is .None || s.browse.accounts.contains(site.id()) { continue }
+        let _ = s.browse.accounts.replace(site.id(), .Asked)
+        s.browse.wants.push(.Account(site))
+    }
+}
+
+/// Passes on what the gallery's threads are asked.
+fn State.ask_gallery(mut s: State, g: work.Gallery) {
+    if std.mem.replace(mut s.browse.unload, false) { g.stop() }
+    if std.mem.replace(mut s.browse.sheets, .None) is .Some((sheets, strip)) {
+        let turn = g.load(sheets, strip)
+        if s.browse.loading is .Some(own) { s.browse.loading = .Some(Loading { turn, ..own }) }
+    }
+    for want in std.mem.replace(mut s.browse.wants, []) { g.want(want.clone()) }
+}
+
+/// Hears all the gallery's threads told.
+fn State.hears(mut s: State, g: work.Gallery, lanes: work.Lanes, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { native.Sd, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let cmds = move c
+    while move g.news.try_recv().ok() is .Some(news) {
+        try { s.browsed(lanes, move news, mut cmds)? } catch {
+            scene.Error.Io(why) => s.fail(why)
+            native.Failed { message, .. } => s.fail(message)
+            e => s.fail("$e")
+        }
+    }
+    s.browsing()
+    s.build()
+    s.listen(mut cmds)
+    s.told()
+    s.keep()
+    move cmds
+}
+priv fn State.browsed(mut s: State, lanes: work.Lanes, move news: work.Shown, mut c: ui.Cmds<Msg>) needs { native.Sd, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
+    match move news {
+        .Listed { key, first, page } => {
+            let own = s.browse.lists.remove(key) ?? List {}
+            if first { own = List { at: own.at, pending: false, ..List {} } }
+            own.going = false
+            own.next = .None
+            // A page that fails ends the list.
+            if move page is .Some(p) {
+                for x in p.series { if !own.series.any({ y => y.url == x.url }) { own.series.push(x.clone()) } }
+                own.next = p.next.clone()
+            }
+            if first {
+                own.first = own.series.len()
+                own.goes_on = own.next is .Some(_)
+            }
+            let _ = s.browse.lists.replace(key, move own)
+            s.browse.changes += 1
+        }
+        .Cover { url, pixels } => if move pixels is .Some(own) { s.browse.came.push((url, move own)) } else { let _ = s.browse.covers.replace(url, .Missing) }
+        .Opened { url, series, reason } => {
+            let address = s.browse.doing == .Address
+            s.browse.doing = .Nothing
+            if move series is .Some(own) {
+                s.chosen.shelf.retain { x => x.url != url }
+                let shelf: Vec<sites.SeriesLink> = [sites.SeriesLink { title: own.title.clone(), url: url.clone(), cover: own.cover.clone() }]
+                shelf.append_cloned(s.chosen.shelf)
+                s.chosen.shelf = move shelf
+                s.browse.changes += 1
+                s.browse.chapters = s.words.counted("gallery.chapters", own.chapters.len())
+                s.browse.opened = .Some((url, move own))
+                s.browse.laid = .None
+            } else if address { s.read_chapter(url) } else { s.fail(reason) }
+        }
+        .Read { reading, reason } => {
+            s.browse.doing = .Nothing
+            let .Some(own) = move reading else { return s.fail(reason) }
+            let path = s.library.path(own.name)
+            let session = if own.sheets is .None { scene.Session.open(path, s.styles.meta())? } else { scene.Session.create(path, s.styles.meta())? }
+            let _ = s.chosen.readings.replace(own.name.clone(), Turns { way: own.way, first: own.first })
+            s.show(lanes, own.name, move session, mut c)
+            if own.sheets is .Some(sheets) {
+                s.browse.loading = .Some(Loading { total: sheets.len() })
+                s.browse.sheets = .Some((sheets.clone(), own.way == .Some(.Vertical)))
+            }
+        }
+        .Page { turn, bytes } => if s.browse.loading is .Some(l) && l.turn == turn && s.open.len() > 0 { s.placed(move bytes, mut c)? }
+        .Loading { turn, loaded, total, reason } => if s.browse.loading is .Some(l) && l.turn == turn {
+            s.browse.loading = if reason != "" || loaded == total { .None } else { .Some(Loading { loaded, total, ..l }) }
+            if reason != "" { s.fail("${s.words.t("reader.loadFailed")}: $reason") }
+        }
+        .Account { site, who, reason } => {
+            let _ = s.browse.accounts.replace(site.id(), if who is .Some(name) { .Known(name ?? "") } else { .Nobody })
+            if reason != "" { s.fail(reason) }
+        }
+        .Signed { site, reason } => {
+            s.browse.signing.retain { x => x != site }
+            if reason != "" { s.fail(reason) } else { s.chosen.signed = true }
+            // Another account never sees this one's books.
+            for key in s.browse.lists.keys() { if key.starts_with("${site.id()}/") { let _ = s.browse.lists.remove(key) } }
+            s.browse.showing = ""
+            s.browse.changes += 1
+            let _ = s.browse.accounts.replace(site.id(), .Asked)
+            s.browse.wants.push(.Account(site))
+        }
+    }
+}
+
+/// Puts a chapter's next page after the last one placed, at the start when it's the first, and at the end when that one is gone;
+/// one the project has already stays where it is.
+priv fn State.placed(mut s: State, move bytes: Vec<u8>, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error } {
+    let .Some(l) = s.browse.loading else { return }
+    let hash = scene.Hash.of(bytes.view_of())
+    let order = s.open[0].session.project.order.clone()
+    let held: Option<scene.Id> = .None
+    for id in order { if held is .None && s.open[0].session.project.page(id) is .Some(p) && p.background is .Some(b) && b.file == hash { held = .Some(id) } }
+    if held is .None {
+        let index = if l.previous is .Some(id) { if (try order.index_of(id)) is .Ok(i) { i + 1 } else { order.len() } } else { 0 }
+        let _ = s.open[0].session.edit("import", [.AddFile { bytes }, .AddPage { id: "", index, size: .None, background: .Some(hash), within: .None, name: .None }])?
+        held = .Some(s.open[0].session.project.order[index])
+        s.touched(mut c)
+    }
+    s.browse.loading = .Some(Loading { previous: held, ..l })
+}
+
+/// The list that scrolls down in the gallery.
+fn shelves_id() -> ui.Id { ui.key("root").child("start").child("page").child("gallery").child("list") }
+
+/// Lays the rows out, and asks for what's in view and not here: covers, and the next page of a list shown to its end.
+fn State.lay_gallery(mut s: State, host: u64, top: f32) needs { ui.WindowHost, native.C } {
+    if s.browse.showing == "" { return }
+    // What newly shows does from its top.
+    let top = if s.browse.laid is .None { 0.0f32 } else { top }
+    s.browse.top = top
+    let wide = start_width(s.size)
+    let (count, width) = grid_of(wide)
+    let at = (s.browse.changes, wide)
+    if s.browse.laid != .Some(at) {
+        s.browse.laid = .Some(at)
+        s.browse.rows = []
+        let y: f32 = 0.0
+        if s.browse.opened is .Some(_) {} else if s.browse.full is .Some((site, catalog)) {
+            let series: Vec<sites.SeriesLink> = if s.browse.lists.get_view(list_key(site, catalog, s.browse.query)) is .Some(own) { own.series.clone() } else { [] }
+            let i: u64 = 0
+            while i < series.len() {
+                let row = series[i..std.num.min(i + count, series.len())].to_vec()
+                let tall = s.set_titles(host, row, width)
+                s.browse.rows.push(Shelf { key: "$i", title: "", top: y, tall, series: row })
+                y += tall + 16.0
+                i += count
+            }
+        } else {
+            if s.browse.query == "" && s.chosen.shelf.len() > 0 {
+                let series = s.chosen.shelf.clone()
+                y = s.add_shelf(host, y, Shelf { key: "own", title: s.words.t("gallery.yourSeries"), own: true, top: 0.0, tall: 0.0, series })
+            }
+            for (site, catalog) in s.listed_now() {
+                let key = list_key(site, catalog, s.browse.query)
+                let (series, more): (Vec<sites.SeriesLink>, bool) = if s.browse.lists.get_view(key) is .Some(own) { (own.series[..own.first].to_vec(), own.goes_on) } else { ([], false) }
+                if series.len() == 0 { continue }
+                y = s.add_shelf(host, y, Shelf { key, title: site.name(), detail: if catalog is .Some(c) { s.words.t("gallery.${c.name()}") } else { "" }, all: if more { .Some((site, catalog)) } else { .None }, top: 0.0, tall: 0.0, series })
+            }
+        }
+    }
+    let (from, to) = (top, top + s.size.h)
+    if s.browse.opened is .Some((url, own)) { if own.cover is .Some(cover) { s.want_cover(url, cover) } }
+    let wanted: Vec<(str, str)> = []
+    for row in s.browse.rows {
+        if row.top > to || row.top + row.tall < from { continue }
+        let (first, last) = if s.browse.full is .Some(_) { (0u64, row.series.len()) } else { cards_in(row, s.browse.slid.lookup(row.key) ?? 0.0, wide) }
+        for x in row.series[first..last] { if x.cover is .Some(cover) { wanted.push((x.url.clone(), cover.clone())) } }
+    }
+    for (series, cover) in wanted { s.want_cover(series, cover) }
+    if s.browse.full is .Some((site, catalog)) {
+        let end = if s.browse.rows.len() > 0 { s.browse.rows[s.browse.rows.len() - 1].top + s.browse.rows[s.browse.rows.len() - 1].tall } else { 0.0 }
+        let key = list_key(site, catalog, s.browse.query)
+        if end < to && s.browse.lists.get_view(key) is .Some(own) && !own.pending && !own.going && own.next is .Some(next) {
+            let next = next.clone()
+            let list = s.browse.lists.remove(key) ?? List {}
+            list.going = true
+            let _ = s.browse.lists.replace(key, move list)
+            s.want_list(site, catalog, .Some(next))
+        }
+    }
+}
+/// The cards of a row that show, once it's scrolled this far.
+fn cards_in(row: Shelf, slid: f32, wide: f32) -> (u64, u64) {
+    let first = ((slid - GUTTER) / (CARD + CARD_GAP)).max(0.0).to_u64()
+    let last = ((slid + wide - GUTTER) / (CARD + CARD_GAP)).max(0.0).to_u64() + 1
+    (std.num.min(first, row.series.len()), std.num.min(last, row.series.len()))
+}
+/// How far a row can be scrolled.
+fn row_reach(row: Shelf, wide: f32) -> f32 { (row.series.len().to_f32() * (CARD + CARD_GAP) - CARD_GAP + 2.0 * GUTTER - wide).max(0.0) }
+
+priv fn State.want_cover(mut s: State, series: str, url: str) {
+    if s.browse.covers.contains(url) { return }
+    let _ = s.browse.covers.replace(url.clone(), .Asked)
+    s.browse.wants.push(.Cover { series: series.clone(), url: url.clone() })
+}
+priv fn State.add_shelf(mut s: State, host: u64, top: f32, move row: Shelf) -> f32 needs { ui.WindowHost, native.C } {
+    let tall = 16.0 + 28.0 + 6.0 + s.set_titles(host, row.series, CARD) + 12.0
+    s.browse.rows.push(Shelf { top, tall, ..row })
+    top + tall
+}
+/// Sets the titles of a row's cards, and gives the height of the tallest card.
+priv fn State.set_titles(mut s: State, host: u64, series: Vec<sites.SeriesLink>, width: f32) -> f32 needs { ui.WindowHost, native.C } {
+    let two = false
+    for x in series {
+        let key = title_key(x.title, width)
+        let own = s.browse.titles.get_cloned(key) ?? two_lines(host, x.title, 10.0, width)
+        two = two || own.1 != ""
+        let _ = s.browse.titles.replace(key, own)
+    }
+    cover_height(width) + BELOW + TITLE_LINE * if two { 2.0 } else { 1.0 }
+}
+fn title_key(title: str, width: f32) -> str { "${width.to_i64()} $title" }
+/// `text` on a line this wide, and the rest of it.
+priv fn two_lines(host: u64, text: str, size: f32, width: f32) -> (str, str) needs { ui.WindowHost, native.C } {
+    let own = text.replace("\n", " ")
+    let whole = line(host, own, 0, own.len(), size)
+    let (breaks, fit, any): (Vec<u64>, u64, u64) = ((try native.boundaries(own, .Line)).ok() ?? [], 0, 0)
+    for i in 0..whole.stops.len() {
+        if std.f32.abs(whole.across[i] - whole.across[0]) > width { break }
+        any = whole.stops[i]
+        if any == own.len() || breaks.contains(any) { fit = any }
+    }
+    if fit == 0 { fit = any }
+    if fit == own.len() { return (own, "") }
+    (own[..fit].trim_end().clone(), own[fit..].trim_start().clone())
+}
+
+/// Takes the covers that came into the window's memory, and drops the oldest past the most kept.
+fn State.paint_covers(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
+    for (url, pixels) in std.mem.replace(mut s.browse.came, []) {
+        let _ = s.browse.covers.replace(url.clone(), .Here(sh.upload_image(pixels, work.COVER_W, work.COVER_H)))
+        s.browse.order.push(url.clone())
+    }
+    while s.browse.order.len() > COVERS { if s.browse.order.try_remove(0) is .Some(url) { if s.browse.covers.remove(url) is .Some(.Here(image)) { sh.release_image(image) } } }
+}

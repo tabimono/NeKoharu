@@ -1,0 +1,238 @@
+/// How the gallery looks.
+namespace app
+
+fn State.gallery(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let b: view Browse = s.browse
+    let frame = v.style(ui.Style { bg: .Some(t.panel), border_w: 1.0, border: .Some(t.border), radius: 16.0, clip_children: true })
+    v.col("gallery", ui.Box { w: .Fill, h: .Fill, style: frame }) { mut v =>
+        v.row("search", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(GUTTER, 0.0) }) { mut v =>
+            v.row("box", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 6.0, pad: ui.Insets { left: 10.0, right: 2.0 }, style: v.style(ui.Style { bg: .Some(t.canvas), border_w: 1.0, border: .Some(t.input), radius: 8.0 }) }) { mut v =>
+                icon(mut v, "icon", .Search, 14.0, t.muted)
+                let field = v.style(ui.Style { bg: .Some(t.canvas), hover_bg: .Some(t.canvas), color: .Some(t.fg), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(11.0), pad: ui.Insets.xy(4.0, 7.0), radius: 6.0 })
+                v.field("field", s.words.t("gallery.searchPlaceholder"), b.draft, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: field }) { move text => .Gallery(.Draft(text)) }
+                v.on_key(.Enter, ui.Mods {}, .Gallery(.Submit))
+            }
+            if b.doing == .Address || b.doing is .Reading(_) && b.opened is .None { icon(mut v, "busy", .LoaderCircle, 14.0, t.fg) }
+        }
+        rule(mut v, t, "rule", false)
+        if b.opened is .Some((url, own)) { s.series_view(mut v, url, own) } else if b.full is .Some((site, catalog)) { s.full_list(mut v, site, catalog) } else { s.shelves(mut v) }
+    }
+}
+
+priv fn State.shelves(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let b: view Browse = s.browse
+    let searching = s.searching()
+    if b.rows.len() == 0 && !searching {
+        let (title, about) = if b.query != "" { (s.words.with("gallery.noResults", "query", b.query), "") } else { (s.words.t("gallery.noSeries"), s.words.t("gallery.noSeriesHint")) }
+        v.col("none", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets.xy(24.0, 64.0) }) { mut v => empty(mut v, t, .Library, title, about) }
+        return
+    }
+    v.scroll("list", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
+        let wide = start_width(v.vp())
+        for row in b.rows {
+            if row.top > b.top + v.vp().h || row.top + row.tall < b.top { v.spacer(row.key, .Fill, .Fixed { pt: row.tall }) } else { s.shelf_row(mut v, row, wide) }
+        }
+        if searching && b.query != "" {
+            v.row("searching", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0, pad: ui.Insets.xy(GUTTER, 12.0) }) { mut v =>
+                icon(mut v, "icon", .LoaderCircle, 12.0, t.muted)
+                v.text("text", s.words.t("gallery.searching"), ink(mut v, t.muted, font(10.0)))
+            }
+        }
+    }
+}
+
+/// What a list without anything in it says.
+fn empty(mut v: ui.View<Msg>, t: Theme, i: Icon, title: str, about: str) {
+    v.col("badge", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, pad: ui.Insets.all(13.0), style: v.style(ui.Style { bg: .Some(t.well), radius: 12.0 }) }) { mut v => icon(mut v, "icon", i, 18.0, t.muted) }
+    v.spacer("under", .Fill, .Fixed { pt: 12.0 })
+    v.text("title", title, ink(mut v, t.fg, medium(12.0)))
+    if about != "" {
+        v.spacer("between", .Fill, .Fixed { pt: 4.0 })
+        v.text("about", about, ink(mut v, t.muted, font(10.0)))
+    }
+}
+
+/// A titled row of cards that scrolls sideways.
+priv fn State.shelf_row(s: State, mut v: ui.View<Msg>, row: Shelf, wide: f32) {
+    let t = s.theme
+    let (slid, reach) = ((s.browse.slid.lookup(row.key) ?? 0.0).min(row_reach(row, wide)), row_reach(row, wide))
+    v.col(row.key, ui.Box { w: .Fill, h: .Fixed { pt: row.tall } }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: GUTTER, right: GUTTER, top: 16.0 } }) { mut v =>
+            v.text("title", row.title, ink(mut v, t.fg, semibold(12.0)))
+            if row.detail != "" { v.text("detail", row.detail, ink(mut v, t.muted, font(10.0))) }
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            if row.all is .Some((site, catalog)) {
+                v.row("all", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 2.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+                    v.on_click(.Gallery(.All { site, catalog }))
+                    v.text("label", s.words.t("gallery.seeAll"), ink(mut v, t.muted, medium(10.0)))
+                    icon(mut v, "icon", .ChevronRight, 12.0, t.muted)
+                }
+            }
+        }
+        v.stack("strip", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            let over = v.hover_within(v.scope_id()) || s.browse.grabbed == .Some(row.key.clone())
+            let (first, last) = cards_in(row, slid, wide)
+            v.row("cards", ui.Box { w: .Fill, h: .Fill, gap: CARD_GAP, pad: ui.Insets { left: GUTTER - slid + first.to_f32() * (CARD + CARD_GAP), top: 6.0 } }) { mut v =>
+                for x in row.series[first..last] { s.series_card(mut v, x, CARD, row.own) }
+            }
+            if reach > 0.0 && over {
+                let (track, thumb) = (wide - 2.0, ((wide - 2.0) * wide / (wide + reach)).max(24.0))
+                let k = reach / (track - thumb).max(1.0)
+                v.col("bar", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                    v.row("track", ui.Box { w: .Fill, h: .Fixed { pt: 10.0 }, pad: ui.Insets { left: 1.0 + slid / k, top: 1.0 } }) { mut v =>
+                        v.rect("thumb", ui.Box { w: .Fixed { pt: thumb }, h: .Fixed { pt: 8.0 }, style: v.style(ui.Style { bg: .Some(t.border), radius: 4.0 }) })
+                    }
+                    let (key, held) = (row.key.clone(), s.browse.grabbed == .Some(row.key.clone()))
+                    v.on_input { move e =>
+                        let to = ((e.x - thumb / 2.0) * k).max(0.0).min(reach)
+                        match e.kind {
+                            .Down { button: .Left, .. } => .Send(.Gallery(.Slide { key, to, held: true }))
+                            .Move => if held { .Send(.Gallery(.Slide { key, to, held: true })) } else { .Pass }
+                            .Up { .. } | .Cancel => if held { .Send(.Gallery(.Slide { key, to, held: false })) } else { .Pass }
+                            _ => .Pass
+                        }
+                    }
+                }
+            }
+        }
+        if reach > 0.0 {
+            let key = row.key.clone()
+            v.on_input { move e => if e.kind is .Wheel { dx, dy, .. } {
+                let by = if e.mods.shift && dx == 0.0 { dy } else if std.f32.abs(dx) > std.f32.abs(dy) { dx } else { 0.0 }
+                if by == 0.0 { .Pass } else { .Send(.Gallery(.Slide { key, to: (slid + by / NOTCH * SCROLL).max(0.0).min(reach), held: false })) }
+            } else { .Pass } }
+        }
+    }
+}
+
+/// A series' cover and title, which open it.
+priv fn State.series_card(s: State, mut v: ui.View<Msg>, x: sites.SeriesLink, width: f32, own: bool) {
+    let t = s.theme
+    let (busy, high) = (s.browse.doing != .Nothing, cover_height(width))
+    v.col(x.url, ui.Box { w: .Fixed { pt: width }, h: .Hug, style: v.style(ui.Style { opacity: if busy { 0.6 } else { 1.0 } }) }) { mut v =>
+        if !busy { v.on_click(.Gallery(.Series(x.url.clone()))) }
+        v.describe(if busy { ui.DISABLED } else { 0 }, x.title)
+        let over = v.hover_within(v.scope_id())
+        v.stack("cover", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: high }, style: v.style(ui.Style { radius: 6.0, clip_children: true }) }) { mut v =>
+            s.cover(mut v, x.cover, width, high)
+            if !own && s.chosen.shelf.any({ y => y.url == x.url }) {
+                v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 4.0, top: 4.0 } }) { mut v =>
+                    v.col("badge", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(4.0, 1.0), style: v.style(ui.Style { bg: .Some(t.canvas.with_alpha(0.9)), radius: 4.0 }) }) { mut v => v.text("text", s.words.t("gallery.onShelf"), ink(mut v, t.fg, font(9.0))) }
+                }
+            }
+            if own && over {
+                v.col("corner", ui.Box { w: .Fill, h: .Hug, align: .End, pad: ui.Insets.all(4.0) }) { mut v =>
+                    v.stack("remove", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, pad: ui.Insets.all(6.0), style: v.style(ui.Style { bg: .Some(t.well), hover_bg: .Some(t.accent), radius: 6.0 }) }) { mut v =>
+                        v.on_click(.Gallery(.Drop(.Some(x.clone()))))
+                        v.describe(0, s.words.with("gallery.removeLabel", "title", x.title))
+                        icon(mut v, "icon", .X, 12.0, t.fg)
+                    }
+                }
+            }
+        }
+        v.spacer("gap", .Fill, .Fixed { pt: BELOW })
+        let (one, two) = s.browse.titles.get_cloned(title_key(x.title, width)) ?? (x.title.clone(), "")
+        v.text_box("one", one, .Fill, .Fixed { pt: TITLE_LINE }, ink(mut v, t.fg, font(10.0)))
+        if two != "" { v.text_box("two", two, .Fill, .Fixed { pt: TITLE_LINE }, ink(mut v, t.fg, font(10.0))) }
+    }
+}
+priv fn State.cover(s: State, mut v: ui.View<Msg>, url: Option<str>, width: f32, high: f32) {
+    let held: Option<Cover> = if url is .Some(own) { s.browse.covers.lookup(own) } else { .None }
+    if held is .Some(.Here(image)) { return v.image_styled("image", ui.Size { w: width, h: high }, image, ui.StyleId.none()) }
+    v.col("blank", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: high }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(s.theme.well) }) }) { mut v => icon(mut v, "icon", .Library, 14.0, s.theme.muted) }
+}
+
+priv fn State.back(s: State, mut v: ui.View<Msg>) { icon_button(mut v, s.theme, "back", .ArrowLeft, s.words.t("gallery.back"), 28.0, false, s.theme.muted, .Gallery(.Back)) }
+
+/// Every page of a list, loaded as its end comes into view.
+priv fn State.full_list(s: State, mut v: ui.View<Msg>, site: sites.Site, catalog: Option<sites.Catalog>) {
+    let t = s.theme
+    let b: view Browse = s.browse
+    v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets { left: GUTTER, right: GUTTER, top: 16.0, bottom: 8.0 } }) { mut v =>
+        s.back(mut v)
+        v.text("title", site.name(), ink(mut v, t.fg, semibold(13.0)))
+        v.text_box("detail", if catalog is .Some(c) { s.words.t("gallery.${c.name()}") } else { b.query.clone() }, .Fill, .Fixed { pt: 13.0 }, ink(mut v, t.muted, font(10.0)))
+    }
+    v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 16.0, pad: ui.Insets { left: GUTTER, right: GUTTER, bottom: 16.0 } }) { mut v =>
+        let width = grid_of(start_width(v.vp())).1
+        for row in b.rows {
+            if row.top > b.top + v.vp().h || row.top + row.tall < b.top { v.spacer(row.key, .Fill, .Fixed { pt: row.tall }) } else {
+                v.row(row.key, ui.Box { w: .Fill, h: .Fixed { pt: row.tall }, gap: CARD_GAP }) { mut v => for x in row.series { s.series_card(mut v, x, width, false) } }
+            }
+        }
+        v.col("end", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center }) { mut v =>
+            if b.lists.get_view(list_key(site, catalog, b.query)) is .Some(own) && (own.pending || own.going) { icon(mut v, "busy", .LoaderCircle, 14.0, t.muted) }
+        }
+    }
+}
+
+/// A series and its chapters.
+priv fn State.series_view(s: State, mut v: ui.View<Msg>, url: str, own: sites.Series) {
+    let t = s.theme
+    let reading = if s.browse.doing is .Reading(at) { at.clone() } else { "" }
+    let busy = s.browse.doing != .Nothing
+    v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0, pad: ui.Insets { left: GUTTER, right: GUTTER, top: 16.0, bottom: 8.0 } }) { mut v =>
+        s.back(mut v)
+        v.stack("cover", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 48.0 }, style: v.style(ui.Style { radius: 6.0, clip_children: true }) }) { mut v => s.cover(mut v, own.cover, 36.0, 48.0) }
+        v.col("about", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text_box("title", own.title, .Fill, .Fixed { pt: 18.0 }, ink(mut v, t.fg, semibold(13.0)))
+            v.text("count", s.browse.chapters, ink(mut v, t.muted, font(10.0)))
+        }
+    }
+    v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 } }) { mut v =>
+        for i in 0..own.chapters.len() {
+            let top = i.to_f32() * (CHAPTER + 2.0)
+            if top > s.browse.top + v.vp().h || top + CHAPTER < s.browse.top {
+                v.spacer("$i", .Fill, .Fixed { pt: CHAPTER })
+                continue
+            }
+            let x = own.chapters[i].clone()
+            let (on, off) = (reading == x.url, busy || x.locked)
+            let style = v.style(ui.Style { radius: 8.0, bg: if on { .Some(t.hover()) } else { .None }, hover_bg: if off && !on { .None } else { .Some(t.hover()) }, opacity: if off && !on { 0.5 } else { 1.0 } })
+            v.row("$i", ui.Box { w: .Fill, h: .Fixed { pt: CHAPTER }, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0), style }) { mut v =>
+                if !off { v.on_click(.Gallery(.Read(x.url.clone()))) }
+                v.describe(if off { ui.DISABLED } else { 0 }, x.title)
+                v.text_box("title", x.title, .Fill, .Fixed { pt: 16.0 }, ink(mut v, t.fg, font(11.0)))
+                if on { icon(mut v, "busy", .LoaderCircle, 14.0, t.muted) }
+                if x.locked {
+                    icon(mut v, "lock", .Lock, 12.0, t.muted)
+                    v.text("locked", s.words.t("gallery.locked"), ink(mut v, t.muted, font(9.0)))
+                }
+            }
+        }
+    }
+}
+
+/// The settings' page of the sites' accounts.
+fn State.site_accounts(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    s.section(mut v, "settings.gallery.accounts", "") { mut v =>
+        for i in 0..sites.SITES.len() {
+            let site = sites.SITES[i]
+            if i > 0 { rule(mut v, t, "above-${site.id()}", false) }
+            v.row(site.id(), ui.Box { w: .Fill, h: .Fixed { pt: 60.0 }, align: .Center, gap: 12.0 }) { mut v =>
+                v.text_box("name", site.name(), .Fill, .Hug, ink(mut v, t.fg, medium(12.0)))
+                if site.sign_in() is .None { return v.text("none", s.words.t("settings.gallery.noSignIn"), ink(mut v, t.muted, font(11.0))) }
+                let own: view Account = s.browse.accounts.get_view(site.id()) ?? return
+                if own is .Asked { return icon(mut v, "busy", .LoaderCircle, 14.0, t.muted) }
+                if own is .Known(name) && name != "" {
+                    v.row("who", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                        icon(mut v, "icon", .CircleCheck, 14.0, t.primary)
+                        v.text("name", s.words.with("settings.gallery.signedIn", "name", name), ink(mut v, t.muted, font(11.0)))
+                    }
+                }
+                let (known, waits) = (own is .Known(_), s.browse.signing.contains(site))
+                let ink_of = if known { t.danger } else { t.fg }
+                let style = v.style(ui.Style { radius: 8.0, border_w: if known { 0.0 } else { 1.0 }, border: .Some(t.input), bg: if known { .Some(t.faint_danger(false)) } else { .None }, hover_bg: if waits { .None } else if known { .Some(t.faint_danger(true)) } else { .Some(t.hover()) }, opacity: if waits { 0.5 } else { 1.0 } })
+                v.row("sign", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 0.0), style }) { mut v =>
+                    if !waits { v.on_click(.Gallery(.Sign { site, inward: !known })) }
+                    v.describe(if waits { ui.DISABLED } else { 0 }, if known { s.words.with("settings.gallery.signOutLabel", "site", site.name()) } else { s.words.t("settings.gallery.signIn") })
+                    icon(mut v, "icon", if known { .LogOut } else { .LogIn }, 14.0, ink_of)
+                    v.text("label", s.words.t(if known { "settings.gallery.signOut" } else { "settings.gallery.signIn" }), ink(mut v, ink_of, medium(11.0)))
+                }
+            }
+        }
+    }
+}

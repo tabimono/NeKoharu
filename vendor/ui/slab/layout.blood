@@ -597,7 +597,8 @@ priv fn grow_w<T: ui.engine.TextSystem>(decl: ui.engine.Decl, widths: Vec<ui.Siz
     let pad = pad_of(decl, i)
     let px = pad_x(pad)
     let inner_w = ui.nonneg_f32(r.w - px)
-    let x0 = r.x + ui.nonneg_f32(pad.left)
+    // Less than none on the left holds what's scrolled past, sideways.
+    let x0 = r.x + pad.left
     let (_, max_w) = effective_bounds_axis(decl, i, true)
     let unnarrowed = unnarrowed_w(widths[i], r.w, laid.nat[i].w, max_w)
     match decl.kind[i] {

@@ -24,10 +24,12 @@ const BAR: f64 = 40.0
 const THUMB_W: f64 = 48.0
 const THUMB_H: f64 = 64.0
 
-fn Room.of(size: ui.Size, pixels: ui.PixelSize) -> Room {
+/// The reader has all of it but the title.
+fn Room.of(size: ui.Size, pixels: ui.PixelSize, reading: bool) -> Room {
     if size.w <= 0.0 || pixels.w == 0 { return Room {} }
     let scale = (pixels.w.to_f64() / size.w.to_f64() * 120.0).round() / 120.0
-    let whole = [(x * scale).round() for x in [RAIL, SIDE, TOP, BOTTOM, BAR]]
+    let own: Vec<f64> = if reading { [0.0, 0.0, TOP, 0.0, 0.0] } else { [RAIL, SIDE, TOP, BOTTOM, BAR] }
+    let whole = [(x * scale).round() for x in own]
     let width = (pixels.w.to_f64() - whole[0] - whole[1]).max(1.0)
     let height = (pixels.h.to_f64() - whole[2] - whole[3] - whole[4]).max(1.0)
     let part = [(x / scale).to_f32() for x in whole]
@@ -35,7 +37,7 @@ fn Room.of(size: ui.Size, pixels: ui.PixelSize) -> Room {
 }
 
 fn paint(mut s: State, mut sh: ui.Window, size: ui.Size) needs { ui.WindowHost, native.C } {
-    s.room = Room.of(size, sh.pixel_size())
+    s.room = Room.of(size, sh.pixel_size(), s.reading.on && s.settings_at is .None)
     if s.renderer.len() == 0 && s.failure == "" {
         let made = if native.Gpu.open(sh.host_handle()) is .Some(gpu) { (try page.Renderer.new(gpu)).ok() } else { Option<page.Renderer>.None }
         match move made {
@@ -53,18 +55,19 @@ fn paint(mut s: State, mut sh: ui.Window, size: ui.Size) needs { ui.WindowHost, 
     s.paint_fonts(mut sh)
     s.paint_picker(mut sh)
     s.paint_samples(mut sh)
+    s.paint_covers(mut sh)
     if s.settings_at is .Some(_) { return s.paint_settings(mut sh) }
     if s.open.len() == 0 || s.renderer.len() == 0 || s.room.width == 0 { return }
     if s.pasting && s.open[0].canvas.typing.len() > 0 && sh.clipboard_read() is .Some(text) {
         let _ = try s.open[0].canvas.typing[0].insert(mut s.renderer[0].library, text.replace("\r\n", "\n"))
     }
     s.pasting = false
-    s.open[0].canvas.view.resize(s.room.width.to_f64(), s.room.height.to_f64(), s.room.scale, s.chosen.canvas.rulers)
+    s.open[0].canvas.view.resize(s.room.width.to_f64(), s.room.height.to_f64(), s.room.scale, s.chosen.canvas.rulers && !s.reading.on)
     s.build()
     s.thumb(mut sh)
     if s.open[0].canvas.frame.len() > 0 { s.compose(mut sh) }
     s.place_ime(mut sh)
-    let _ = sh.set_cursor(s.cursor())
+    let _ = sh.set_cursor(if s.reading.on { .Default } else { s.cursor() })
 }
 
 /// What the settings' boxes of text need of the window.
@@ -109,7 +112,7 @@ priv fn State.thumb(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, nati
             done = Thumb { image, width: (pw / s.room.scale).to_f32(), height: (ph / s.room.scale).to_f32() }
         }
         // Building it may have moved what the shown page is drawn from.
-        if s.open[0].page != .Some(id) { s.open[0].canvas.frame.clear() }
+        if s.open[0].page != .Some(id) || s.open[0].facing is .Some(_) { s.open[0].canvas.frame.clear() }
         s.build()
     }
     let _ = s.open[0].thumbs.replace(id, done)
