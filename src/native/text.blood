@@ -296,8 +296,9 @@ pub fn alphabetical<T>(locale: str, move items: Vec<(str, T)>) -> Vec<(str, T)> 
 priv fn said(res: i64) -> str needs { C } { if move (try taken(res)).ok() is .Some(r) { r.text() } else { "" } }
 /// A number as `locale` writes it, by one of ICU's number skeletons.
 pub fn number(locale: str, skeleton: str, value: f64) -> str needs { C } { said(C.text_number(locale, skeleton, value)) }
-/// A moment in seconds since 1970, as `locale` writes its day and time where the user is.
-pub fn date(locale: str, seconds: i64) -> str needs { C } { said(C.text_date(locale, seconds)) }
+/// A moment in seconds since 1970, as `locale` writes its day and time where the user is, without the narrow
+/// spaces some locales put in it, which few faces have.
+pub fn date(locale: str, seconds: i64) -> str needs { C } { said(C.text_date(locale, seconds)).replace(" ", " ") }
 /// Two measures side by side, as hours and minutes are.
 pub fn measures(locale: str, a: str, b: str) -> str needs { C } { said(C.text_measures(locale, a, b)) }
 /// The plural a count takes in `locale`: `one`, `few`, `other` and so on.
