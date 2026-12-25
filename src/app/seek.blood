@@ -219,6 +219,7 @@ fn State.on_seek(mut s: State, move msg: SeekMsg, mut c: ui.Cmds<Msg>) needs { n
         .Open => {
             s.finish()?
             s.to_panel(.Story)
+            s.chosen.side_shut = false
             s.search.open = true
             if s.box_of(.Find) is .None {
                 s.areas.push(Area { place: .Find, text: s.search.find.clone() })

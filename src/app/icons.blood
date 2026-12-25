@@ -109,6 +109,11 @@ fn grid(p: geom.Point, k: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(p.x.to_f32() *
 
 /// `i` drawn `size` points wide in `ink`.
 fn icon(mut v: ui.View<Msg>, key: str, i: Icon, size: f32, ink: ui.Color) {
+    if i == .LoaderCircle {
+        // It turns once a second.
+        v.canvas(key, ui.Size { w: size, h: size }) { mut c, _ => c.arc(ui.canvas.Pt.new(size / 2.0, size / 2.0), size * 0.375, 0.0, ui.motion.TAU * 0.8, ui.canvas.StrokeStyle { width: size / 12.0, ink, caps: ui.CAP_ROUND, drift: .Spin { rad_per_s: ui.motion.TAU } }) }
+        return v.decorative()
+    }
     v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
         let path = (try geom.Path.from_svg(i.path())).ok() ?? geom.Path {}
         let k = size / 24.0

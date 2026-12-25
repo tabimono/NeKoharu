@@ -156,6 +156,7 @@ priv fn State.key_field(s: State, mut v: ui.View<Msg>, vendor: str, on: bool) {
                     v.describe(0, s.words.with("settings.providers.clearCredential", "provider", name))
                     v.col("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "icon", .Eraser, 16.0, t.danger) }
                 }
+                s.tipped(mut v, s.words.with("settings.providers.clearCredential", "provider", name), "", true)
             }
         }
     }

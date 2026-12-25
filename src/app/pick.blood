@@ -231,7 +231,8 @@ fn State.search(s: State, mut v: ui.View<Msg>, label: str, starred: bool) {
         let field = v.style(ui.Style { bg: .Some(t.well), hover_bg: .Some(t.well), color: .Some(t.fg), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(11.0) })
         v.field("query", s.words.t(label), s.query, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: field }) { move text => .Query(text) }
         if s.query != "" { icon_button(mut v, t, "clear", .X, s.words.t("common.clearSearch"), 24.0, false, t.muted, .Query("")) }
-        if starred { s.star(mut v, "favorites", 14.0, 24.0, s.words.t("fontPicker.favoritesOnly"), s.chosen.only_favorites, .OnlyFavorites) }
+        if starred { s.star(mut v, "favorites", 14.0, 24.0, s.words.t("fontPicker.favoritesOnly"), s.chosen.only_favorites, .OnlyFavorites)
+            s.tipped(mut v, s.words.t("fontPicker.favoritesOnly"), "", true) }
     }
 }
 /// The search line, which takes the keys when its picker opens.

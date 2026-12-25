@@ -45,8 +45,7 @@ enum Msg {
     Haul { to: Option<Spot>, done: bool }
     /// The view upright again.
     Upright
-    /// The page at this place in the rail: alone, added to those chosen or taken out of them, or with all up to it.
-    Page { index: u64, add: bool, range: bool }
+    Rail(RailMsg)
     /// The menu of what to do with a page, or with every chosen one, at a point of the window.
     Actions { x: f32, y: f32, page: scene.Id, chosen: bool }
     CloseActions
@@ -289,6 +288,10 @@ struct State {
     grab: Option<Grab> = .None
     layer_menu: Option<(f32, f32, Actions)> = .None
     rows_top: f32 = 0.0
+    /// The page dragged in the rail, how far that is scrolled, and the panel's edge that's dragged.
+    taken: Option<Taken> = .None
+    pages_top: f32 = 0.0
+    edging: Option<Edge> = .None
     /// How far the history's window is from its corner, while it shows, and was before the last drag.
     history: Option<(Spot, Spot)> = .None
     /// What the type bar shows, one while there's a text for it, and a colour its wells were given.
@@ -503,10 +506,7 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
             s.open[0].canvas.back = .None
         }
         .Upright => if s.open.len() > 0 { s.open[0].canvas.view.turn = 0.0 }
-        .Page { index, add, range } => {
-            s.finish()?
-            if s.open.len() > 0 { s.choose(index, add, range) }
-        }
+        .Rail(msg) => s.on_rail(msg, mut c)?
         .Actions { x, y, page, chosen } => {
             if s.open.len() == 0 { return }
             if chosen && !s.open[0].chosen.contains(page) && (try s.open[0].session.project.order.index_of(page)) is .Ok(index) {

@@ -76,6 +76,7 @@ fn State.context_bar(s: State, mut v: ui.View<Msg>, key: str, bounds: geom.Rect,
                 }
                 v.col("grip", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "icon", .GripVertical, 12.0, t.muted) }
                 v.describe(0, s.words.t("canvas.moveBar"))
+                if s.hauled is .None { s.tipped(mut v, s.words.t("canvas.moveBar"), "", true) }
                 v.on_drag { e =>
                     let moved = s.hauled is .Some(_) || e.dx * e.dx + e.dy * e.dy >= PULL * PULL
                     if e.kind is .Cancel { .Some(.Haul { to: s.chosen.bar, done: true }) } else if moved { .Some(.Haul { to: .Some(Spot { x: rest.x + e.dx, y: rest.y + e.dy }), done: e.kind is .End }) } else { .None }

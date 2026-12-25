@@ -23,6 +23,7 @@ fn start(s: State, mut v: ui.View<Msg>) {
                     }
                 }
                 icon_button(mut v, t, "settings", .Settings, s.words.t("menu.settings"), 32.0, false, t.muted, .Settings(.Some(.Appearance)))
+                s.tipped(mut v, s.words.t("menu.settings"), "", true)
             }
             v.spacer("gap", .Fill, .Fixed { pt: 28.0 })
             if s.chosen.gallery { return s.gallery(mut v) }

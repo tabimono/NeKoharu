@@ -364,6 +364,7 @@ priv fn State.write_in(s: State, mut v: ui.View<Msg>) {
             v.spacer("between", .Fill, .Fixed { pt: 1.0 })
             let busy = s.chat.running is .Some(_)
             round(mut v, t, "new", .SquarePen, 14.0, s.words.t("agent.newChat"), !busy && s.chat.turns.len() > 0, false, .Chat(.New))
+            s.tipped(mut v, s.words.t("agent.newChat"), "", true)
             if busy { round(mut v, t, "stop", .Square, 12.0, s.words.t("agent.cancel"), true, true, .Chat(.Stop)) } else { round(mut v, t, "send", .ArrowUp, 16.0, s.words.t("agent.send"), s.chat.prompt.trim() != "" && s.speaks.model is .Some(_), true, .Chat(.Send)) }
         }
     }

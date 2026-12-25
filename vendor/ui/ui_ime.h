@@ -79,6 +79,16 @@ static inline uint32_t ui_utf8_scalar_at(const uint8_t *s, size_t len, size_t i)
     return (cp != 0u || s[i] == 0u) ? cp : 0xFFFDu;
 }
 
+// Whether 'cp' is of a script written right to left.
+static inline bool ui_scalar_rtl(uint32_t cp) {
+    return (cp >= 0x0590u && cp <= 0x08FFu) || (cp >= 0xFB1Du && cp <= 0xFDFFu) || (cp >= 0xFE70u && cp <= 0xFEFEu)
+        || (cp >= 0x10800u && cp <= 0x10FFFu) || (cp >= 0x1E800u && cp <= 0x1EFFFu);
+}
+static inline bool ui_utf8_has_rtl(const uint8_t *s, size_t len) {
+    for (size_t i = 0; i < len; i++) if (s[i] >= 0xD6u && ui_scalar_rtl(ui_utf8_scalar_at(s, len, i))) return true;
+    return false;
+}
+
 // Fixed-capacity FIFO queue of NUL-terminated UTF-8 IME commit payloads (zero-init is empty).
 typedef struct UiImeCommitQueue {
     char     slots[UI_IME_COMMIT_MAX][UI_IME_BUF_CAP];

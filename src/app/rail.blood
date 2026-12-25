@@ -1,0 +1,181 @@
+/// What's dragged at the canvas's sides: a page to its new place in the rail, and the edges of the panels beside the canvas.
+namespace app
+
+/// The page a press in the rail took, and the place of the one it's over once it's dragged.
+@derive(Copy) struct Taken { page: scene.Id, index: u64, add: bool, range: bool, from: (f32, f32), moved: bool = false, over: Option<u64> = .None }
+
+@derive(Copy) enum RailMsg {
+    Press(Taken)
+    Carry { x: f32, y: f32 }
+    Drop
+    Quit
+    /// An edge is pressed, dragged to a point across the window, let go, or put back where it was at first.
+    Edge(bool)
+    To(f32)
+    Rest
+    Reset(bool)
+}
+
+/// A panel's edge while it's dragged: whether it's the rail's, how wide the panel was, and how wide it is, or that it's folded.
+@derive(Copy) struct Edge { rail: bool, was: f32, wide: f32, shut: bool }
+
+/// How far a press goes before it drags.
+priv const SLIP: f32 = 4.0
+priv const PAGE: f32 = 78.0
+const PAGES_AROUND: f32 = 6.0
+/// The rail's head and foot.
+priv const HEAD: f32 = 40.0
+priv const FOOT: f32 = 32.0
+/// A folded panel's width, and the least the canvas keeps.
+const FOLDED: f32 = 48.0
+const CANVAS: f32 = 420.0
+/// How far to each side of an edge it's taken.
+priv const NEAR: f32 = 5.0
+
+fn pages_id() -> ui.Id { ui.key("root").child("editor").child("middle").child("rail").child("in").child("body").child("pages") }
+
+/// The least and the most a panel is dragged to, short of folding.
+fn bounds(rail: bool) -> (f32, f32) { if rail { (160.0, 320.0) } else { (280.0, 480.0) } }
+
+/// The panels as chosen, or as they're dragged: how wide each is, and what of it shows.
+fn State.panes(s: State) -> ((f32, f32), (f32, f32)) {
+    let (rail, side, no_rail, no_side) = (s.chosen.rail, s.chosen.side, s.chosen.rail_shut, s.chosen.side_shut)
+    if s.edging is .Some(e) { if e.rail {
+        rail = e.wide
+        no_rail = e.shut
+    } else {
+        side = e.wide
+        no_side = e.shut
+    } }
+    // A narrower window takes from the panels before it takes from the canvas's least.
+    let spare = s.size.w - CANVAS
+    side = side.min(spare - if no_rail { FOLDED } else { rail }).max(bounds(false).0)
+    rail = rail.min(spare - if no_side { FOLDED } else { side }).max(bounds(true).0)
+    ((rail, if no_rail { FOLDED } else { rail }), (side, if no_side { FOLDED } else { side }))
+}
+
+fn State.on_rail(mut s: State, msg: RailMsg, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Clock, std.sys.Random } fails { scene.Error } {
+    if s.open.len() == 0 { return }
+    match msg {
+        .Press(own) => s.taken = .Some(own)
+        .Carry { x, y } => {
+            let .Some(own) = s.taken else { return }
+            if !own.moved && ((x - own.from.0) * (x - own.from.0) + (y - own.from.1) * (y - own.from.1)).sqrt() < SLIP { return }
+            own.moved = true
+            let (top, tall, count) = (s.room.top + HEAD, (s.size.h - s.room.top - s.room.bottom - HEAD - FOOT).max(PAGE), s.open[0].session.project.order.len())
+            let at = y - top + s.pages_top - PAGES_AROUND
+            let inside = y >= top && y < top + tall && x >= PAGES_AROUND && x < s.room.rail - PAGES_AROUND
+            own.over = if inside && at >= 0.0 && at % PAGE < PAGE - 2.0 && (at / PAGE).to_u64() < count { .Some((at / PAGE).to_u64()) } else { .None }
+            s.taken = .Some(own)
+            // Past an end it scrolls on.
+            if y < top + 20.0 { s.reveals.push(Reveal { id: pages_id(), top: (s.pages_top - 12.0).max(0.0), bottom: s.pages_top, room: tall }) }
+            if y > top + tall - 20.0 { s.reveals.push(Reveal { id: pages_id(), top: s.pages_top + tall, bottom: s.pages_top + tall + 12.0, room: tall }) }
+        }
+        .Drop => {
+            let .Some(own) = std.mem.replace(mut s.taken, .None) else { return }
+            s.finish()?
+            if !own.moved { return s.choose(own.index, own.add, own.range) }
+            // A page dropped on another takes its place, which counts once it's taken out.
+            let order = s.open[0].session.project.order.clone()
+            if own.over is .Some(to) && to < order.len() && order[to] != own.page {
+                let _ = s.open[0].session.edit("move_page", [scene.Op.MovePage { page: own.page.text(), index: to }])?
+                s.touched(mut c)
+            }
+        }
+        .Quit => s.taken = .None
+        .Edge(rail) => {
+            let ((left, _), (right, _)) = s.panes()
+            let (wide, shut) = if rail { (left, s.chosen.rail_shut) } else { (right, s.chosen.side_shut) }
+            s.edging = .Some(Edge { rail, was: wide, wide, shut })
+        }
+        .To(x) => {
+            let .Some(e) = s.edging else { return }
+            let ((_, left), (_, right)) = s.panes()
+            let (least, most) = bounds(e.rail)
+            let wide = if e.rail { x } else { s.size.w - x }
+            let fits = s.size.w - CANVAS - if e.rail { right } else { left }
+            // Halfway below the least it folds, and opens to the width it had.
+            let shut = wide < (FOLDED + least) / 2.0
+            s.edging = .Some(Edge { shut, wide: if shut { e.was } else { wide.min(fits).min(most).max(least).round() }, ..e })
+        }
+        .Rest => {
+            let .Some(e) = std.mem.replace(mut s.edging, .None) else { return }
+            if e.rail {
+                s.chosen.rail = e.wide
+                s.chosen.rail_shut = e.shut
+            } else {
+                s.chosen.side = e.wide
+                s.chosen.side_shut = e.shut
+            }
+        }
+        .Reset(rail) => {
+            s.edging = .None
+            let new = Workspace {}
+            if rail {
+                s.chosen.rail = new.rail
+                s.chosen.rail_shut = false
+            } else {
+                s.chosen.side = new.side
+                s.chosen.side_shut = false
+            }
+        }
+    }
+}
+
+/// What a page's row does with the pointer: a press picks it once it's let go, and drags it when it moves.
+fn State.on_page_row(s: State, e: ui.InputEvent, index: u64, page: scene.Id) -> ui.Reply<Msg> {
+    let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
+    let held = s.taken is .Some(_)
+    match e.kind {
+        .Down { button, .. } => if button is .Right { .Send(.Actions { x, y, page, chosen: true }) } else if button is .Left { .Send(.Rail(.Press(Taken { page, index, add: e.mods.cmd || e.mods.ctrl, range: e.mods.shift, from: (x, y) }))) } else { .Pass }
+        .Move => if held { .Send(.Rail(.Carry { x, y })) } else { .Pass }
+        .Up { .. } => if held { .Send(.Rail(.Drop)) } else { .Pass }
+        .Cancel => if held { .Send(.Rail(.Quit)) } else { .Pass }
+        .Key { key, .. } => if key is .Escape && held { .Send(.Rail(.Quit)) } else { .Pass }
+        _ => .Pass
+    }
+}
+
+/// How many of a page's texts are translated, as a ring and a count.
+fn State.translated_ring(s: State, mut v: ui.View<Msg>, done: u64, all: u64, index: u64, page: scene.Id) {
+    let t = s.theme
+    let label = s.words.with("navigator.translated", "translated", "$done").replace("{{total}}", "$all")
+    v.row("done", ui.Box { w: .Hug, h: .Fixed { pt: 13.0 }, align: .Center, gap: 4.0 }) { mut v =>
+        v.canvas_static("ring", ui.Size { w: 12.0, h: 12.0 }) { mut c =>
+            let (middle, start) = (ui.canvas.Pt.new(6.0, 6.0), -ui.motion.TAU / 4.0)
+            c.arc(middle, 4.875, 0.0, ui.motion.TAU, ui.canvas.StrokeStyle { width: 1.5, ink: t.thin(t.fg, 0.1) })
+            if done > 0 { c.arc(middle, 4.875, start, start + ui.motion.TAU * done.to_f32() / all.to_f32(), ui.canvas.StrokeStyle { width: 1.5, ink: t.primary }) }
+        }
+        v.decorative()
+        v.text("count", "$done / $all", ink(mut v, t.muted, font(9.0)))
+    }
+    v.describe(0, label)
+    v.on_input { move e =>
+        if s.taken is .None && e.kind is .Move { s.tip_of(e.rect, label, "", false) } else if e.kind is .Leave { s.tip_gone() } else { s.on_page_row(e, index, page) }
+    }
+}
+
+/// What the panels are widened by, over the canvas's sides.
+fn State.grips(s: State, mut v: ui.View<Msg>) {
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.row("grips", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: s.room.top, bottom: s.room.bottom }, style: over }) { mut v =>
+        v.spacer("rail", .Fixed { pt: s.room.rail - NEAR }, .Fill)
+        s.grip(mut v, "left", true)
+        v.spacer("work", .Fill, .Fill)
+        s.grip(mut v, "right", false)
+        v.spacer("side", .Fixed { pt: s.room.pane - NEAR }, .Fill)
+    }
+}
+priv fn State.grip(s: State, mut v: ui.View<Msg>, key: str, rail: bool) {
+    v.col(key, ui.Box { w: .Fixed { pt: NEAR * 2.0 }, h: .Fill }) { _ => () }
+    v.on_input { move e =>
+        let held = s.edging is .Some(_)
+        match e.kind {
+            .Down { button: .Left, clicks } => .Send(.Rail(if clicks == 2 { .Reset(rail) } else { .Edge(rail) }))
+            .Move => if held { .Send(.Rail(.To(e.rect.x + e.x))) } else { .Send(.Framing(.Over(.Some(2)))) }
+            .Up { .. } | .Cancel => if held { .Send(.Rail(.Rest)) } else { .Pass }
+            .Leave => .Send(.Framing(.Over(.None)))
+            _ => .Pass
+        }
+    }
+}

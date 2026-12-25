@@ -11,6 +11,7 @@
 UI_LINUX_DEP_LIB("harfbuzz");
 UI_LINUX_DEP_LIB("fontconfig");
 UI_LINUX_DEP_LIB("freetype");
+UI_LINUX_DEP_LIB("icuuc");
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +24,7 @@ UI_LINUX_DEP_LIB("freetype");
 #include <hb.h>
 #include <hb-ft.h>
 #include <pthread.h>
+#include <unicode/ubidi.h>
 
 #define FONT_CACHE   96u
 // The glyph map is open-addressed; GLYPH_BITS sizes it, a power of two.
@@ -231,11 +233,12 @@ static bool font_has(hb_font_t *f, uint32_t ch) {
     return f && hb_font_get_nominal_glyph(f, ch, &g);
 }
 
-void ui_shape_mixed(hb_buffer_t *buf, const uint8_t *s, uint32_t len, void *ctx, UiFontOf font, UiShaped put) {
-    int all = len > 0x7FFFFFFFu ? 0x7FFFFFFF : (int)len;
+// Shapes bytes [from, to) of a line, which run one way: 'way', or the way their script does.
+static void shape_piece(hb_buffer_t *buf, const uint8_t *s, int all, uint32_t from, uint32_t to, hb_direction_t way, void *ctx, UiFontOf font, UiShaped put) {
     hb_font_t *own = font(ctx, 0);
     hb_buffer_clear_contents(buf);
-    hb_buffer_add_utf8(buf, (const char *)s, all, 0, all);
+    hb_buffer_add_utf8(buf, (const char *)s, all, from, (int)(to - from));
+    if (way != HB_DIRECTION_INVALID) hb_buffer_set_direction(buf, way);
     hb_buffer_guess_segment_properties(buf);
     bool backward = hb_buffer_get_direction(buf) == HB_DIRECTION_RTL;
     hb_shape(own, buf, NULL, 0);
@@ -251,10 +254,10 @@ void ui_shape_mixed(hb_buffer_t *buf, const uint8_t *s, uint32_t len, void *ctx,
     struct { uint32_t from, to, which; } cuts[64];
     uint32_t count = 0;
     hb_unicode_funcs_t *uni = hb_unicode_funcs_get_default();
-    for (uint32_t i = 0; i < (uint32_t)all;) {
+    for (uint32_t i = from; i < to;) {
         uint32_t next = i + 1u;
-        while (next < (uint32_t)all && (s[next] & 0xC0u) == 0x80u) next++;
-        uint32_t ch = ui_utf8_scalar_at(s, len, i);
+        while (next < to && (s[next] & 0xC0u) == 0x80u) next++;
+        uint32_t ch = ui_utf8_scalar_at(s, (size_t)all, i);
         hb_unicode_general_category_t kind = hb_unicode_general_category(uni, ch);
         bool joins = kind == HB_UNICODE_GENERAL_CATEGORY_NON_SPACING_MARK || kind == HB_UNICODE_GENERAL_CATEGORY_ENCLOSING_MARK ||
             kind == HB_UNICODE_GENERAL_CATEGORY_SPACING_MARK || kind == HB_UNICODE_GENERAL_CATEGORY_FORMAT || kind == HB_UNICODE_GENERAL_CATEGORY_CONTROL;
@@ -277,11 +280,51 @@ void ui_shape_mixed(hb_buffer_t *buf, const uint8_t *s, uint32_t len, void *ctx,
         uint32_t c = backward ? count - 1u - k : k;
         hb_buffer_clear_contents(buf);
         hb_buffer_add_utf8(buf, (const char *)s, all, cuts[c].from, (int)(cuts[c].to - cuts[c].from));
+        if (way != HB_DIRECTION_INVALID) hb_buffer_set_direction(buf, way);
         hb_buffer_guess_segment_properties(buf);
         hb_shape(font(ctx, cuts[c].which), buf, NULL, 0);
         info = hb_buffer_get_glyph_infos(buf, &n);
         put(ctx, cuts[c].which, info, hb_buffer_get_glyph_positions(buf, &n), n);
     }
+}
+
+void ui_shape_mixed(hb_buffer_t *buf, const uint8_t *s, uint32_t len, void *ctx, UiFontOf font, UiShaped put) {
+    int all = len > 0x7FFFFFFFu ? 0x7FFFFFFF : (int)len;
+    UChar *wide = NULL;
+    uint32_t *at = NULL;
+    UBiDi *bidi = NULL;
+    int32_t units = 0, runs = 0;
+    UErrorCode e = U_ZERO_ERROR;
+    if (ui_utf8_has_rtl(s, (size_t)all) && (wide = malloc((size_t)all * sizeof(*wide))) && (at = malloc(((size_t)all + 1u) * sizeof(*at)))) {
+        for (uint32_t i = 0; i < (uint32_t)all;) {
+            uint32_t ch = ui_utf8_scalar_at(s, (size_t)all, i);
+            if (ch > 0xFFFFu) {
+                at[units] = i;
+                wide[units++] = U16_LEAD(ch);
+                at[units] = i;
+                wide[units++] = U16_TRAIL(ch);
+            } else {
+                at[units] = i;
+                wide[units++] = (UChar)ch;
+            }
+            i++;
+            while (i < (uint32_t)all && (s[i] & 0xC0u) == 0x80u) i++;
+        }
+        at[units] = (uint32_t)all;
+        bidi = ubidi_openSized(units, 0, &e);
+        // The interface runs left to right, in every language.
+        ubidi_setPara(bidi, wide, units, 0, NULL, &e);
+        runs = ubidi_countRuns(bidi, &e);
+    }
+    if (U_FAILURE(e) || runs == 0) shape_piece(buf, s, all, 0, (uint32_t)all, HB_DIRECTION_INVALID, ctx, font, put);
+    else for (int32_t i = 0; i < runs; i++) {
+        int32_t start = 0, count = 0;
+        bool back = ubidi_getVisualRun(bidi, i, &start, &count) == UBIDI_RTL;
+        shape_piece(buf, s, all, at[start], at[start + count], back ? HB_DIRECTION_RTL : HB_DIRECTION_LTR, ctx, font, put);
+    }
+    if (bidi) ubidi_close(bidi);
+    free(at);
+    free(wide);
 }
 
 static void forget_glyphs(UiText *t) {
@@ -720,6 +763,28 @@ static void emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const
         while (p1 < len && s[p1] != '\n') p1++;
         float pw = 0.0f;
         const Shaped *shaped = NULL;
+        if (ui_utf8_has_rtl(s + p0, p1 - p0)) {
+            // Its glyphs aren't in the order it's read, so it's cut into lines first, and each is shaped alone.
+            for (uint32_t from = p0; from < p1;) {
+                if (base + f->descent_px > bottom + 0.5f || lines >= MAX_LINES) return;
+                uint32_t end = from;
+                for (uint32_t to = from + 1u; to <= p1; to++) {
+                    if (to < p1 && s[to] != ' ') continue;
+                    shape(t, f, fb, tr->size_milli, s + from, to - from, &pw, &shaped);
+                    if (pw > box_w && end > from) break;
+                    end = to;
+                    if (pw > box_w) break;
+                }
+                uint32_t many = shape(t, f, fb, tr->size_milli, s + from, end - from, &pw, &shaped);
+                emit_range(t, em, f, fb, tr->size_milli, shaped, 0, many, box_x, base);
+                lines++;
+                base += pitch;
+                from = end + 1u;
+            }
+            if (p1 >= len) break;
+            p0 = p1 + 1;
+            continue;
+        }
         uint32_t n = p1 > p0 ? shape(t, f, fb, tr->size_milli, s + p0, p1 - p0, &pw, &shaped) : 0u;
         uint32_t start = 0;
         do {

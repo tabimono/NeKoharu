@@ -16,7 +16,7 @@ const TOOLS: [(Shortcut, canvas.Tool, Icon, str); 14] = [
 @derive(Copy, Eq) enum Card { Color(Well), Brush, Wand }
 
 /// The name of what the pointer is on, with its key, and where that is; it shows right of it, or under it.
-@derive(Eq) struct Tip { label: str, key: str = "", at: ui.Rect, under: bool = false }
+@derive(Eq) struct Tip { label: str, key: str = "", at: ui.Rect, under: bool = false, on: Option<Tab> = .None }
 
 /// A colour as its hue in degrees, its saturation and its value, which keep the hue of a grey.
 @derive(Copy, Eq) struct Hsv { h: f32 = 0.0, s: f32 = 0.0, v: f32 = 0.0 }
@@ -150,21 +150,23 @@ fn State.say(mut s: State, text: str, mut c: ui.Cmds<Msg>) {
 fn State.tipped(s: State, mut v: ui.View<Msg>, label: str, key: str, under: bool) {
     v.on_input { move e =>
         match e.kind {
-            .Move => {
-                let tip = Tip { label: label.clone(), key: key.clone(), at: e.rect, under }
-                if s.card is .None && s.tip != .Some(tip.clone()) { .Send(.Tip(.Some(move tip))) } else { .Pass }
-            }
-            .Leave => if s.tip is .Some(_) { .Send(.Tip(.None)) } else { .Pass }
-            .Down { .. } => .Pass
+            .Move => s.tip_of(e.rect, label, key, under)
+            .Leave => s.tip_gone()
             _ => .Pass
         }
     }
 }
+fn State.tip_of(s: State, at: ui.Rect, label: str, key: str, under: bool) -> ui.Reply<Msg> {
+    let tip = Tip { label: label.clone(), key: key.clone(), at, under, on: s.settings_at }
+    if s.card is .None && s.tip != .Some(tip.clone()) { .Send(.Tip(.Some(move tip))) } else { .Pass }
+}
+fn State.tip_gone(s: State) -> ui.Reply<Msg> { if s.tip is .Some(_) { .Send(.Tip(.None)) } else { .Pass } }
+/// Under what it names or on its right; over it or on its left where there's no room.
 fn State.tip_card(s: State, mut v: ui.View<Msg>, tip: Tip) {
     let t = s.theme
     let key = if tip.key == "" { "" } else { tip.key.clone() }
     let wide = v.measure_text(tip.label, font(12.0)) + if key == "" { 0.0 } else { 8.0 + v.measure_text(key, font(12.0)) } + 24.0
-    let (left, top) = if tip.under { ((tip.at.x + (tip.at.w - wide) / 2.0).min(v.vp().w - wide - 6.0).max(6.0), tip.at.y + tip.at.h + 6.0) } else { (tip.at.x + tip.at.w + 6.0, tip.at.y + (tip.at.h - 28.0) / 2.0) }
+    let (left, top) = if tip.under { ((tip.at.x + (tip.at.w - wide) / 2.0).min(v.vp().w - wide - 6.0).max(6.0), if tip.at.y + tip.at.h + 40.0 > v.vp().h { tip.at.y - 34.0 } else { tip.at.y + tip.at.h + 6.0 }) } else { (if tip.at.x + tip.at.w + 12.0 + wide > v.vp().w { (tip.at.x - wide - 6.0).max(6.0) } else { tip.at.x + tip.at.w + 6.0 }, tip.at.y + (tip.at.h - 28.0) / 2.0) }
     v.col("tip-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
         v.row("tip", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(t.fg), radius: 6.0 }) }) { mut v =>
             v.text("label", tip.label, ink(mut v, t.canvas, font(12.0)))
@@ -228,7 +230,7 @@ fn State.opens(s: State, mut v: ui.View<Msg>, card: Card, label: str, name: str)
             .Down { button, .. } if button is .Left => .Send(.Card(.Some((card, e.rect))))
             .Key { key, .. } if key is .Enter || key is .Space => .Send(.Card(.Some((card, e.rect))))
             .Move => {
-                let tip = Tip { label: name.clone(), at: e.rect }
+                let tip = Tip { label: name.clone(), at: e.rect, on: s.settings_at }
                 if s.card is .None && s.tip != .Some(tip.clone()) { .Send(.Tip(.Some(move tip))) } else { .Pass }
             }
             .Leave => if s.tip is .Some(_) { .Send(.Tip(.None)) } else { .Pass }

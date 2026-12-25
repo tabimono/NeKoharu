@@ -33,6 +33,11 @@ fn Around.name(a: Around) -> str { match a { .Default => "default", .Black => "b
     shortcuts: Map<str, Option<str>> = Map.new()
     /// The tool, its options, the grid and the rulers.
     canvas: canvas.Settings = canvas.Settings {}
+    /// How wide the pages and the panels are, in points, and whether each is folded.
+    rail: f32 = 160.0
+    rail_shut: bool = false
+    side: f32 = 340.0
+    side_shut: bool = false
     /// Where the bars beside a selection are pinned, in points from the canvas's corner; none while they follow it.
     bar: Option<Spot> = .None
     /// The looks saved from texts, in the order they were saved.
@@ -53,7 +58,7 @@ fn Workspace.open(file: str) -> Workspace needs { std.sys.Fs } {
     let text: Option<str> = try std.sys.Fs.read_text(file)
     let own: Option<Workspace> = if text is .Some(held) { try std.json.decode<Workspace>(held) } else { .None }
     let w = own ?? Workspace {}
-    if w.stages.len() == 0 { Workspace {} } else { w }
+    if w.stages.len() == 0 || !(w.rail >= bounds(true).0 && w.rail <= bounds(true).1 && w.side >= bounds(false).0 && w.side <= bounds(false).1) { Workspace {} } else { w }
 }
 
 /// Keeps the choices, if any changed.

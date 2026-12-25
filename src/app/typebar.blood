@@ -861,7 +861,8 @@ fn State.ruby_card(s: State, mut v: ui.View<Msg>, at: ui.Rect) {
                 let field = v.style(ui.Style { bg: .Some(t.floating), hover_bg: .Some(t.floating), color: .Some(if s.ruby == "" { t.muted } else { t.fg }), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(12.0), pad: ui.Insets.xy(6.0, 3.0) })
                 v.field("ruby", s.words.t("inspector.ruby"), s.ruby, ui.FieldSpec { w: .Fixed { pt: 176.0 }, h: .Fixed { pt: 24.0 }, style: field }) { move text => .Lettering(.SetRuby(text)) }
                 v.on_key(.Enter, ui.Mods {}, .Lettering(.CloseRuby(true)))
-                if s.ruby != "" { icon_button(mut v, t, "remove", .X, s.words.t("inspector.removeRuby"), 24.0, false, t.muted, .Lettering(.NoRuby)) }
+                if s.ruby != "" { icon_button(mut v, t, "remove", .X, s.words.t("inspector.removeRuby"), 24.0, false, t.muted, .Lettering(.NoRuby))
+                    s.tipped(mut v, s.words.t("inspector.removeRuby"), "", true) }
             }
         }
     }

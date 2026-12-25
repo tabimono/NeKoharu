@@ -269,6 +269,7 @@ priv fn State.told_text(s: State, mut v: ui.View<Msg>, x: ToldText) {
                     v.describe(if p.locked { ui.DISABLED } else { 0 }, label)
                     icon(mut v, "icon", .Languages, 12.0, t.on_accent)
                 }
+                s.tipped(mut v, label, "", true)
             }
             if over {
                 v.stack("more", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, pad: ui.Insets.all(4.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(t.canvas), hover_bg: .Some(t.hover()), border_w: 1.0, border: .Some(t.border) }) }) { mut v => icon(mut v, "icon", .MoreHorizontal, 12.0, t.muted) }

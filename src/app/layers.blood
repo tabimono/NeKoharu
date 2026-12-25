@@ -282,9 +282,9 @@ fn State.on_rows(mut s: State, lanes: work.Lanes, move msg: RowMsg, mut c: ui.Cm
 /// The right side: the panels, each at its full height.
 fn State.sidebar(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
-    v.row("side", ui.Box { w: .Fixed { pt: s.room.side }, h: .Fill, style: v.style(ui.Style { bg: .Some(t.panel) }) }) { mut v =>
+    v.row("side", ui.Box { w: .Fixed { pt: s.room.pane }, h: .Fill, style: v.style(ui.Style { bg: .Some(t.panel), clip_children: true }) }) { mut v =>
         rule(mut v, t, "rule", true)
-        v.col("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("in", ui.Box { w: .Fixed { pt: s.room.side - 1.0 }, h: .Fill }) { mut v =>
             v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
                 for (panel, i, key) in [(Panel.Layers, Icon.Layers, "layers.title"), (Panel.Story, Icon.BookOpenText, "story.title"), (Panel.Agent, Icon.Bot, "agent.title")] {
                     let on = s.panel == panel

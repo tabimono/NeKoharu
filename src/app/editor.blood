@@ -41,6 +41,7 @@ fn editor(s: State, mut v: ui.View<Msg>) needs { native.C } {
         }
         s.status(mut v)
     }
+    s.grips(mut v)
     if s.menu is .Some(menu) { s.dropped(mut v, menu) }
     if s.choice is .Some(choice) { s.choices(mut v, choice) }
     if s.gpu_card { s.gpu_about(mut v) }
@@ -203,8 +204,9 @@ priv fn State.rail(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
     let o: view Project = s.open[0]
     let p: view scene.Project = o.session.project
-    v.row("rail", ui.Box { w: .Fixed { pt: s.room.rail }, h: .Fill, style: v.style(ui.Style { bg: .Some(t.title) }) }) { mut v =>
-        v.col("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+    let wide = s.room.rail.max(bounds(true).0)
+    v.row("rail", ui.Box { w: .Fixed { pt: s.room.rail }, h: .Fill, style: v.style(ui.Style { bg: .Some(t.title), clip_children: true }) }) { mut v =>
+        v.col("in", ui.Box { w: .Fixed { pt: wide - 1.0 }, h: .Fill }) { mut v =>
             v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
                 v.text("title", s.words.t("navigator.pages"), ink(mut v, t.fg, semibold(11.0)))
                 v.text("count", "${p.order.len()}", ink(mut v, t.muted, font(9.0)))
@@ -218,18 +220,19 @@ priv fn State.rail(s: State, mut v: ui.View<Msg>) {
                     v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
                         v.text("title", s.words.t("navigator.emptyTitle"), ink(mut v, t.fg, medium(11.0)))
                         v.spacer("a", .Fill, .Fixed { pt: 4.0 })
-                        paragraph(mut v, "about", s.words.t("navigator.emptyDescription"), 10.0, t.muted, s.room.rail - 33.0, .Center)
+                        paragraph(mut v, "about", s.words.t("navigator.emptyDescription"), 10.0, t.muted, wide - 33.0, .Center)
                         v.spacer("b", .Fill, .Fixed { pt: 12.0 })
                         s.import_button(mut v)
                     }
                     return
                 }
-                v.scroll("pages", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets.all(6.0) }) { mut v =>
+                v.scroll("pages", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets.all(PAGES_AROUND) }) { mut v =>
                     for i in 0..p.order.len() { if p.page(p.order[i]) is .Some(on) { s.page(mut v, i, on) } }
                 }
             }
             v.row("foot", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets { left: 6.0, right: 6.0, top: 2.0, bottom: 6.0 } }) { mut v =>
                 icon_button(mut v, t, "settings", .Settings, s.words.t("menu.settings"), 24.0, false, t.muted, .Settings(.Some(.Appearance)))
+                s.tipped(mut v, s.words.t("menu.settings"), "", false)
                 s.gpu_button(mut v)
             }
         }
@@ -244,9 +247,10 @@ priv fn State.page(s: State, mut v: ui.View<Msg>, i: u64, on: scene.Page) {
     let id = on.id
     let (shown, chosen) = (o.page == .Some(id), o.chosen.contains(id))
     let key = id.text()
+    let (dragged, target) = if s.taken is .Some(own) && own.moved { (own.page == id, own.page != id && own.over == .Some(i)) } else { (false, false) }
     let over = v.hover_within(v.scope_id().child(key))
     let fill: Option<ui.Color> = if shown { .Some(t.accent) } else if chosen { .Some(t.hover()) } else { .None }
-    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 76.0 }, align: .Center, gap: 10.0, pad: ui.Insets { left: 6.0, right: 2.0 }, style: v.style(ui.Style { radius: 12.0, bg: fill, hover_bg: .Some(if shown { t.accent } else { t.hover() }) }) }) { mut v =>
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 76.0 }, align: .Center, gap: 10.0, pad: ui.Insets { left: 6.0, right: 2.0 }, style: v.style(ui.Style { radius: 12.0, bg: fill, hover_bg: .Some(if shown { t.accent } else { t.hover() }), opacity: if dragged { 0.5 } else { 1.0 }, border_w: if target { 2.0 } else { 0.0 }, border: if target { .Some(t.thin(t.primary, 0.6)) } else { .None } }) }) { mut v =>
         v.col("box", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 64.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(t.well), radius: 8.0, clip_children: true }) }) { mut v =>
             if o.thumbs.get_cloned(id) is .Some(own) && !own.image.is_none() { v.image("image", ui.Size { w: own.width, h: own.height }, own.image) }
         }
@@ -264,15 +268,10 @@ priv fn State.page(s: State, mut v: ui.View<Msg>, i: u64, on: scene.Page) {
             }
             v.text("size", "${on.size.width} × ${on.size.height}", ink(mut v, t.muted, font(9.0)))
             let (done, all) = translated(on.layers)
-            if all > 0 { v.text("done", "$done / $all", ink(mut v, t.muted, font(9.0))) }
+            if all > 0 { s.translated_ring(mut v, done, all, i, id) }
         }
     }
-    v.on_input { move e =>
-        match e.kind {
-            .Down { button, .. } => if button is .Right { .Send(.Actions { x: e.rect.x + e.x, y: e.rect.y + e.y, page: id, chosen: true }) } else if button is .Left { .Send(.Page { index: i, add: e.mods.cmd || e.mods.ctrl, range: e.mods.shift }) } else { .Pass }
-            _ => .Pass
-        }
-    }
+    v.on_input { move e => s.on_page_row(e, i, id) }
 }
 
 /// What can be done with pages, at the point their menu was asked for.

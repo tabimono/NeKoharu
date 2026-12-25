@@ -21,6 +21,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) needs { native.C } {
                 start(s, mut v)
             }
             if s.menu is .Some(menu) { s.dropped(mut v, menu) }
+            if s.tip is .Some(tip) { s.tip_card(mut v, tip) }
         }
         if s.about || s.update is .Some(_) { s.help_card(mut v) }
         if s.send_as is .Some((_, to)) {
@@ -103,7 +104,10 @@ priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, talker: Talke
                 state.bring(sh, lanes, mut w)
                 state.size = w.draft.vp()
                 state.reading.near = w.eph.pointer_y >= state.size.h - REACH && w.eph.pointer_y <= state.size.h && w.eph.pointer_x >= 0.0
+                // What it names may be gone from under a pointer that didn't move.
+                if state.tip is .Some(tip) && (tip.on != state.settings_at || !(w.eph.pointer_x >= tip.at.x && w.eph.pointer_x <= tip.at.x + tip.at.w && w.eph.pointer_y >= tip.at.y && w.eph.pointer_y <= tip.at.y + tip.at.h)) { state.tip = .None }
                 state.fonts_top = w.scroll_of(list_id(true))
+                state.pages_top = w.scroll_of(pages_id())
                 state.rows_top = w.scroll_of(rows_id())
                 state.told_top = w.scroll_of(told_in().child("told"))
                 state.found_top = w.scroll_of(told_in().child("found"))

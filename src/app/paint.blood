@@ -4,7 +4,9 @@ namespace app
 /// The window's parts, in points, each on whole pixels so the page shows pixel for pixel.
 @derive(Copy) struct Room {
     scale: f64 = 1.0
+    /// What shows of the rail and of the panels, and how wide those are set, which a fold cuts off.
     rail: f32 = 0.0
+    pane: f32 = 0.0
     side: f32 = 0.0
     top: f32 = 0.0
     bottom: f32 = 0.0
@@ -15,8 +17,6 @@ namespace app
     height: u32 = 0
 }
 
-const RAIL: f64 = 160.0
-const SIDE: f64 = 340.0
 const TOP: f64 = 40.0
 const BOTTOM: f64 = 28.0
 const BAR: f64 = 40.0
@@ -25,19 +25,19 @@ const THUMB_W: f64 = 48.0
 const THUMB_H: f64 = 64.0
 
 /// The reader has all of it but the title.
-fn Room.of(size: ui.Size, pixels: ui.PixelSize, reading: bool) -> Room {
+fn Room.of(size: ui.Size, pixels: ui.PixelSize, reading: bool, panes: ((f32, f32), (f32, f32))) -> Room {
     if size.w <= 0.0 || pixels.w == 0 { return Room {} }
     let scale = (pixels.w.to_f64() / size.w.to_f64() * 120.0).round() / 120.0
-    let own: Vec<f64> = if reading { [0.0, 0.0, TOP, 0.0, 0.0] } else { [RAIL, SIDE, TOP, BOTTOM, BAR] }
+    let own: Vec<f64> = if reading { [0.0, 0.0, TOP, 0.0, 0.0] } else { [panes.0.1.to_f64(), panes.1.1.to_f64(), TOP, BOTTOM, BAR] }
     let whole = [(x * scale).round() for x in own]
     let width = (pixels.w.to_f64() - whole[0] - whole[1]).max(1.0)
     let height = (pixels.h.to_f64() - whole[2] - whole[3] - whole[4]).max(1.0)
     let part = [(x / scale).to_f32() for x in whole]
-    Room { scale, rail: part[0], side: part[1], top: part[2], bottom: part[3], bar: part[4], width: width.to_u32(), height: height.to_u32() }
+    Room { scale, rail: part[0], pane: part[1], side: if reading { 0.0 } else { ((panes.1.0.to_f64() * scale).round() / scale).to_f32() }, top: part[2], bottom: part[3], bar: part[4], width: width.to_u32(), height: height.to_u32() }
 }
 
 fn paint(mut s: State, mut sh: ui.Window, size: ui.Size) needs { ui.WindowHost, native.C } {
-    s.room = Room.of(size, sh.pixel_size(), s.reading.on && s.settings_at is .None)
+    s.room = Room.of(size, sh.pixel_size(), s.reading.on && s.settings_at is .None, s.panes())
     if s.renderer.len() == 0 && s.failure == "" {
         let made = if native.Gpu.open(sh.host_handle()) is .Some(gpu) { (try page.Renderer.new(gpu)).ok() } else { Option<page.Renderer>.None }
         match move made {
