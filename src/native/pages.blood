@@ -16,6 +16,16 @@ pub fn image_srgb(bytes: [u8], width: u32, height: u32, pixels: [u8]) -> Option<
     if r.more() { .Some(r.bytes.clone()) } else { .None }
 }
 
+/// How a picture is written as a file, in the order the C side counts them.
+@derive(Copy, Eq) pub enum Coding { Png, Jpeg, Webp, Avif, Jxl }
+/// RGBA pixels as a file, a JPEG over white: PNG without loss, the others at a quality from 1 to 100, which is without loss for
+/// JPEG XL.
+pub fn image_encode(coding: Coding, quality: u32, width: u32, height: u32, pixels: [u8]) -> Vec<u8> needs { C } fails { Failed } {
+    let kind: u8 = match coding { .Png => 0, .Jpeg => 1, .Webp => 2, .Avif => 3, .Jxl => 4 }
+    taken(C.image_encode(kind, quality, width, height, pixels))?.bytes.clone()
+}
+pub fn crc32(bytes: [u8]) -> u32 needs { C } { C.crc32(bytes) }
+
 /// A PDF; one thread reads one at a time.
 @derive(Copy) pub struct Pdf { priv handle: i64, priv own: i64, pub pages: u32 }
 pub fn Pdf.open(bytes: [u8]) -> Pdf needs { C } fails { Failed } {
@@ -34,10 +44,16 @@ pub fn Pdf.close(p: Pdf) needs { C } { C.pdf_close(p.handle, p.own) }
 /// What the user picks in the desktop's dialog, which this waits for: files that match one of `globs`, or a folder without
 /// any. Nothing when they cancel.
 pub fn pick(name: str, globs: Vec<str>) -> Vec<str> needs { C } fails { Failed } {
-    let r = taken(C.pick(if globs.len() == 0 { 1 } else { 0 }, name, std.text.join(["$g\0" for g in globs], "")))?
+    let r = taken(C.pick(if globs.len() == 0 { 1 } else { 0 }, name, std.text.join(["$g\0" for g in globs], ""), ""))?
     let out: Vec<str> = []
     while r.more() { out.push(r.text()) }
     out
+}
+
+/// Where the user has a file that matches `glob` saved, at first called `file`; `None` when they cancel.
+pub fn pick_new(name: str, glob: str, file: str) -> Option<str> needs { C } fails { Failed } {
+    let r = taken(C.pick(0, name, "$glob\0", file))?
+    if r.more() { .Some(r.text()) } else { .None }
 }
 
 /// Opens `url`, a web page's, in the user's browser, without waiting for it.

@@ -76,18 +76,19 @@ static void answered(kh_result *r, DBusMessage *m) {
   }
 }
 
-/* The paths picked: files of the filter `name`, which has `globs`, or a folder. None when the dialog is canceled. It waits for
+/* The paths picked: files of the filter `name`, which has `globs`, or a folder, or the one a new `file` is
+   saved as. None when the dialog is canceled. It waits for
    the user. */
-int64_t kh_pick(uint8_t folder, const uint8_t *name, size_t name_n, const uint8_t *globs, size_t globs_n) {
+int64_t kh_pick(uint8_t folder, const uint8_t *name, size_t name_n, const uint8_t *globs, size_t globs_n, const uint8_t *file, size_t file_n) {
   kh_result *r = kh_result_new();
   DBusError e = DBUS_ERROR_INIT;
   DBusConnection *bus = dbus_bus_get_private(DBUS_BUS_SESSION, &e);
   if (!bus) { kh_fail(r, 1, e.message); dbus_error_free(&e); return kh_done(r); }
   dbus_connection_set_exit_on_disconnect(bus, false);
   dbus_bus_add_match(bus, "type='signal',interface='org.freedesktop.portal.Request',member='Response'", NULL);
-  DBusMessage *ask = dbus_message_new_method_call("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser", "OpenFile");
+  DBusMessage *ask = dbus_message_new_method_call("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser", file_n ? "SaveFile" : "OpenFile");
   DBusMessageIter at, all;
-  char token[32], filter[64];
+  char token[32], filter[64], *called = strndup((const char *)file, file_n);
   const char *none = "", *own = token;
   dbus_bool_t yes = true;
   snprintf(token, sizeof token, "koharu%d", (int)getpid());
@@ -97,9 +98,11 @@ int64_t kh_pick(uint8_t folder, const uint8_t *name, size_t name_n, const uint8_
   dbus_message_iter_append_basic(&at, DBUS_TYPE_STRING, &none);
   dbus_message_iter_open_container(&at, DBUS_TYPE_ARRAY, "{sv}", &all);
   option(&all, "handle_token", "s", DBUS_TYPE_STRING, &own);
-  option(&all, folder ? "directory" : "multiple", "b", DBUS_TYPE_BOOLEAN, &yes);
+  if (file_n) option(&all, "current_name", "s", DBUS_TYPE_STRING, &called);
+  else option(&all, folder ? "directory" : "multiple", "b", DBUS_TYPE_BOOLEAN, &yes);
   if (!folder) filters(&all, filter, (const char *)globs, globs_n);
   dbus_message_iter_close_container(&at, &all);
+  free(called);
   DBusMessage *said = dbus_connection_send_with_reply_and_block(bus, ask, 30000, &e);
   dbus_message_unref(ask);
   char *handle = NULL;

@@ -1,7 +1,9 @@
 /// What the window shows, and what each thing done in it changes.
 namespace app
 
-@derive(Copy, Eq) enum Menu { File, Import, Edit, View }
+@derive(Copy, Eq) enum Menu { File, Import, Export, ExportSelected, Edit, View }
+/// The menu of the title bar that it is, or opens from.
+fn Menu.top(m: Menu) -> Menu { if m is .Import || m is .Export || m is .ExportSelected { .File } else { m } }
 
 /// What a menu's entry, or its keys, does.
 @derive(Copy, Eq) enum Act { CloseProject, Paste, Undo, Redo, Unload, UseStyles, SaveStyles, SelectAll, Find, Delete, ZoomIn, ZoomOut, Fit, ActualSize, Original, Rulers, Grid, Snap, Deselect, History }
@@ -61,6 +63,7 @@ enum Msg {
     ImportAt(Option<(f32, f32)>)
     /// Pages from files, or a folder, that the user picks.
     Import(bool)
+    Send(SendMsg)
     /// Files are dropped on the window.
     Dropped
     /// The lanes may have told something.
@@ -188,6 +191,13 @@ struct State {
     /// The reads of pages under way, in order.
     bringing: Vec<Bringing> = []
     importing_at: Option<(f32, f32)> = .None
+    /// The export under way; the one whose options are asked for, and what those were last; and the folder whose files it would
+    /// replace.
+    sending: Option<Sending> = .None
+    send_as: Option<(bool, Outward)> = .None
+    cbz: Outward = .Png
+    quality: u32 = 90
+    replacing: Option<str> = .None
     title: str = ""
     /// None when the file can't be read, which is then left alone.
     settings: Vec<config.File> = []
@@ -497,6 +507,7 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
             s.finish()?
             s.pick(lanes, folder)
         }
+        .Send(msg) => s.on_send(lanes, move msg)?
         .Dropped => s.dropped = true
         .Hear => s.hear(lanes, mut c)?
         // A model left loaded goes on using the GPU's memory, so those of one run alone go once no other came.

@@ -88,3 +88,5 @@ Koharu is a local-first manga translator: a Rust workspace with a TypeScript int
 - The edit models draw the same pixels as the reference for the same seed, card, and window: `out/compare edits` with the reference's drawings, one model at a time.
 - A new capability of a package has to be granted in every package that depends on it, `compare` among them. Threads get no `Env`: read it before they start.
 - `src/compare` calls `work` and `page` as the app does, and only its own build shows when a change there breaks it: build it before trusting a comparison, or the old binary answers.
+- Exports are compared outside the repository's tests: `out/compare psds PROJECT DIR` and `out/compare exports PROJECT DIR PNG...` write what the reference wrote. JPEG, AVIF and JPEG XL bytes differ from it, as the encoders are other libraries; PNG and WebP pixels don't. A library added to the image also goes in the list `scripts/appimage` packs.
+- The app's file dialogs need a portal on the test bus; a stand-in that answers with a set path is enough.

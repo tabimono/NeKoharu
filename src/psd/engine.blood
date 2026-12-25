@@ -1,0 +1,253 @@
+/// A type layer's engine data: the dictionary Photoshop's text engine reads, in the layout Photoshop writes it. Its keys, their
+/// order and its resources follow ag-psd's encoder; Photoshop fills in what isn't there.
+namespace psd
+
+/// How long a run is in UTF-16 units, its font among the text's, whether its face is made bold or leaning, and its paint.
+struct Run { length: u64, font: u64, bold: bool, leaning: bool, size: f64, fill: scene.Rgba, tracking: f64 }
+struct Type {
+    /// Paragraphs that each end with `\r`.
+    text: str
+    runs: Vec<Run>
+    /// PostScript names, AdobeInvisFont first.
+    fonts: Vec<str>
+    align: scene.Align
+    /// Its lines start on the right.
+    rtl: bool
+    leading: f64
+    vertical: bool
+    /// The size of the box it's wrapped in; none for text that hangs from its anchor.
+    box: Option<(f64, f64)>
+}
+
+priv enum Value {
+    Dict(Vec<(str, Value)>)
+    List(Vec<Value>)
+    Text(str)
+    Whole(i64)
+    Real(f64)
+    Flag(bool)
+}
+
+priv fn Value.nests(v: Value) -> bool {
+    match v {
+        .Dict(_) => true
+        .List(all) => {
+            for x in all { if x is .Dict(_) || x is .List(_) { return true } }
+            false
+        }
+        _ => false
+    }
+}
+priv fn tabs(mut out: Vec<u8>, n: u64) { for _ in 0..n { out.push(9) } }
+priv fn Value.write(v: Value, mut out: Vec<u8>, depth: u64) {
+    match v {
+        .Dict(all) => {
+            out.push_str("<<\n")
+            for (key, own) in all {
+                tabs(mut out, depth + 1)
+                out.push_str("/$key")
+                if own.nests() {
+                    out.push(10)
+                    tabs(mut out, depth + 1)
+                } else { out.push(32) }
+                own.write(mut out, depth + 1)
+                out.push(10)
+            }
+            tabs(mut out, depth)
+            out.push_str(">>")
+        }
+        .List(all) => {
+            let nests = v.nests()
+            out.push_str(if nests { "[\n" } else { "[" })
+            for own in all {
+                if nests { tabs(mut out, depth) } else { out.push(32) }
+                own.write(mut out, depth)
+                if nests { out.push(10) }
+            }
+            if nests { tabs(mut out, depth) } else { out.push(32) }
+            out.push(0x5d)
+        }
+        .Text(text) => {
+            let raw: Vec<u8> = [0xfe, 0xff]
+            for u in std.utf16.utf8_to_utf16(text) { raw.push_u16_be(u) }
+            out.push(0x28)
+            for b in raw {
+                if b == 0x28 || b == 0x29 || b == 0x5c { out.push(0x5c) }
+                out.push(b)
+            }
+            out.push(0x29)
+        }
+        .Whole(n) => out.push_i64(n)
+        .Real(n) => out.push_str(real(n))
+        .Flag(on) => out.push_str(if on { "true" } else { "false" })
+    }
+}
+/// `1.0`, `.5`, `-.25`: with at least a digit after the point, at most five, and no zero before it.
+priv fn real(n: f64) -> str {
+    if !n.is_finite() { return "0.0" }
+    if n == n.trunc() && n.abs() < 1e15 { return std.text.fmt_f64_fixed(n, 1) }
+    let s = std.text.fmt_f64_fixed_ties_even(n, 5)
+    while s.ends_with("0") { s = s[0..s.len() - 1].clone() }
+    if s == "0." || s == "-0." { return "0.0" }
+    if s.ends_with(".") { return "${s}0" }
+    if s.starts_with("0.") { return s[1..].clone() }
+    if s.starts_with("-0.") { return "-${s[2..]}" }
+    s
+}
+
+priv fn reals(all: [f64]) -> Value { .List([Value.Real(v) for v in all]) }
+priv fn color(c: scene.Rgba) -> Value { .Dict([("Type", .Whole(1)), ("Values", reals([c.a.to_f64(), c.r.to_f64(), c.g.to_f64(), c.b.to_f64()]))]) }
+
+/// `t` as the engine data of a type layer.
+fn engine_data(t: Type) -> Vec<u8> {
+    let (direction, procession): (i64, i64) = if t.vertical { (2, 1) } else { (0, 0) }
+    let (shape, bounds): (i64, (str, Value)) = if t.box is .Some((w, h)) { (1, ("BoxBounds", reals([0.0, 0.0, w, h]))) } else { (0, ("PointBase", reals([0.0, 0.0]))) }
+    let lengths: Vec<Value> = []
+    for part in t.text[0..t.text.len() - 1].clone().split("\r") { lengths.push(.Whole(std.utf16.utf8_to_utf16(part).len().to_i64() + 1)) }
+    let blue = scene.Rgba { r: 0.0, g: 0.0, b: 1.0 }
+    let root = Value.Dict([
+        ("EngineDict", .Dict([
+            ("Editor", .Dict([("Text", .Text(t.text.clone()))]))
+            ("ParagraphRun", .Dict([
+                ("DefaultRunData", t.paragraph())
+                ("RunArray", .List([t.paragraph() for _ in lengths]))
+                ("RunLengthArray", .List(lengths))
+                ("IsJoinable", .Whole(1))
+            ]))
+            ("StyleRun", .Dict([
+                ("DefaultRunData", .Dict([("StyleSheet", .Dict([("StyleSheetData", .Dict([]))]))]))
+                ("RunArray", .List([Value.Dict([("StyleSheet", .Dict([("StyleSheetData", r.style())]))]) for r in t.runs]))
+                ("RunLengthArray", .List([Value.Whole(r.length.to_i64()) for r in t.runs]))
+                ("IsJoinable", .Whole(2))
+            ]))
+            ("GridInfo", .Dict([
+                ("GridIsOn", .Flag(false))
+                ("ShowGrid", .Flag(false))
+                ("GridSize", .Real(18.0))
+                ("GridLeading", .Real(22.0))
+                ("GridColor", color(blue))
+                ("GridLeadingFillColor", color(blue))
+                ("AlignLineHeightToGridFlags", .Flag(false))
+            ]))
+            ("AntiAlias", .Whole(4))
+            ("UseFractionalGlyphWidths", .Flag(true))
+            ("Rendered", .Dict([
+                ("Version", .Whole(1))
+                ("Shapes", .Dict([
+                    ("WritingDirection", .Whole(direction))
+                    ("Children", .List([.Dict([
+                        ("ShapeType", .Whole(shape))
+                        ("Procession", .Whole(procession))
+                        ("Lines", .Dict([("WritingDirection", .Whole(direction)), ("Children", .List([]))]))
+                        ("Cookie", .Dict([("Photoshop", .Dict([
+                            ("ShapeType", .Whole(shape))
+                            bounds
+                            ("Base", .Dict([
+                                ("ShapeType", .Whole(shape))
+                                ("TransformPoint0", reals([1.0, 0.0]))
+                                ("TransformPoint1", reals([0.0, 1.0]))
+                                ("TransformPoint2", reals([0.0, 0.0]))
+                            ]))
+                        ]))]))
+                    ])]))
+                ]))
+            ]))
+        ]))
+        ("ResourceDict", resources_of(t.fonts))
+        ("DocumentResources", resources_of(t.fonts))
+    ])
+    let out: Vec<u8> = [10, 10]
+    root.write(mut out, 0)
+    out.push(10)
+    out
+}
+
+priv fn Type.paragraph(t: Type) -> Value {
+    // 0 left, 1 right, 2 centre, and 3 and 4 justified with the last line on the left or the right.
+    let side: i64 = match t.align {
+        .Start => if t.rtl { 1 } else { 0 }
+        .End => if t.rtl { 0 } else { 1 }
+        .Center => 2
+        .Justify => if t.rtl { 4 } else { 3 }
+    }
+    .Dict([
+        ("ParagraphSheet", .Dict([
+            ("DefaultStyleSheet", .Whole(0))
+            ("Properties", .Dict([
+                ("Justification", .Whole(side))
+                ("FirstLineIndent", .Real(0.0))
+                ("StartIndent", .Real(0.0))
+                ("EndIndent", .Real(0.0))
+                ("SpaceBefore", .Real(0.0))
+                ("SpaceAfter", .Real(0.0))
+                ("AutoHyphenate", .Flag(true))
+                ("HyphenatedWordSize", .Whole(6))
+                ("PreHyphen", .Whole(2))
+                ("PostHyphen", .Whole(2))
+                ("ConsecutiveHyphens", .Whole(2))
+                ("Zone", .Real(36.0))
+                ("WordSpacing", reals([0.8, 1.0, 1.33]))
+                ("LetterSpacing", reals([0.0, 0.0, 0.0]))
+                ("GlyphSpacing", reals([1.0, 1.0, 1.0]))
+                ("AutoLeading", .Real(t.leading))
+                ("LeadingType", .Whole(0))
+                ("Hanging", .Flag(false))
+                ("Burasagari", .Flag(false))
+                ("KinsokuOrder", .Whole(0))
+                ("EveryLineComposer", .Flag(false))
+            ]))
+        ]))
+        ("Adjustments", .Dict([("Axis", reals([1.0, 0.0, 1.0])), ("XY", reals([0.0, 0.0]))]))
+    ])
+}
+priv fn Run.style(r: Run) -> Value {
+    .Dict([
+        ("Font", .Whole(r.font.to_i64()))
+        ("FontSize", .Real(r.size))
+        ("FauxBold", .Flag(r.bold))
+        ("FauxItalic", .Flag(r.leaning))
+        ("AutoLeading", .Flag(true))
+        ("AutoKerning", .Flag(true))
+        ("Kerning", .Whole(0))
+        ("Tracking", .Whole(r.tracking.round().to_i64()))
+        ("FillColor", color(r.fill))
+    ])
+}
+
+/// Photoshop's sets of the characters Japanese lines don't start and don't end with.
+const HARD_NO_START: str = "、。，．・：；？！ー―’”）〕］｝〉》」』】ヽヾゝゞ々ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ゛゜?!)]},.:;℃℉¢％‰"
+const HARD_NO_END: str = "‘“（〔［｛〈《「『【([{￥＄£＠§〒＃"
+const SOFT_NO_START: str = "、。，．・：；？！’”）〕］｝〉》」』】ヽヾゝゞ々"
+const SOFT_NO_END: str = "‘“（〔［｛〈《「『【"
+
+priv fn kinsoku(name: str, no_start: str, no_end: str) -> Value {
+    .Dict([("Name", .Text(name.clone())), ("NoStart", .Text(no_start.clone())), ("NoEnd", .Text(no_end.clone())), ("Keep", .Text("―‥")), ("Hanging", .Text("、。.,"))])
+}
+priv fn resources_of(fonts: Vec<str>) -> Value {
+    .Dict([
+        ("KinsokuSet", .List([kinsoku("PhotoshopKinsokuHard", HARD_NO_START, HARD_NO_END), kinsoku("PhotoshopKinsokuSoft", SOFT_NO_START, SOFT_NO_END)]))
+        ("MojiKumiSet", .List([Value.Dict([("InternalName", .Text("Photoshop6MojiKumiSet$i"))]) for i in 1..5]))
+        ("TheNormalStyleSheet", .Whole(0))
+        ("TheNormalParagraphSheet", .Whole(0))
+        ("ParagraphSheetSet", .List([.Dict([
+            ("Name", .Text("Normal RGB"))
+            ("DefaultStyleSheet", .Whole(0))
+            ("Properties", .Dict([("Justification", .Whole(0)), ("AutoLeading", .Real(1.2))]))
+        ])]))
+        ("StyleSheetSet", .List([.Dict([
+            ("Name", .Text("Normal RGB"))
+            ("StyleSheetData", .Dict([
+                ("Font", .Whole(if fonts.len() > 1 { 1 } else { 0 }))
+                ("FontSize", .Real(12.0))
+                ("AutoLeading", .Flag(true))
+                ("FillColor", color(scene.Rgba { r: 0.0, g: 0.0, b: 0.0 }))
+            ]))
+        ])]))
+        ("FontSet", .List([Value.Dict([("Name", .Text(name.clone())), ("Script", .Whole(0)), ("FontType", .Whole(0)), ("Synthetic", .Whole(0))]) for name in fonts]))
+        ("SuperscriptSize", .Real(0.583))
+        ("SuperscriptPosition", .Real(0.333))
+        ("SubscriptSize", .Real(0.583))
+        ("SubscriptPosition", .Real(0.333))
+        ("SmallCapSize", .Real(0.7))
+    ])
+}

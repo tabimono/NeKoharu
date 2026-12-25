@@ -1,0 +1,171 @@
+/// A page's layers as a PSD's. PSD has no panels, balloons or blocks, so each becomes a folder of ordinary layers.
+namespace psd
+
+/// The most pixels a PSD holds on a side.
+const MOST: u32 = 30000
+
+/// What layers are called where the page has no name for them, in the app's language: its background, a block's clean-up, and
+/// the hidden shape holding a balloon's outline. A type layer takes its text as its name, as Photoshop names it.
+@derive(Eq) pub struct Labels { pub background: str, pub cleanup: str, pub outline: str }
+
+/// Page `id` as a PSD.
+pub fn written(session: scene.Session, mut r: page.Renderer, id: scene.Id, labels: Labels) -> Vec<u8> needs { native.C } fails { scene.Error, native.Failed } {
+    let .Some(on) = session.project.page(id) else { fail scene.Error.NotFound("page $id") }
+    let size = on.size
+    if size.width > MOST || size.height > MOST { fail native.Failed { code: 1, message: "a ${size.width}×${size.height} page is larger than a PSD's $MOST pixels on a side" } }
+    let w = Writer { frame: r.frame(session, id)?, labels: labels.clone(), meta: session.project.meta.clone(), size }
+    if on.background is .Some(b) {
+        let .Some(own) = w.frame.scan() else { fail scene.Error.NotFound("the scan of page $id") }
+        let (rect, data) = r.cropped(own, true)?
+        w.out.push(Record { name: labels.background.clone(), pixels: Plane { rect, data }, visible: b.visible })
+    }
+    for layer in on.layers { w.layer(mut r, layer)? }
+    let merged = page.straight(r.pixels(w.frame, scene.Rect { x: 0, y: 0, width: size.width, height: size.height })?)
+    file(size.width, size.height, w.out, move merged)?
+}
+
+priv struct Writer { frame: page.Frame, labels: Labels, meta: scene.Meta, size: scene.Size, out: Vec<Record> = [], texts: i32 = 0 }
+
+priv fn level(opacity: f32) -> u8 { (opacity * 255.0).round().to_u8() }
+
+priv fn key(b: scene.Blend) -> str {
+    match b {
+        .PassThrough => "pass"
+        .Normal => "norm"
+        .Multiply => "mul "
+        .Screen => "scrn"
+        .Overlay => "over"
+        .Darken => "dark"
+        .Lighten => "lite"
+        .ColorDodge => "div "
+        .ColorBurn => "idiv"
+        .HardLight => "hLit"
+        .SoftLight => "sLit"
+        .Difference => "diff"
+        .Exclusion => "smud"
+        .Hue => "hue "
+        .Saturation => "sat "
+        .Color => "colr"
+        .Luminosity => "lum "
+    }
+}
+
+/// `head` as a layer's record; what passes its layers through means something only for a folder.
+priv fn record(head: scene.Head, name: str, move pixels: Plane, move blocks: Vec<u8>) -> Record {
+    Record { name: name.clone(), pixels, opacity: level(head.opacity), visible: head.visible, blend: if head.blend is .PassThrough { "norm" } else { key(head.blend) }, blocks }
+}
+
+priv fn Writer.layer(mut w: Writer, mut r: page.Renderer, layer: scene.Layer) needs { native.C } fails { scene.Error, native.Failed } {
+    // A mask is its layer's.
+    if layer.content is .Mask(_) { return }
+    let head = layer.head
+    let own: Vec<u8> = []
+    if head.locked {
+        let all: Vec<u8> = []
+        all.push_u32_be(0x8000_0000)
+        block(mut own, "lspf", all)
+    }
+    let mask: Option<Plane> = .None
+    for child in layer.children { if child.content is .Mask(_) && child.head.visible { mask = w.cover(mut r, head.id)? } }
+    match layer.content {
+        .Group | .Panel(_) | .Balloon(_) | .Block(_) => {
+            let ends: Vec<u8> = []
+            ends.push_u32_be(3)
+            let closing: Vec<u8> = []
+            block(mut closing, "lsct", ends)
+            w.out.push(Record { name: "</Layer group>", pixels: nowhere(), derived: true, blocks: closing })
+            match layer.content {
+                .Balloon(b) => {
+                    // White as a new balloon of Clip Studio Paint, so showing it draws the balloon.
+                    let outline = scene.Shape { path: b.outline.clone(), fill: .Some(scene.Rgba { r: 1.0, g: 1.0, b: 1.0 }) }
+                    w.out.push(Record { name: w.labels.outline.clone(), pixels: nowhere(), visible: false, derived: true, blocks: shape(outline, w.size) })
+                }
+                .Block(b) => w.block(mut r, head.id, b.get())?
+                _ => ()
+            }
+            for child in layer.children { w.layer(mut r, child)? }
+            let opens: Vec<u8> = []
+            opens.push_u32_be(1)
+            opens.push_str("8BIM${key(head.blend)}")
+            let blocks: Vec<u8> = []
+            block(mut blocks, "lsct", opens)
+            blocks.push_bytes(own)
+            w.out.push(Record { blend: key(head.blend), mask, derived: true, ..record(head, head.name, nowhere(), blocks) })
+        }
+        .Shape(s) => {
+            let blocks = shape(s, w.size)
+            let derived = blocks.len() > 0
+            own.push_bytes(blocks)
+            let pixels = w.pixels(mut r, head.id, true)?
+            w.out.push(Record { mask, derived, ..record(head, head.name, pixels, own) })
+        }
+        .Text(t) => {
+            let blocks = if r.lettered(w.frame, head.id) is .Some(set) { w.typed(r.library, t.get(), set) } else { [] }
+            own.push_bytes(blocks)
+            let pixels = w.pixels(mut r, head.id, !stroked(blocks))?
+            w.out.push(Record { mask, ..record(head, head.name, pixels, own) })
+        }
+        _ => {
+            let pixels = w.pixels(mut r, head.id, true)?
+            w.out.push(Record { mask, ..record(head, head.name, pixels, own) })
+        }
+    }
+}
+
+/// A block's parts, the lowest first: its clean-up under its mask, its source as a hidden type layer, and its translation.
+priv fn Writer.block(mut w: Writer, mut r: page.Renderer, id: scene.Id, b: scene.Block) needs { native.C } fails { scene.Error, native.Failed } {
+    let head = b.cleanup.head
+    let pixels = w.pixels(mut r, head.id, true)?
+    w.out.push(Record { mask: w.cover(mut r, head.id)?, ..record(head, if head.name.len() == 0 { w.labels.cleanup } else { head.name }, pixels, []) })
+    let source = if page.layout(mut r.library, w.meta, b.source)? is .Some(set) { w.typed(r.library, b.source, set) } else { [] }
+    w.out.push(Record { name: b.source.content.text(), pixels: nowhere(), visible: false, blocks: source })
+    let .Some(text) = b.translation.get() else { return }
+    let blocks = if r.lettered(w.frame, id) is .Some(set) { w.typed(r.library, text, set) } else { [] }
+    let drawn = w.pixels(mut r, id, !stroked(blocks))?
+    w.out.push(Record { name: text.content.text(), pixels: drawn, blocks })
+}
+
+/// The type layer of a text; nothing for one that draws nothing, which has no run to style.
+priv fn Writer.typed(mut w: Writer, lib: page.Library, t: scene.Text, set: page.Layout) -> Vec<u8> {
+    if set.runs.len() == 0 { return [] }
+    let out = type_layer(lib, t, set, w.texts)
+    if out.len() > 0 { w.texts += 1 }
+    out
+}
+/// Whether the blocks have a stroke effect. Under one the pixels are the glyphs alone, as Photoshop draws it around them.
+priv fn stroked(blocks: Vec<u8>) -> bool {
+    let at: u64 = 0
+    while at + 12 <= blocks.len() {
+        if blocks[at + 4] == 0x6c && blocks[at + 5] == 0x66 && blocks[at + 6] == 0x78 && blocks[at + 7] == 0x32 { return true }
+        at += 12 + (blocks[at + 8].to_u64() << 24) + (blocks[at + 9].to_u64() << 16) + (blocks[at + 10].to_u64() << 8) + blocks[at + 11].to_u64()
+    }
+    false
+}
+
+/// What `id` draws itself.
+priv fn Writer.pixels(w: Writer, mut r: page.Renderer, id: scene.Id, strokes: bool) -> Plane needs { native.C } fails { scene.Error, native.Failed } {
+    let .Some(own) = w.frame.alone(id) else { return nowhere() }
+    let (rect, data) = r.cropped(own, strokes)?
+    Plane { rect, data }
+}
+
+/// The masks of `id` as one, as a PSD has one of a layer, as large as what they cover.
+priv fn Writer.cover(w: Writer, mut r: page.Renderer, id: scene.Id) -> Option<Plane> needs { native.C } fails { native.Failed } {
+    let .Some(own) = w.frame.cover(id) else { return .None }
+    let (width, height) = (w.size.width.to_u64(), w.size.height.to_u64())
+    let all = r.pixels(own, scene.Rect { x: 0, y: 0, width: w.size.width, height: w.size.height })?
+    let (x0, y0, x1, y1): (u64, u64, u64, u64) = (width, height, 0, 0)
+    for y in 0..height {
+        for x in 0..width {
+            if all[(y * width + x) * 4 + 3] == 0 { continue }
+            x0 = std.num.min(x0, x)
+            y0 = std.num.min(y0, y)
+            x1 = std.num.max(x1, x + 1)
+            y1 = y + 1
+        }
+    }
+    if x1 == 0 { return .Some(nowhere()) }
+    let data: Vec<u8> = []
+    for y in y0..y1 { for x in x0..x1 { data.push(all[(y * width + x) * 4 + 3]) } }
+    .Some(Plane { rect: scene.Rect { x: x0.to_i32(), y: y0.to_i32(), width: (x1 - x0).to_u32(), height: (y1 - y0).to_u32() }, data })
+}

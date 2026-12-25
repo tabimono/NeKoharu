@@ -1,0 +1,165 @@
+/// The two files that hold many pages: a ZIP that only stores them, since a picture gains nothing from being packed twice, and
+/// a PDF of one picture a page.
+namespace exports
+
+priv struct Entry { name: str, crc: u32, size: u32, at: u64 }
+/// Where a value past what a ZIP's own fields hold is kept beside them.
+const FULL: u64 = 0xffff_ffff
+
+struct Zip { at: u64 = 0, held: Vec<Entry> = [] }
+priv fn Zip.put(mut z: Zip, file: std.os.Fd, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_all(file, bytes)?
+    z.at += bytes.len()
+}
+/// What a file's two headers share. 1980 began on the 33rd day a ZIP counts.
+priv fn Entry.told(e: Entry, mut out: Vec<u8>, extra: u16) {
+    out.push_u16_le(if extra > 0 { 45 } else { 20 })
+    out.push_u16_le(0)
+    out.push_u16_le(0)
+    out.push_u16_le(0)
+    out.push_u16_le(33)
+    out.push_u32_le(e.crc)
+    out.push_u32_le(e.size)
+    out.push_u32_le(e.size)
+    out.push_u16_le(e.name.len().to_u16())
+    out.push_u16_le(extra)
+}
+fn Zip.add(mut z: Zip, file: std.os.Fd, name: str, bytes: Vec<u8>) needs { native.C, std.sys.Fs } fails { std.sys.IoError } {
+    let e = Entry { name: name.clone(), crc: native.crc32(bytes), size: bytes.len().to_u32(), at: z.at }
+    let head: Vec<u8> = []
+    head.push_u32_le(0x0403_4b50)
+    e.told(mut head, 0)
+    head.push_str(name)
+    z.put(file, head)?
+    z.put(file, bytes)?
+    z.held.push(e)
+}
+fn Zip.finish(mut z: Zip, file: std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let start = z.at
+    let out: Vec<u8> = []
+    for e in z.held {
+        let far = e.at >= FULL
+        out.push_u32_le(0x0201_4b50)
+        // Made on Unix, for its file mode.
+        out.push_u16_le(3 << 8 | 45)
+        e.told(mut out, if far { 12 } else { 0 })
+        out.push_u16_le(0)
+        out.push_u16_le(0)
+        out.push_u16_le(0)
+        out.push_u32_le(0o100644 << 16)
+        out.push_u32_le(std.num.min(e.at, FULL).to_u32())
+        out.push_str(e.name)
+        if far {
+            out.push_u16_le(1)
+            out.push_u16_le(8)
+            out.push_u64_le(e.at)
+        }
+    }
+    let (n, size) = (z.held.len(), out.len())
+    if start >= FULL {
+        let at = start + size
+        out.push_u32_le(0x0606_4b50)
+        out.push_u64_le(44)
+        out.push_u16_le(3 << 8 | 45)
+        out.push_u16_le(45)
+        out.push_u32_le(0)
+        out.push_u32_le(0)
+        out.push_u64_le(n)
+        out.push_u64_le(n)
+        out.push_u64_le(size)
+        out.push_u64_le(start)
+        out.push_u32_le(0x0706_4b50)
+        out.push_u32_le(0)
+        out.push_u64_le(at)
+        out.push_u32_le(1)
+    }
+    out.push_u32_le(0x0605_4b50)
+    out.push_u32_le(0)
+    out.push_u16_le(n.to_u16())
+    out.push_u16_le(n.to_u16())
+    out.push_u32_le(size.to_u32())
+    out.push_u32_le(std.num.min(start, FULL).to_u32())
+    out.push_u16_le(0)
+    z.put(file, out)?
+}
+
+/// How large a page is at 300 pixels an inch, as importing one reads it, so a page read back keeps its pixels.
+priv fn points(pixels: u32) -> str { std.text.fmt_f64_fixed(pixels.to_f64() * 0.24, 2) }
+
+/// Its objects are numbered as they're written: the catalog, the list of pages, and then each page's.
+struct Pdf { at: u64 = 0, objects: Vec<u64> = [0, 0], pages: Vec<u64> = [] }
+fn Pdf.start(file: std.os.Fd) -> Pdf needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p = Pdf {}
+    // Bytes past ASCII say it isn't text.
+    p.put(file, [0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a, 0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a])?
+    p
+}
+priv fn Pdf.put(mut p: Pdf, file: std.os.Fd, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_all(file, bytes)?
+    p.at += bytes.len()
+}
+/// Writes the object `id`, or the next one with 0, and returns its number.
+priv fn Pdf.object(mut p: Pdf, file: std.os.Fd, id: u64, dict: str, stream: Option<Vec<u8>>) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let own = if id == 0 { p.objects.len() + 1 } else { id }
+    if id == 0 { p.objects.push(p.at) } else { p.objects[id - 1] = p.at }
+    let out: Vec<u8> = []
+    if stream is .Some(data) {
+        out.push_str("$own 0 obj\n<<$dict/Length ${data.len()}>>\nstream\n")
+        out.push_bytes(data)
+        out.push_str("\nendstream\nendobj\n")
+    } else { out.push_str("$own 0 obj\n<<$dict>>\nendobj\n") }
+    p.put(file, out)?
+    own
+}
+/// The pixels of a PNG file as they're packed in it, which PDF unpacks too, and its channels.
+priv fn packed(png: Vec<u8>) -> (Vec<u8>, u64) {
+    let out: Vec<u8> = []
+    let at: u64 = 8
+    while at + 12 <= png.len() {
+        let n = (png[at].to_u64() << 24) | (png[at + 1].to_u64() << 16) | (png[at + 2].to_u64() << 8) | png[at + 3].to_u64()
+        if png[at + 4] == 0x49 && png[at + 5] == 0x44 { out.push_bytes(png[at + 8..at + 8 + n]) }
+        at += 12 + n
+    }
+    (out, if png[25] == 0 { 1 } else { 3 })
+}
+/// Pixels without alpha as an image, whose own the image `mask` is, if any.
+priv fn Pdf.image(mut p: Pdf, file: std.os.Fd, width: u32, height: u32, pixels: Vec<u8>, mask: Option<u64>) -> u64 needs { native.C, std.sys.Fs } fails { native.Failed, std.sys.IoError } {
+    let (data, n) = packed(native.image_encode(.Png, 0, width, height, pixels)?)
+    let shape = "/Type/XObject/Subtype/Image/Width $width/Height $height/ColorSpace/${if n == 1 { "DeviceGray" } else { "DeviceRGB" }}/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors $n/Columns $width>>"
+    p.object(file, 0, if mask is .Some(own) { "$shape/SMask $own 0 R" } else { shape }, .Some(data))?
+}
+fn Pdf.add(mut p: Pdf, file: std.os.Fd, width: u32, height: u32, pixels: Vec<u8>) needs { native.C, std.sys.Fs } fails { native.Failed, std.sys.IoError } {
+    let clear = false
+    for i in 0..pixels.len() / 4 { if pixels[i * 4 + 3] != 255 { clear = true } }
+    let (own, mask): (Vec<u8>, Option<u64>) = (pixels.clone(), .None)
+    if clear {
+        let alpha = pixels.clone()
+        for i in 0..pixels.len() / 4 {
+            let a = pixels[i * 4 + 3]
+            for c in 0..3u64 { alpha[i * 4 + c] = a }
+            alpha[i * 4 + 3] = 255
+            own[i * 4 + 3] = 255
+        }
+        mask = .Some(p.image(file, width, height, alpha, .None)?)
+    }
+    let image = p.image(file, width, height, own, mask)?
+    let (w, h) = (points(width), points(height))
+    let drawing: Vec<u8> = []
+    drawing.push_str("$w 0 0 $h 0 0 cm /I Do")
+    let content = p.object(file, 0, "", .Some(drawing))?
+    p.pages.push(p.object(file, 0, "/Type/Page/Parent 2 0 R/MediaBox[0 0 $w $h]/Contents $content 0 R/Resources<</XObject<</I $image 0 R>>>>", .None)?)
+}
+fn Pdf.finish(mut p: Pdf, file: std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = p.object(file, 1, "/Type/Catalog/Pages 2 0 R", .None)?
+    let _ = p.object(file, 2, "/Type/Pages/Count ${p.pages.len()}/Kids[${std.text.join(["$id 0 R" for id in p.pages], " ")}]", .None)?
+    let start = p.at
+    let table = "xref\n0 ${p.objects.len() + 1}\n0000000000 65535 f \n"
+    for at in p.objects {
+        let own = "$at"
+        while own.len() < 10 { own = "0$own" }
+        table.push("$own 00000 n \n")
+    }
+    let out: Vec<u8> = []
+    out.push_str("${table}trailer\n<</Size ${p.objects.len() + 1}/Root 1 0 R>>\nstartxref\n$start\n%%EOF\n")
+    p.put(file, out)?
+}

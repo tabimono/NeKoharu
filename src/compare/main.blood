@@ -51,6 +51,14 @@ pub fn main() needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Stdio, s
         fits_match(args[1])
         return
     }
+    if args[0] == "psds" {
+        psds(args[1], args[2])
+        return
+    }
+    if args[0] == "exports" {
+        exported(args[1], args[2], [args[i].clone() for i in 3..args.len()])
+        return
+    }
     if args[0] == "edits" {
         edits_match(args[1], args[2], 7)
         return

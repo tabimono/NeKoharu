@@ -31,6 +31,8 @@ struct Node {
     blend: scene.Blend = .Normal
     /// It draws its children: a group, a panel, a balloon or a block.
     group: bool = false
+    /// Whether a text's strokes draw.
+    strokes: bool = true
     content: Option<Drawn> = .None
     children: Vec<Node> = []
     masks: Vec<MaskNode> = []

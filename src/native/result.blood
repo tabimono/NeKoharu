@@ -62,6 +62,8 @@ pub shareable extern service C {
     fn image_size(bytes: [u8]) -> i64 = "kh_image_size";
     fn image_decode(bytes: [u8]) -> i64 = "kh_image_decode";
     fn image_profiled(bytes: [u8]) -> u8 = "kh_image_profiled";
+    fn image_encode(kind: u8, quality: u32, w: u32, h: u32, rgba: [u8]) -> i64 = "kh_image_encode";
+    fn crc32(bytes: [u8]) -> u32 = "kh_crc32";
     fn image_srgb(bytes: [u8], w: u32, h: u32, pixels: [u8]) -> i64 = "kh_image_srgb";
     fn pdf_open(bytes: [u8]) -> i64 = "kh_pdf_open";
     fn pdf_pages(pdf: i64, index: u32, n: u32, scale: f64) -> i64 = "kh_pdf_pages";
@@ -71,7 +73,7 @@ pub shareable extern service C {
     fn awake() -> i32 = "kh_awake";
     fn awake_end(held: i32) -> () = "kh_awake_end";
     fn browse(url: [u8]) -> () = "kh_browse";
-    fn pick(folder: u8, name: [u8], globs: [u8]) -> i64 = "kh_pick";
+    fn pick(folder: u8, name: [u8], globs: [u8], file: [u8]) -> i64 = "kh_pick";
     fn res_code(res: i64) -> i32 = "kh_res_code";
     fn res_len(res: i64) -> i64 = "kh_res_len";
     fn res_copy(res: i64, mut out: [u8]) -> () = "kh_res_copy";

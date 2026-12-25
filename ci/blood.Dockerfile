@@ -5,7 +5,7 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
       clang lld libc6-dev libclang-rt-19-dev git ca-certificates curl unzip xz-utils pkg-config file patchelf squashfs-tools \
       libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
       libfreetype-dev libfontconfig-dev libicu-dev libsqlite3-dev libpng-dev libssl-dev libnghttp2-dev make libarchive-dev \
-      libdav1d-dev libjxl-dev liblcms2-dev libdbus-1-dev zlib1g-dev \
+      libdav1d-dev librav1e-dev libjxl-dev libjpeg62-turbo-dev libwebp-dev liblcms2-dev libdbus-1-dev zlib1g-dev \
       libvulkan1 mesa-vulkan-drivers fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 COPY jinja.cc /tmp/jinja.cc
@@ -28,7 +28,7 @@ RUN set -e; get() { curl -fsSL "$1" -o "$2"; echo "$3  $2" | sha256sum -c --quie
     rm -r /tmp/llama.tar.gz /tmp/llama /tmp/jinja.cc; ldconfig
 RUN set -e; get() { curl -fsSL "$1" -o "$2"; echo "$3  $2" | sha256sum -c --quiet; }; \
     get https://github.com/AOMediaCodec/libavif/archive/refs/tags/v1.4.2.tar.gz /tmp/avif.tar.gz 2b645287340ba5a631d268b551dc2d72bd73ac33335962dd36dcdb6d8366921d; \
-    tar xf /tmp/avif.tar.gz -C /tmp; cd /tmp/libavif-1.4.2; rm src/codec_aom.c src/codec_avm.c src/codec_libgav1.c src/codec_rav1e.c src/codec_svt.c; cp -r include/avif /usr/local/include; \
-    clang -std=c99 -D_GNU_SOURCE -O2 -fPIC -shared -DAVIF_CODEC_DAV1D=1 -Iinclude -Ithird_party/libyuv/include src/*.c third_party/libyuv/source/*.c -ldav1d -lm -Wl,-soname,libavif.so.16 -o /usr/local/lib/libavif.so.16; ln -s libavif.so.16 /usr/local/lib/libavif.so; rm -r /tmp/avif.tar.gz /tmp/libavif-1.4.2; \
+    tar xf /tmp/avif.tar.gz -C /tmp; cd /tmp/libavif-1.4.2; rm src/codec_aom.c src/codec_avm.c src/codec_libgav1.c src/codec_svt.c; cp -r include/avif /usr/local/include; \
+    clang -std=c99 -D_GNU_SOURCE -O2 -fPIC -shared -DAVIF_CODEC_DAV1D=1 -DAVIF_CODEC_RAV1E=1 -Iinclude -I/usr/include/rav1e -Ithird_party/libyuv/include src/*.c third_party/libyuv/source/*.c -ldav1d -lrav1e -lm -Wl,-soname,libavif.so.16 -o /usr/local/lib/libavif.so.16; ln -s libavif.so.16 /usr/local/lib/libavif.so; rm -r /tmp/avif.tar.gz /tmp/libavif-1.4.2; \
     get https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8230/pdfium-linux-x64.tgz /tmp/pdfium.tgz c6574db9540041abed514ec5ab51a764a281b9c36bee764b81397ac39ead63a8; \
     mkdir -p /usr/local/include/pdfium; tar xf /tmp/pdfium.tgz -C /usr/local/include/pdfium --strip-components=1 include; tar xf /tmp/pdfium.tgz -C /usr/local lib/libpdfium.so; rm /tmp/pdfium.tgz; ldconfig

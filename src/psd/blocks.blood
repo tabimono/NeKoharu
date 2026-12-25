@@ -1,0 +1,236 @@
+/// The blocks that keep shapes and texts editable in Photoshop: vector masks, a shape's fill and stroke, type layers and the
+/// stroke effect, by Adobe's specification and, where that is silent, as ag-psd writes them.
+namespace psd
+
+/// A Bézier knot: the control point before it, itself, and the one after.
+@derive(Copy) priv struct Knot { before: geom.Point, at: geom.Point, after: geom.Point }
+priv fn corner(p: geom.Point) -> Knot { Knot { before: p, at: p, after: p } }
+
+/// The path's parts as knots, each closed or open. Lines and quadratic curves become cubic ones, and a closed part that ends
+/// where it starts closes onto its first knot.
+priv fn knots(path: geom.Path) -> Vec<(bool, Vec<Knot>)> {
+    let out: Vec<(bool, Vec<Knot>)> = []
+    let own: Vec<Knot> = []
+    for el in path.els {
+        match el {
+            .Move(p) => {
+                ended(mut out, mut own, false)
+                own.push(corner(p))
+            }
+            .Line(p) => own.push(corner(p))
+            .Quad(c, p) => {
+                if own.len() > 0 {
+                    let last = own.len() - 1
+                    own[last].after = own[last].at.lerp(c, 2.0 / 3.0)
+                }
+                own.push(Knot { before: p.lerp(c, 2.0 / 3.0), at: p, after: p })
+            }
+            .Cubic(c, d, p) => {
+                if own.len() > 0 { own[own.len() - 1].after = c }
+                own.push(Knot { before: d, at: p, after: p })
+            }
+            .Close => ended(mut out, mut own, true)
+        }
+    }
+    ended(mut out, mut own, false)
+    out
+}
+priv fn ended(mut out: Vec<(bool, Vec<Knot>)>, mut own: Vec<Knot>, closed: bool) {
+    let knots = std.mem.replace(mut own, [])
+    if closed && knots.len() > 1 && knots[knots.len() - 1].at.to(knots[0].at).length() < 1e-6 {
+        knots[0].before = knots[knots.len() - 1].before
+        knots.truncate(knots.len() - 1)
+    }
+    if knots.len() > 0 { out.push((closed, knots)) }
+}
+
+/// What the path fills, in fractions of the page. The first part adds and the rest join it; each says how it fills, 1 for
+/// even-odd and 2 for non-zero.
+priv fn vector_mask(mut out: Vec<u8>, path: geom.Path, even_odd: bool, size: scene.Size) {
+    let own: Vec<u8> = []
+    own.push_u32_be(3)
+    own.push_u32_be(0)
+    for kind in [6u16, 8] {
+        own.push_u16_be(kind)
+        for _ in 0..6 { own.push_u32_be(0) }
+    }
+    let first = true
+    for (closed, knots) in knots(path) {
+        own.push_u16_be(if closed { 0 } else { 3 })
+        own.push_u16_be(std.num.min(knots.len(), 65535).to_u16())
+        own.push_u16_be(if first { 1 } else { 0xffff })
+        own.push_u16_be(if even_odd { 1 } else { 2 })
+        for _ in 0..3 { own.push_u16_be(0) }
+        own.push_u32_be(0)
+        own.push_u32_be(0)
+        own.push_u32_be(0)
+        first = false
+        for k in knots {
+            own.push_u16_be(if closed { 2 } else { 5 })
+            for p in [k.before, k.at, k.after] {
+                signed(mut own, fraction(p.y / size.height.to_f64()))
+                signed(mut own, fraction(p.x / size.width.to_f64()))
+            }
+        }
+    }
+    block(mut out, "vmsk", own)
+}
+/// As a number with 24 bits after its point.
+priv fn fraction(v: f64) -> i32 { (v * 16777216.0).round().max(-2147483648.0).min(2147483647.0).to_i32() }
+
+/// A shape layer's blocks: its path as the vector mask, and its fill as a solid colour. With a stroke the fill's kind comes
+/// first; a stroke without a fill turns that off. A shape with neither draws nothing and gets none.
+fn shape(s: scene.Shape, size: scene.Size) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let color = s.fill ?? if s.stroke is .Some(k) { k.color } else { return out }
+    vector_mask(mut out, s.path.path(), s.fill_rule is .EvenOdd, size)
+    let fill = Described.new("null")
+    fill.color("Clr ", color)
+    let own: Vec<u8> = []
+    let .Some(stroke) = s.stroke else {
+        fill.versioned(mut own)
+        block(mut out, "SoCo", own)
+        return out
+    }
+    own.push_str("SoCo")
+    fill.versioned(mut own)
+    block(mut out, "vscg", own)
+    let d = Described.new("strokeStyle")
+    d.whole("strokeStyleVersion", 2)
+    d.flag("strokeEnabled", true)
+    d.flag("fillEnabled", s.fill is .Some(_))
+    d.unit("strokeStyleLineWidth", "#Pxl", stroke.width)
+    d.unit("strokeStyleLineDashOffset", "#Pxl", 0.0)
+    // The limit the renderer strokes with.
+    d.double("strokeStyleMiterLimit", 4.0)
+    d.choice("strokeStyleLineCapType", "strokeStyleLineCapType", "strokeStyleButtCap")
+    d.choice("strokeStyleLineJoinType", "strokeStyleLineJoinType", "strokeStyleMiterJoin")
+    d.choice("strokeStyleLineAlignment", "strokeStyleLineAlignment", "strokeStyleAlignCenter")
+    d.flag("strokeStyleScaleLock", false)
+    d.flag("strokeStyleStrokeAdjust", false)
+    d.none_of("strokeStyleLineDashSet")
+    d.choice("strokeStyleBlendMode", "BlnM", "Nrml")
+    d.unit("strokeStyleOpacity", "#Prc", stroke.color.a.to_f64() * 100.0)
+    let content = Described.new("solidColorLayer")
+    content.color("Clr ", stroke.color)
+    d.part("strokeStyleContent", content)
+    d.double("strokeStyleResolution", 72.0)
+    let style: Vec<u8> = []
+    d.versioned(mut style)
+    block(mut out, "vstk", style)
+    out
+}
+
+/// A text's blocks as it's laid out, with at least one run: a type layer with its place, its text and its engine data; and,
+/// when every run has the same stroke, an outside stroke effect, which draws around the glyphs as the renderer does. Strokes
+/// that differ, ruby and emphasis marks, which Photoshop's type doesn't have, and how a column's characters stand stay in the
+/// pixels only. A text in perspective gets none: Photoshop puts type in perspective only inside a smart object.
+fn type_layer(lib: page.Library, t: scene.Text, set: page.Layout, index: i32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let .Some(map) = t.transform.affine() else { return out }
+    let vertical = t.direction is .Vertical
+    let box = set.frame
+    // Point type hangs from where its first line stands, by its alignment; paragraph type fills a box from its corner, and a
+    // path's text is paragraph type in the path's bounds.
+    let point = t.frame is .Point
+    let anchor = geom.Point { x: box.x0, y: box.y0 }
+    if point {
+        let baseline = set.baseline.to_f64()
+        let (from, to) = if vertical { (box.y0, box.y1) } else if set.rtl { (box.x1, box.x0) } else { (box.x0, box.x1) }
+        let along = match set.align {
+            .Start | .Justify => from
+            .Center => (from + to) / 2.0
+            .End => to
+        }
+        anchor = if vertical { geom.Point { x: baseline, y: along } } else { geom.Point { x: along, y: baseline } }
+    }
+
+    // Photoshop ends every paragraph with \r. A \r\n pair, one break to the renderer, becomes one, which moves what's after it
+    // back by one.
+    let source = t.content.text()
+    let units = std.utf16.utf8_to_utf16(source)
+    let moved: Vec<u64> = [0]
+    let back: u64 = 0
+    for i in 1..units.len() + 1 {
+        moved.push(i - back)
+        if i < units.len() && units[i - 1] == 13 && units[i] == 10 { back += 1 }
+    }
+    let text = "${source.replace("\r\n", "\r").replace("\n", "\r")}\r"
+    let length = moved[units.len()] + 1
+
+    let order: Vec<u64> = [i for i in 0..set.runs.len()]
+    order.sort_by_key { i => set.runs[i].from }
+    let fonts: Vec<str> = ["AdobeInvisFont"]
+    let runs: Vec<Run> = []
+    for i in 0..order.len() {
+        let run = set.runs[order[i]]
+        // Each reaches the next one's start, so white space that isn't drawn keeps the style before it.
+        let start = if i == 0 { 0 } else { moved[run.from] }
+        let end = if i + 1 < order.len() { moved[set.runs[order[i + 1]].from] } else { length }
+        if end == start { continue }
+        let face = lib.fonts[run.font]
+        let font: u64 = 0
+        while font < fonts.len() && fonts[font] != face.name { font += 1 }
+        if font == fonts.len() { fonts.push(face.name.clone()) }
+        runs.push(Run { length: end - start, font, bold: face.bold, leaning: face.leaning, size: run.size.to_f64(), fill: run.fill, tracking: run.tracking.to_f64() })
+    }
+    let engine = engine_data(Type { text: text.clone(), runs, fonts, align: set.align, rtl: set.rtl, leading: set.line_height.to_f64(), vertical, box: if point { .None } else { .Some((box.width(), box.height())) } })
+
+    let stands = if vertical { "Vrtc" } else { "Hrzn" }
+    let d = Described.new("TxLr")
+    d.text("Txt ", text[0..text.len() - 1])
+    d.choice("textGridding", "textGridding", "None")
+    d.choice("Ornt", "Ornt", stands)
+    d.choice("AntA", "Annt", "antiAliasSharp")
+    for key in ["bounds", "boundingBox"] {
+        let own = Described.new(key)
+        own.unit("Left", "#Pnt", box.x0 - anchor.x)
+        own.unit("Top ", "#Pnt", box.y0 - anchor.y)
+        own.unit("Rght", "#Pnt", box.x1 - anchor.x)
+        own.unit("Btom", "#Pnt", box.y1 - anchor.y)
+        d.part(key, own)
+    }
+    d.whole("TextIndex", index)
+    d.raw("EngineData", engine)
+    let warp = Described.new("warp")
+    warp.choice("warpStyle", "warpStyle", "warpNone")
+    warp.double("warpValue", 0.0)
+    warp.double("warpPerspective", 0.0)
+    warp.double("warpPerspectiveOther", 0.0)
+    warp.choice("warpRotate", "Ornt", stands)
+    // From the type's own coordinates, where its anchor is the origin, to the page.
+    let to = map.after(geom.Affine.translate(anchor.x, anchor.y))
+    let own: Vec<u8> = []
+    own.push_u16_be(1)
+    for v in [to.a, to.b, to.c, to.d, to.e, to.f] { float(mut own, v) }
+    own.push_u16_be(50)
+    d.versioned(mut own)
+    own.push_u16_be(1)
+    warp.versioned(mut own)
+    // The bounds of a warp, which it hasn't.
+    for _ in 0..4 { own.push_u32_be(0) }
+    block(mut out, "TySh", own)
+
+    let .Some((color, width)) = set.runs[0].stroke else { return out }
+    for run in set.runs { if run.stroke != .Some((color, width)) { return out } }
+    let effect = Described.new("FrFX")
+    effect.flag("enab", true)
+    effect.flag("present", true)
+    effect.flag("showInDialog", true)
+    effect.choice("Styl", "FStl", "OutF")
+    effect.choice("PntT", "FrFl", "SClr")
+    effect.choice("Md  ", "BlnM", "Nrml")
+    effect.unit("Opct", "#Prc", color.a.to_f64() * 100.0)
+    // An effect's size is in the page's pixels, where the renderer's stroke grows with the layer.
+    effect.unit("Sz  ", "#Pxl", width.to_f64() * to.determinant().abs().sqrt())
+    effect.color("Clr ", color)
+    let effects = Described.new("null")
+    effects.flag("masterFXSwitch", true)
+    effects.unit("Scl ", "#Prc", 100.0)
+    effects.part("FrFX", effect)
+    let around: Vec<u8> = []
+    around.push_u32_be(0)
+    effects.versioned(mut around)
+    block(mut out, "lfx2", around)
+    out
+}

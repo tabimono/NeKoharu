@@ -1,0 +1,26 @@
+/// Pictures in every format an export writes, `N.QUALITY.EXTENSION` for the PNG number N, for a script to compare with the
+/// reference's; and a project's pages as pictures, a CBZ and a PDF.
+namespace compare
+
+fn exported(path: str, out: str, pictures: Vec<str>) needs { native.C, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    try {
+        for i in 0..pictures.len() {
+            let from = image.decode(std.sys.Fs.read(pictures[i])?, image.Caps {})?
+            for (coding, quality) in [(native.Coding.Png, 0u32), (native.Coding.Jpeg, 90u32), (native.Coding.Jpeg, 40u32), (native.Coding.Webp, 90u32), (native.Coding.Webp, 40u32), (native.Coding.Avif, 90u32), (native.Coding.Avif, 40u32), (native.Coding.Jxl, 100u32), (native.Coding.Jxl, 90u32), (native.Coding.Jxl, 40u32)] {
+                let p = exports.Picture { coding, quality }
+                let start = std.sys.Clock.now()
+                let bytes = native.image_encode(coding, quality, from.w, from.h, from.pixels)?
+                std.sys.Stdio.eprintln("$i $quality ${p.extension()} ${(std.sys.Clock.now() - start) / 1_000_000} ms")
+                std.sys.Fs.write("$out/$i.${if coding == .Png { "" } else { "$quality." }}${p.extension()}", bytes)?
+            }
+        }
+        let session = scene.Session.open(path, scene.Meta {})?
+        for (format, to) in [(exports.Format.Pictures(exports.Picture { coding: .Webp }), "$out/pages"), (exports.Format.Cbz(exports.Picture { coding: .Png }), "$out/pages.cbz"), (exports.Format.Pdf, "$out/pages.pdf")] {
+            exports.write(session, .None, format, to, { => true }, { mut library => library.wanted = [] })?
+        }
+        session.close()
+    } catch {
+        native.Failed { message, .. } => std.sys.Stdio.eprintln(message)
+        _ => std.sys.Stdio.eprintln("an export can't be written")
+    }
+}

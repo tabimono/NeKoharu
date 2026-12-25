@@ -1,0 +1,230 @@
+/// The PSD file itself, as Adobe's "Photoshop File Formats Specification" lays it out: big-endian, in 8-bit RGB, its pixels
+/// packed as PackBits.
+namespace psd
+
+/// Pixels as wide as a rect of the page, RGBA with straight alpha, or a mask's one channel.
+struct Plane { rect: scene.Rect, data: Vec<u8> }
+fn nowhere() -> Plane { Plane { rect: scene.Rect { x: 0, y: 0, width: 0, height: 0 }, data: [] } }
+
+/// A layer's record and its pixels. A folder is two of them without any: one that closes it, under its layers, and one with
+/// its properties over them.
+struct Record {
+    name: str
+    pixels: Plane
+    mask: Option<Plane> = .None
+    blend: str = "norm"
+    opacity: u8 = 255
+    visible: bool = true
+    /// Its pixels only repeat what its blocks say, as a shape's do.
+    derived: bool = false
+    /// Its tagged blocks after its name and its id.
+    blocks: Vec<u8> = []
+}
+
+/// Adds a tagged block. The length counts the zero that makes it even, as readers skip exactly that many bytes.
+fn block(mut out: Vec<u8>, key: str, data: Vec<u8>) {
+    let odd = data.len() % 2
+    out.push_str("8BIM$key")
+    out.push_u32_be((data.len() + odd).to_u32())
+    out.push_bytes(data)
+    if odd == 1 { out.push(0) }
+}
+/// Text in UTF-16 after its length; `end` adds the zero that ends it.
+fn unicode(mut out: Vec<u8>, text: str, end: bool) {
+    let units = std.utf16.utf8_to_utf16(text)
+    if end { units.push(0) }
+    out.push_u32_be(units.len().to_u32())
+    for u in units { out.push_u16_be(u) }
+}
+fn signed(mut out: Vec<u8>, v: i32) { out.push_u32_be(v.cast_unsigned()) }
+fn float(mut out: Vec<u8>, v: f64) { out.push_u64_be(v.to_bits()) }
+
+/// `out[at..at + 4]` says how much follows it.
+priv fn counted(mut out: Vec<u8>, at: u64) fails { native.Failed } {
+    let held = out.len() - at - 4
+    if held > 0xffff_ffff { fail native.Failed { code: 1, message: "the page's layers take more than a PSD's 4 GB" } }
+    out.put_u32_be(at, held.to_u32())
+}
+
+/// A row of `n` bytes, every `step`th of `data` from `from`, packed: runs of 2 to 128, and literals of up to 128 that end where
+/// a run of 3 starts.
+priv fn packed(mut out: Vec<u8>, data: Vec<u8>, from: u64, n: u64, step: u64) {
+    let i: u64 = 0
+    while i < n {
+        let first = data[from + i * step]
+        let run: u64 = 1
+        while i + run < n && run < 128 && data[from + (i + run) * step] == first { run += 1 }
+        if run >= 2 {
+            out.push((257 - run).to_u8())
+            out.push(first)
+            i += run
+            continue
+        }
+        let head = out.len()
+        out.push(0)
+        let len: u64 = 0
+        while i < n && len < 128 {
+            let v = data[from + i * step]
+            if i + 2 < n && v == data[from + (i + 1) * step] && v == data[from + (i + 2) * step] { break }
+            out.push(v)
+            i += 1
+            len += 1
+        }
+        out[head] = (len - 1).to_u8()
+    }
+}
+/// The channels `at` of pixels of `each` bytes, as how they're packed, every row's length, and then the rows.
+priv fn channels(mut out: Vec<u8>, data: Vec<u8>, width: u64, height: u64, each: u64, at: Vec<u64>) {
+    out.push_u16_be(1)
+    let table = out.len()
+    for _ in 0..height * at.len() { out.push_u16_be(0) }
+    for c in 0..at.len() {
+        for y in 0..height {
+            let start = out.len()
+            packed(mut out, data, y * width * each + at[c], width, each)
+            out.put_u16_be(table + (c * height + y) * 2, (out.len() - start).to_u16())
+        }
+    }
+}
+
+priv fn edges(mut out: Vec<u8>, r: scene.Rect) {
+    for v in [r.y.to_i64(), r.x.to_i64(), r.y.to_i64() + r.height.to_i64(), r.x.to_i64() + r.width.to_i64()] { signed(mut out, v.to_i32()) }
+}
+
+/// The name as a PSD holds it, at most 255 units.
+priv fn cut(name: str) -> str {
+    let (units, at): (u64, u64) = (0, 0)
+    for c in name.chars() {
+        let code: u32 = c
+        units += if code > 0xffff { 2 } else { 1 }
+        if units > 255 { break }
+        at += if code < 0x80 { 1 } else if code < 0x800 { 2 } else if code < 0x10000 { 3 } else { 4 }
+    }
+    name[0..at].clone()
+}
+
+/// A page of layers, the lowest first, that together show `merged`, which is as large as the page.
+fn file(width: u32, height: u32, records: Vec<Record>, move merged: Vec<u8>) -> Vec<u8> fails { native.Failed } {
+    // Photoshop keeps a see-through page's merged image over white, with its alpha beside it. Without layers a reader would
+    // take that for one more channel.
+    let clear = false
+    for i in 0..merged.len() / 4 { if merged[i * 4 + 3] != 255 { clear = true } }
+    let own_alpha = clear && records.len() > 0
+    if clear {
+        for i in 0..merged.len() / 4 {
+            let a = merged[i * 4 + 3].to_u32()
+            if a == 0 && own_alpha { continue }
+            for c in 0..3u64 { merged[i * 4 + c] = ((merged[i * 4 + c].to_u32() * a + 127) / 255 + 255 - a).to_u8() }
+        }
+    }
+    let out: Vec<u8> = []
+    out.push_str("8BPS")
+    out.push_u16_be(1)
+    for _ in 0..6 { out.push(0) }
+    out.push_u16_be(if own_alpha { 4 } else { 3 })
+    out.push_u32_be(height)
+    out.push_u32_be(width)
+    out.push_u16_be(8)
+    out.push_u16_be(3)
+    out.push_u32_be(0)
+    resources(mut out)?
+    let all = out.len()
+    out.push_u32_be(0)
+    if records.len() > 0 {
+        layers(mut out, records, own_alpha)?
+        out.push_u32_be(0)
+    }
+    counted(mut out, all)?
+    let planes: Vec<u64> = if own_alpha { [0, 1, 2, 3] } else { [0, 1, 2] }
+    channels(mut out, merged, width.to_u64(), height.to_u64(), 4, planes)
+    out
+}
+
+/// 72 pixels an inch, and that the merged image is the page's own.
+priv fn resources(mut out: Vec<u8>) fails { native.Failed } {
+    let from = out.len()
+    out.push_u32_be(0)
+    out.push_str("8BIM")
+    out.push_u16_be(1005)
+    out.push_u16_be(0)
+    out.push_u32_be(16)
+    for _ in 0..2 {
+        out.push_u32_be(72 << 16)
+        out.push_u16_be(1)
+        out.push_u16_be(1)
+    }
+    out.push_str("8BIM")
+    out.push_u16_be(1057)
+    out.push_u16_be(0)
+    let at = out.len()
+    out.push_u32_be(0)
+    out.push_u32_be(1)
+    out.push(1)
+    unicode(mut out, "Adobe Photoshop", false)
+    unicode(mut out, "Adobe Photoshop 2026", false)
+    out.push_u32_be(1)
+    counted(mut out, at)?
+    if (out.len() - at) % 2 == 1 { out.push(0) }
+    counted(mut out, from)?
+}
+
+priv fn layers(mut out: Vec<u8>, records: Vec<Record>, own_alpha: bool) fails { native.Failed } {
+    let from = out.len()
+    out.push_u32_be(0)
+    let n = std.num.min(records.len(), 32767).to_u32()
+    out.push_u16_be(if own_alpha { (65536 - n).to_u16() } else { n.to_u16() })
+    let pixels: Vec<u8> = []
+    for i in 0..records.len() {
+        let r = records[i]
+        edges(mut out, r.pixels.rect)
+        let kinds: Vec<u16> = [0xffff, 0, 1, 2]
+        if r.mask is .Some(_) { kinds.push(0xfffe) }
+        out.push_u16_be(kinds.len().to_u16())
+        for kind in kinds {
+            let start = pixels.len()
+            if kind == 0xfffe {
+                if r.mask is .Some(m) { channels(mut pixels, m.data, m.rect.width.to_u64(), m.rect.height.to_u64(), 1, [0]) }
+            } else {
+                channels(mut pixels, r.pixels.data, r.pixels.rect.width.to_u64(), r.pixels.rect.height.to_u64(), 4, [if kind == 0xffff { 3 } else { kind.to_u64() }])
+            }
+            out.push_u16_be(kind)
+            out.push_u32_be((pixels.len() - start).to_u32())
+        }
+        out.push_str("8BIM${r.blend}")
+        out.push(r.opacity)
+        out.push(0)
+        out.push((if r.visible { 0 } else { 2 }) + (if r.derived { 24 } else { 0 }))
+        out.push(0)
+        let extra = out.len()
+        out.push_u32_be(0)
+        if r.mask is .Some(m) {
+            out.push_u32_be(20)
+            edges(mut out, m.rect)
+            out.push_u32_be(0)
+        } else { out.push_u32_be(0) }
+        // It blends in the whole range of each channel.
+        out.push_u32_be(32)
+        for _ in 0..8 { out.push_u32_be(0xffff) }
+        let name = cut(r.name)
+        let plain: Vec<u8> = []
+        for c in name.chars() {
+            let code: u32 = c
+            plain.push(if code >= 0x20 && code < 0x7f { code.to_u8() } else { 0x3f })
+        }
+        out.push(plain.len().to_u8())
+        out.push_bytes(plain)
+        for _ in 0..(3 - plain.len() % 4) { out.push(0) }
+        let own: Vec<u8> = []
+        unicode(mut own, name, false)
+        while own.len() % 4 != 0 { own.push(0) }
+        block(mut out, "luni", own)
+        let id: Vec<u8> = []
+        id.push_u32_be((i + 1).to_u32())
+        block(mut out, "lyid", id)
+        out.push_bytes(r.blocks)
+        counted(mut out, extra)?
+    }
+    out.push_bytes(pixels)
+    if (out.len() - from) % 2 == 1 { out.push(0) }
+    counted(mut out, from)?
+}

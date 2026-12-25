@@ -1,0 +1,19 @@
+/// Each page of a project as a PSD, written beside the reference's of the same pages for a script to compare.
+namespace compare
+
+fn psds(path: str, out: str) needs { native.C, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let session = scene.Session.open(path, scene.Meta {})?
+        let .Some(gpu) = native.Gpu.open(0) else { fail native.Failed { code: 1, message: "no GPU" } }
+        let r = page.Renderer.new(gpu)?
+        for i in 0..session.project.order.len() {
+            let own = psd.written(session, mut r, session.project.order[i], psd.Labels { background: "Background", cleanup: "Cleanup", outline: "Outline" })?
+            std.sys.Fs.write("$out/$i.psd", own)?
+        }
+        session.close()
+    } catch {
+        native.Failed { message, .. } => std.sys.Stdio.eprintln(message)
+        scene.Error.Io(message) => std.sys.Stdio.eprintln(message)
+        _ => std.sys.Stdio.eprintln("a page can't be written")
+    }
+}

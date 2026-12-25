@@ -96,7 +96,7 @@ priv fn Renderer.parts(mut r: Renderer, mut p: Painter, parts: Vec<Part>) needs 
                 p.out.push(native.Command { op: .Pop, rect: p.clip, opacity })
             }
             .Bar { rect, map, color } => p.bar(rect, map, color)
-            .Text { set, map, key } => r.lettering(mut p, key, set, map)?
+            .Text { set, map, key } => r.lettering(mut p, key, set, map, true)?
             .Line { path, map, key, fill, stroke, dash } => r.line(mut p, path, map, key, fill, stroke, dash)
         }
     }
@@ -160,7 +160,7 @@ priv fn Renderer.paint(mut r: Renderer, mut p: Painter, node: Node) needs { nati
         }
         any = true
         p.out.push(native.Command { op: .Push, rect })
-        if m.content is .Some(d) { r.content(mut p, d)? }
+        if m.content is .Some(d) { r.content(mut p, d, true)? }
         p.out.push(native.Command { op: .Pop, rect, compose: match m.mode { .Add => 0, .Subtract => 2, .Intersect => 1 } })
     }
     if any { p.out.push(native.Command { op: .Pop, rect, compose: 1 }) }
@@ -169,7 +169,7 @@ priv fn Renderer.paint(mut r: Renderer, mut p: Painter, node: Node) needs { nati
 
 /// What `node` draws itself, or its children.
 priv fn Renderer.own(mut r: Renderer, mut p: Painter, node: Node) needs { native.C } fails { native.Failed } {
-    if node.group { r.nodes(mut p, node.children)? } else if node.content is .Some(d) { r.content(mut p, d)? }
+    if node.group { r.nodes(mut p, node.children)? } else if node.content is .Some(d) { r.content(mut p, d, node.strokes)? }
     if node.covers is .Some(area) { p.bar(area, p.to_output, scene.Rgba { r: 1.0, g: 1.0, b: 1.0 }) }
 }
 
@@ -204,14 +204,14 @@ priv fn mix(b: scene.Blend) -> u32 {
     }
 }
 
-priv fn Renderer.content(mut r: Renderer, mut p: Painter, d: Drawn) needs { native.C } fails { native.Failed } {
+priv fn Renderer.content(mut r: Renderer, mut p: Painter, d: Drawn, strokes: bool) needs { native.C } fails { native.Failed } {
     let map = affine(p.to_output).after(d.map)
     if r.kept[d.at].content is .Pixels(_) { return r.image(mut p, d.at, map) }
     // Taken out while it draws, which changes what else is kept.
     let content = std.mem.replace(mut r.kept[d.at].content, .Drawing)
     let key = r.kept[d.at].key
     let drew = match content {
-        .Text(t) => try r.lettering(mut p, key, t, map)
+        .Text(t) => try r.lettering(mut p, key, t, map, strokes)
         .Shape(v) => try r.vector(mut p, key, v, map)
         _ => return
     }
@@ -347,9 +347,10 @@ priv fn Renderer.outlined(mut r: Renderer, font: u64, glyph: u32) needs { native
 
 /// Strokes draw first, under every fill, as Photoshop draws an Outside stroke under its type: as the glyphs grown by the
 /// stroke's width with round joins. A face without a bold of its own grows its glyphs too.
-priv fn Renderer.lettering(mut r: Renderer, mut p: Painter, id: scene.Hash, t: Layout, map: scene.Projection) needs { native.C } fails { native.Failed } {
+priv fn Renderer.lettering(mut r: Renderer, mut p: Painter, id: scene.Hash, t: Layout, map: scene.Projection, strokes: bool) needs { native.C } fails { native.Failed } {
     let .Some(place) = placed(p, id, map, t.bounds) else { return }
     for stroking in [true, false] {
+        if stroking && !strokes { continue }
         let n: u64 = 0
         for list in [t.runs.view_of(), t.ruby.view_of(), t.emphasis.view_of()] {
             for run in list {

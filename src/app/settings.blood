@@ -224,7 +224,7 @@ fn State.setting(s: State, mut v: ui.View<Msg>, key: str, about: str, first: boo
 }
 
 /// A box that opens the list of what a setting can be.
-priv fn State.choice_box(s: State, mut v: ui.View<Msg>, what: Pick, label: str, value: str, badge: str) {
+fn State.choice_box(s: State, mut v: ui.View<Msg>, what: Pick, label: str, value: str, badge: str) {
     let t = s.theme
     s.opener(mut v, what, label, false) { mut v =>
         if badge != "" {

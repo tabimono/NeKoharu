@@ -7,6 +7,7 @@ Package {
     deps: [
         Dep { name: "accounts", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Net, .Env, .Process] },
         Dep { name: "antigravity", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env, .Process] },
+        Dep { name: "exports", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "geom" },
         Dep { name: "hosted", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "image", source: .Blood },
@@ -19,6 +20,7 @@ Package {
         Dep { name: "page", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "pipeline", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "pix" },
+        Dep { name: "psd", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "runtime", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env] },
         Dep { name: "scene", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "secrets", allow_ffi: true, caps: [.Fs, .Random] },

@@ -94,7 +94,7 @@ priv fn State.projects(s: State, mut v: ui.View<Msg>) {
 }
 
 /// Asks before what can't be undone at once, or loses much.
-fn State.ask(s: State, mut v: ui.View<Msg>, title: str, about: str, sure: str, move no: Msg, move yes: Msg) {
+fn State.ask(s: State, mut v: ui.View<Msg>, title: str, about: str, sure: str, danger: bool, move no: Msg, move yes: Msg) {
     let t = s.theme
     let veil = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0, 0.4)) })
     v.col("ask", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: veil }) { mut v =>
@@ -106,7 +106,7 @@ fn State.ask(s: State, mut v: ui.View<Msg>, title: str, about: str, sure: str, m
             v.spacer("gap", .Fill, .Fixed { pt: 8.0 })
             v.row("buttons", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
                 plain_button(mut v, t, "cancel", s.words.t("common.cancel"), no)
-                button(mut v, t, "delete", sure, true, true, .Hug, yes)
+                button(mut v, t, "delete", sure, true, danger, .Hug, yes)
             }
         }
     }

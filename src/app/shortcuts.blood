@@ -132,5 +132,5 @@ priv fn State.key_box(s: State, mut v: ui.View<Msg>, own: Shortcut) {
 /// Asks whether a key another shortcut has moves.
 fn State.ask_move(s: State, mut v: ui.View<Msg>, m: Moving) {
     let key = s.shortcut(m.from)
-    s.ask(mut v, s.words.with("settings.keyboard.moveTitle", "key", key).replace("{{command}}", s.words.t(m.to.name())), s.words.with("settings.keyboard.moveDescription", "key", key).replace("{{holder}}", s.words.t(m.from.name())), s.words.t("settings.keyboard.move"), .MoveKey(false), .MoveKey(true))
+    s.ask(mut v, s.words.with("settings.keyboard.moveTitle", "key", key).replace("{{command}}", s.words.t(m.to.name())), s.words.with("settings.keyboard.moveDescription", "key", key).replace("{{holder}}", s.words.t(m.from.name())), s.words.t("settings.keyboard.move"), true, .MoveKey(false), .MoveKey(true))
 }

@@ -70,6 +70,34 @@ pub fn Frame.cover(f: Frame, id: scene.Id) -> Option<Frame> {
     .Some(f.with([Node { layer: .None, visible: true, masks: node.masks, covers: .Some(page), bounds: .Some(page) }]))
 }
 
+/// The text `id` letters as it's laid out: a text layer's, or a block's translation.
+pub fn Renderer.lettered(r: Renderer, f: Frame, id: scene.Id) -> Option<Layout> {
+    let .Some(node) = found(f.nodes) { n => n.letters == .Some(id) } else { return .None }
+    match r.kept[(node.content?).at].content {
+        .Text(t) => .Some(t.clone())
+        _ => .None
+    }
+}
+/// What the one node of `f` draws, by the whole pixels it reaches, and those as RGBA with straight alpha. A text can leave its
+/// strokes out.
+pub fn Renderer.cropped(mut r: Renderer, f: Frame, strokes: bool) -> (scene.Rect, Vec<u8>) needs { native.C } fails { scene.Error, native.Failed } {
+    let .Some(b) = f.nodes[0].bounds else { return (scene.Rect { x: 0, y: 0, width: 0, height: 0 }, []) }
+    let (x, y) = (b.x0.floor(), b.y0.floor())
+    let rect = scene.Rect { x: x.to_i32(), y: y.to_i32(), width: (b.x1.ceil() - x).to_u32(), height: (b.y1.ceil() - y).to_u32() }
+    check_size(rect.width, rect.height)?
+    (rect, straight(r.pixels(f.with([Node { strokes, ..f.nodes[0].clone() }]), rect)?))
+}
+/// Pixels with premultiplied alpha, with straight alpha.
+pub fn straight(move data: Vec<u8>) -> Vec<u8> {
+    let at: u64 = 3
+    while at < data.len() {
+        let a = data[at].to_u32()
+        if a != 0 && a != 255 { for i in at - 3..at { data[i] = std.num.min((data[i].to_u32() * 255 + a / 2) / a, 255).to_u8() } }
+        at += 4
+    }
+    data
+}
+
 /// It with what each node draws carried along `by`, on the page. Masks stay where they are.
 pub fn Renderer.carried(r: Renderer, f: Frame, by: scene.Projection) -> Frame { f.with(r.carry(f.nodes, by)) }
 priv fn Renderer.carry(r: Renderer, nodes: Vec<Node>, by: scene.Projection) -> Vec<Node> {

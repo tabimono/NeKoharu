@@ -1,0 +1,11 @@
+/// Pages as files outside the project: pictures or PSDs in a folder, a CBZ of pictures, or a PDF.
+Package {
+    name: "exports"
+    caps: [.Fs, .Clock, .Random]
+    deps: [
+        Dep { name: "native", allow_ffi: true },
+        Dep { name: "page", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "psd", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "scene", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+    ]
+}

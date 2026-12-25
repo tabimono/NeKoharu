@@ -2,7 +2,7 @@
 namespace app
 
 /// What's picked in a list opened from a setting.
-@derive(Copy, Eq) enum Pick { Language, Around, Detector, Recognizer, Inpainter, Fill, Translator, Reasoning, Target, Script, Font(scene.Kernel), Weight(scene.Kernel), Kernel, Family, Heft, Preset(Measure), Stand, Dots }
+@derive(Copy, Eq) enum Pick { Language, Around, Detector, Recognizer, Inpainter, Fill, Translator, Reasoning, Target, Script, Font(scene.Kernel), Weight(scene.Kernel), Kernel, Family, Heft, Preset(Measure), Stand, Dots, Image }
 /// Whether its list is a bar's, which drops under what opens it.
 fn Pick.on_bar(p: Pick) -> bool { p is .Fill || p is .Kernel || p is .Heft || p is .Preset(_) || p is .Stand || p is .Dots }
 
@@ -90,6 +90,7 @@ priv fn State.rows_of(s: State, what: Pick) -> Vec<Row> needs { native.C } {
         }
         .Target => s.languages()
         .Script => s.scripts()
+        .Image => s.image_rows()
         .Weight(kernel) => s.weights_of(kernel)
         .Font(_) | .Family => []
         _ => s.type_rows(what)

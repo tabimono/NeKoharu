@@ -1,0 +1,127 @@
+/// Pages exported to files outside the project: their format, its options, and where they go.
+namespace app
+
+@derive(Copy, Eq) enum Outward { Png, Jpeg, Webp, Avif, Jxl, Psd, Cbz, Pdf }
+priv const OUTWARD: [Outward; 8] = [Outward.Png, Outward.Jpeg, Outward.Webp, Outward.Avif, Outward.Jxl, Outward.Psd, Outward.Cbz, Outward.Pdf]
+priv fn Outward.name(o: Outward) -> str { match o { .Png => "PNG", .Jpeg => "JPEG", .Webp => "WebP", .Avif => "AVIF", .Jxl => "JPEG XL", .Psd => "PSD", .Cbz => "CBZ", .Pdf => "PDF" } }
+/// The images a page can go out as, alone or in a CBZ.
+priv fn Outward.coding(o: Outward) -> Option<native.Coding> { match o { .Png => .Some(.Png), .Jpeg => .Some(.Jpeg), .Webp => .Some(.Webp), .Avif => .Some(.Avif), .Jxl => .Some(.Jxl), _ => .None } }
+
+/// Which pages an export is of, every one without `pages`, and as what; `selected` says whose menu it came from.
+struct Sending { selected: bool, pages: Option<Vec<scene.Id>>, format: exports.Format }
+
+enum SendMsg {
+    /// A format is picked in a menu, the chosen pages' or that of all.
+    As { selected: bool, to: Outward }
+    /// The options' dialog: the images a CBZ holds, their quality, and whether to go on.
+    Image(Outward)
+    Quality(u32)
+    Go(bool)
+    /// Whether to replace the files the picked folder has.
+    Replace(bool)
+}
+
+fn State.on_send(mut s: State, lanes: work.Lanes, move msg: SendMsg) needs { native.C, std.sys.Clock, std.sys.Random } fails { scene.Error } {
+    match msg {
+        .As { selected, to } => {
+            s.menu = .None
+            if s.open.len() == 0 || s.sending is .Some(_) { return }
+            if to is .Png || to is .Psd || to is .Pdf { return s.send(lanes, selected, to) }
+            s.send_as = .Some((selected, to))
+        }
+        .Image(to) => {
+            s.picking = .None
+            s.cbz = to
+        }
+        .Quality(q) => s.quality = q
+        .Go(on) => {
+            let asked = std.mem.replace(mut s.send_as, .None)
+            if on && asked is .Some((selected, to)) { s.send(lanes, selected, to) }
+        }
+        .Replace(on) => {
+            let to = std.mem.replace(mut s.replacing, .None)
+            if on && to is .Some(folder) { s.written_to(lanes, folder)? } else { s.sending = .None }
+        }
+    }
+}
+
+/// Has the user pick where the pages go.
+priv fn State.send(mut s: State, lanes: work.Lanes, selected: bool, to: Outward) {
+    if s.open.len() == 0 { return }
+    let picture = exports.Picture { coding: (if to is .Cbz { s.cbz } else { to }).coding() ?? .Png, quality: s.quality }
+    let format: exports.Format = match to {
+        .Psd => .Psd(psd.Labels { background: s.words.t("psd.background"), cleanup: s.words.t("psd.cleanup"), outline: s.words.t("psd.outline") })
+        .Cbz => .Cbz(picture)
+        .Pdf => .Pdf
+        _ => .Pictures(picture)
+    }
+    s.failure = ""
+    s.sending = .Some(Sending { selected, pages: if selected { .Some(s.open[0].chosen.clone()) } else { .None }, format: format.clone() })
+    lanes.order(.Exports, .Place { format, title: s.words.t(if selected { "menu.exportSelected" } else { "menu.export" }), name: s.open[0].name.clone() })
+}
+
+/// The place is picked, or none is.
+fn State.sent_to(mut s: State, lanes: work.Lanes, to: Option<str>, held: bool, reason: str) needs { native.C, std.sys.Clock, std.sys.Random } fails { scene.Error } {
+    if reason != "" { s.fail(reason) }
+    if to is .Some(own) && s.open.len() > 0 {
+        if held { s.replacing = .Some(own.clone()) } else { s.written_to(lanes, own)? }
+    } else { s.sending = .None }
+}
+priv fn State.written_to(mut s: State, lanes: work.Lanes, to: str) needs { native.C, std.sys.Clock, std.sys.Random } fails { scene.Error } {
+    // What's being typed goes out too.
+    s.finish()?
+    if s.sending is .Some(own) && s.open.len() > 0 { lanes.order(.Exports, .Export { project: s.open[0].session.snapshot(), pages: own.pages.clone(), format: own.format.clone(), to: to.clone() }) } else { s.sending = .None }
+}
+
+/// The formats, beside the menu's entry.
+fn State.send_card(s: State, mut v: ui.View<Msg>, selected: bool) {
+    let t = s.theme
+    v.col("card", ui.Box { w: .Fixed { pt: 130.0 }, style: floating(mut v, t, 4.0) }) { mut v =>
+        for to in OUTWARD {
+            v.row(to.name(), ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+                v.on_click(.Send(.As { selected, to }))
+                v.text("label", "${to.name()}…", ink(mut v, t.fg, font(12.0)))
+            }
+        }
+    }
+}
+
+fn State.image_rows(s: State) -> Vec<Row> { [Row { msg: .Some(.Send(.Image(to))), label: to.name(), picked: to == s.cbz } for to in OUTWARD if to.coding() is .Some(_)] }
+
+/// The options of a format, as Photoshop's Export As asks for them. They stay as last set while the app runs.
+fn State.send_options(s: State, mut v: ui.View<Msg>, to: Outward) {
+    let t = s.theme
+    let wide: f32 = 320.0 - 48.0
+    v.col("send", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0, 0.4)) }) }) { mut v =>
+        if s.picking is .None {
+            v.key(.Escape, ui.Mods {}, .Send(.Go(false)))
+            v.key(.Enter, ui.Mods {}, .Send(.Go(true)))
+        }
+        let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 14.0, shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.3, pad: ui.Insets.all(24.0) })
+        v.col("card", ui.Box { w: .Fixed { pt: 320.0 }, gap: 12.0, style: card }) { mut v =>
+            v.text("title", s.words.with("export.title", "format", to.name()), ink(mut v, t.fg, semibold(15.0)))
+            v.spacer("above", .Fill, .Fixed { pt: 2.0 })
+            let (image, quality) = (s.words.t("export.imageFormat"), s.words.t("export.quality"))
+            let left = v.measure_text(quality, font(12.0))
+            if to is .Cbz {
+                left = left.max(v.measure_text(image, font(12.0)))
+                v.row("image", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 16.0 }) { mut v =>
+                    v.text_box("name", image, .Fixed { pt: left }, .Fixed { pt: 16.0 }, ink(mut v, t.muted, font(12.0)))
+                    v.col("own", ui.Box { w: .Fill, h: .Hug }) { mut v => s.choice_box(mut v, .Image, image, s.cbz.name(), "") }
+                }
+            }
+            if !(to is .Cbz && s.cbz is .Png) {
+                v.row("quality", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 }, align: .Center, gap: 12.0 }) { mut v =>
+                    v.text_box("name", quality, .Fixed { pt: left + 4.0 }, .Fixed { pt: 16.0 }, ink(mut v, t.muted, font(12.0)))
+                    slide(mut v, t, quality, (s.quality.to_f32() - 1.0) / 99.0, wide - left - 16.0 - 12.0 - 24.0) { to => .Send(.Quality(1 + (to * 99.0).round().to_u32())) }
+                    v.row("value", ui.Box { w: .Fixed { pt: 24.0 }, justify: .End }) { mut v => v.text("n", "${s.quality}", ink(mut v, t.fg, font(12.0))) }
+                }
+            }
+            v.spacer("gap", .Fill, .Fixed { pt: 4.0 })
+            v.row("buttons", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+                plain_button(mut v, t, "cancel", s.words.t("common.cancel"), .Send(.Go(false)))
+                button(mut v, t, "go", s.words.t("export.export"), true, false, .Hug, .Send(.Go(true)))
+            }
+        }
+    }
+}

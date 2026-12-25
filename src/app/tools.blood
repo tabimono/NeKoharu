@@ -312,13 +312,18 @@ priv fn State.measure(s: State, mut v: ui.View<Msg>, n: Number, key: str, ends: 
         }
     }
     let ratio = ((value - least) / (most - least)).max(0.0).min(1.0).to_f32()
+    slide(mut v, t, s.words.t(key), ratio, wide) { to => .Slide { which: n, to: (least + to.to_f64() * (most - least)).round() } }
+}
+/// A slider `wide` points long, at `ratio` of it.
+@inline
+fn slide(mut v: ui.View<Msg>, t: Theme, label: str, ratio: f32, wide: f32, made: f32 -> Msg) {
     v.stack("slider", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 18.0 } }) { mut v =>
         v.col("track", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.well), radius: 2.0 }) }) }
         v.col("filled", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fixed { pt: 5.0 + ratio * (wide - 10.0) }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.primary), radius: 2.0 }) }) }
         v.row("thumb", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: ratio * (wide - 10.0) } }) { mut v => v.rect("dot", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 5.0, border_w: 1.0, border: .Some(t.primary) }) }) }
     }
-    v.describe(0, s.words.t(key))
-    v.on_drag { e => if e.kind is .Start || e.kind is .Move { .Some(.Slide { which: n, to: (least + e.ratio_x().to_f64() * (most - least)).round() }) } else { .None } }
+    v.describe(0, label)
+    v.on_drag { e => if e.kind is .Start || e.kind is .Move { .Some(made(e.ratio_x())) } else { .None } }
 }
 
 /// A colour's picker: its saturation across and its value up in a square, its hue under that, its hex code, the canvas's

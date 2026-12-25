@@ -1,0 +1,12 @@
+/// Pages as layered PSD files: what the page draws as the merged image, and each layer with its own pixels, properties and
+/// masks; shapes and texts also keep what lets Photoshop edit them.
+Package {
+    name: "psd"
+    caps: [.Fs, .Clock, .Random]
+    deps: [
+        Dep { name: "geom" },
+        Dep { name: "native", allow_ffi: true },
+        Dep { name: "page", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+        Dep { name: "scene", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
+    ]
+}

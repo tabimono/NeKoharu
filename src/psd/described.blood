@@ -1,0 +1,74 @@
+/// The descriptors Photoshop keeps what its layers are made of in: a class, and values under keys.
+namespace psd
+
+struct Described { class: str, n: u32 = 0, items: Vec<u8> = [] }
+
+/// A name of four letters is a code, but for the three Photoshop writes as strings.
+priv fn id(mut out: Vec<u8>, name: str) {
+    out.push_u32_be(if name.len() == 4 && name != "warp" { 0 } else { name.len().to_u32() })
+    out.push_str(name)
+}
+priv fn Described.put(mut d: Described, key: str, kind: str) {
+    d.n += 1
+    id(mut d.items, key)
+    d.items.push_str(kind)
+}
+fn Described.new(class: str) -> Described { Described { class: class.clone() } }
+fn Described.whole(mut d: Described, key: str, v: i32) {
+    d.put(key, "long")
+    signed(mut d.items, v)
+}
+fn Described.double(mut d: Described, key: str, v: f64) {
+    d.put(key, "doub")
+    float(mut d.items, v)
+}
+fn Described.unit(mut d: Described, key: str, unit: str, v: f64) {
+    d.put(key, "UntF")
+    d.items.push_str(unit)
+    float(mut d.items, v)
+}
+fn Described.flag(mut d: Described, key: str, v: bool) {
+    d.put(key, "bool")
+    d.items.push(if v { 1 } else { 0 })
+}
+fn Described.choice(mut d: Described, key: str, kind: str, value: str) {
+    d.put(key, "enum")
+    id(mut d.items, kind)
+    id(mut d.items, value)
+}
+fn Described.text(mut d: Described, key: str, text: str) {
+    d.put(key, "TEXT")
+    unicode(mut d.items, text, true)
+}
+fn Described.raw(mut d: Described, key: str, data: Vec<u8>) {
+    d.put(key, "tdta")
+    d.items.push_u32_be(data.len().to_u32())
+    d.items.push_bytes(data)
+}
+fn Described.none_of(mut d: Described, key: str) {
+    d.put(key, "VlLs")
+    d.items.push_u32_be(0)
+}
+fn Described.part(mut d: Described, key: str, own: Described) {
+    d.put(key, "Objc")
+    own.write(mut d.items)
+}
+/// Red, green and blue from 0 to 255, as a descriptor holds a colour; its alpha is kept beside it.
+fn Described.color(mut d: Described, key: str, c: scene.Rgba) {
+    let own = Described.new("RGBC")
+    own.double("Rd  ", c.r.to_f64() * 255.0)
+    own.double("Grn ", c.g.to_f64() * 255.0)
+    own.double("Bl  ", c.b.to_f64() * 255.0)
+    d.part(key, own)
+}
+fn Described.write(d: Described, mut out: Vec<u8>) {
+    out.push_u32_be(0)
+    id(mut out, d.class)
+    out.push_u32_be(d.n)
+    out.push_bytes(d.items)
+}
+/// It as a block holds it, after its version.
+fn Described.versioned(d: Described, mut out: Vec<u8>) {
+    out.push_u32_be(16)
+    d.write(mut out)
+}

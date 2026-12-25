@@ -1,0 +1,23 @@
+namespace exports
+
+fn part(file: str, y: i32, height: u32) -> Option<scene.Background> { .Some(scene.Background { file: scene.Hash.of(std.bytes.of_str(file)), visible: true, r#region: .Some(scene.Rect { x: 0, y, width: 800, height }) }) }
+
+test "a strip's parts go on only right under each other" {
+    assert continues(part("a", 0, 100), part("a", 100, 50))
+    assert !continues(part("a", 0, 100), part("a", 101, 50))
+    assert !continues(part("a", 0, 100), part("b", 100, 50))
+    assert !continues(.None, part("a", 0, 50))
+}
+
+test "a page's file is named for it as every system allows" {
+    let taken: Set<str> = Set.new()
+    assert named("001", .Some("ch 1: \"どこ?\"/02"), "png", mut taken) == "ch 1 どこ02.png"
+    assert named("002", .Some("CH 1 どこ02"), "png", mut taken) == "CH 1 どこ02-1.png"
+    assert named("003", .Some(" ..."), "png", mut taken) == " ....png"
+    assert named("004", .Some("???"), "png", mut taken) == "004.png"
+    assert named("005", .Some("..."), "png", mut taken) == "005.png"
+    assert named("006", .None, "png", mut taken) == "006.png"
+    let long = ""
+    for _ in 0..200 { long.push("あ") }
+    assert named("007", .Some(long), "png", mut taken).len() <= 255
+}
