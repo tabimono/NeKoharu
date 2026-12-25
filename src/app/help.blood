@@ -1,0 +1,126 @@
+/// The Help menu: what Koharu is, and whether there's a newer version.
+namespace app
+
+/// What the check for a newer version found, or its dialog's end.
+enum Update { Latest, Newer(work.Release) }
+
+enum HelpMsg {
+    About(bool)
+    Check
+    Close
+    Visit(str)
+}
+
+const HELP: [(str, str); 4] = [
+    ("menu.github", "https://github.com/koharu-rs/koharu")
+    ("menu.discord", "https://discord.gg/mHvHkxGnUY")
+    ("menu.donate", "https://github.com/sponsors/mayocream")
+    ("menu.feedback", "https://github.com/tabimono/NeKoharu/issues")
+]
+priv const AUTHOR: str = "Mayo Takanashi"
+priv const ABOUT: f32 = 320.0
+priv const NOTES: f32 = 432.0
+
+fn State.on_help(mut s: State, lanes: work.Lanes, msg: HelpMsg) needs { native.C } {
+    s.menu = .None
+    match msg {
+        .About(on) => s.about = on
+        .Check => s.check_newer(lanes, true)
+        .Close => s.update = .None
+        .Visit(url) => {
+            s.update = .None
+            native.browse(url)
+        }
+    }
+}
+/// Looks for a newer version. One the user `asked` for also says when there's none.
+fn State.check_newer(mut s: State, lanes: work.Lanes, asked: bool) {
+    if s.checking { return }
+    s.checking = true
+    s.await_of(lanes, .Release { asked }, 1)
+}
+fn State.checked(mut s: State, move found: Option<work.Release>, asked: bool) {
+    s.checking = false
+    s.update = if move found is .Some(own) { .Some(.Newer(move own)) } else if asked { .Some(.Latest) } else { s.update.clone() }
+}
+
+/// The app's picture, `size` points wide.
+fn State.logo(s: State, mut v: ui.View<Msg>, size: f32) { if s.logo_of is .Some(image) { v.image("logo", ui.Size { w: size, h: size }, image) } }
+fn State.paint_logo(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, native.C } {
+    if s.logo_of is .Some(_) || s.room.scale == 0.0 { return }
+    let bytes = (try native.data("icon")).ok() ?? []
+    if (try page.decoded(bytes)) is .Ok((w, h, pixels)) {
+        let side = (30.0 * s.room.scale).round().to_u64()
+        s.logo_of = .Some(sh.upload_image(pix.resized_bytes(pixels, 4, w.to_u64(), h.to_u64(), side, side, .CatmullRom), side, side))
+    }
+}
+
+/// Sets the new version's notes.
+fn State.lay_notes(mut s: State, host: u64) needs { ui.WindowHost, native.C } { if s.update is .Some(.Newer(own)) { s.notes.lay_marked(host, own.notes, NOTES - 72.0) } }
+
+/// What Koharu is, or what the check for a newer version found.
+fn State.help_card(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let away: Msg = if s.about { .Help(.About(false)) } else { .Help(.Close) }
+    v.stack("help", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, away.clone())
+        v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0, 0.4)) }) })
+        v.on_click(away.clone())
+        v.decorative()
+        v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 14.0, shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.3, pad: ui.Insets.all(20.0) })
+            v.col("card", ui.Box { w: .Fixed { pt: if s.about { ABOUT } else { NOTES } }, gap: 16.0, style: card }) { mut v => if s.about { s.about_koharu(mut v) } else if s.update is .Some(own) { s.about_update(mut v, own) } }
+        }
+    }
+}
+
+priv fn State.about_koharu(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
+        v.col("badge", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 48.0 }, pad: ui.Insets.all(9.0), style: v.style(ui.Style { bg: .Some(t.accent), radius: 12.0 }) }) { mut v => s.logo(mut v, 30.0) }
+        v.col("name", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("title", "Koharu", ink(mut v, t.fg, semibold(15.0)))
+            v.text("about", s.words.t("about.description"), ink(mut v, t.muted, font(11.0)))
+        }
+        v.col("corner", ui.Box { w: .Hug, h: .Fixed { pt: 48.0 } }) { mut v => icon_button(mut v, t, "close", .X, s.words.t("updater.close"), 28.0, false, t.muted, .Help(.About(false))) }
+    }
+    v.col("facts", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        rule(mut v, t, "rule", false)
+        v.spacer("gap", .Fill, .Fixed { pt: 2.0 })
+        for (key, value) in [("about.version", pipeline.VERSION), ("about.author", AUTHOR)] {
+            v.row(key, ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                v.text_box("name", s.words.t(key), .Fill, .Hug, ink(mut v, t.muted, font(11.0)))
+                v.text("value", value, ink(mut v, t.fg, medium(11.0)))
+            }
+        }
+    }
+}
+
+/// That there's a newer version, what's new in it, and where to get it; or that this one is the latest.
+priv fn State.about_update(s: State, mut v: ui.View<Msg>, own: Update) {
+    let t = s.theme
+    let (key, version, notes, page): (str, str, str, str) = match own { .Latest => ("updater.latest", pipeline.VERSION, "", ""), .Newer(r) => ("updater.available", r.version.clone(), r.notes.clone(), r.page.clone()) }
+    v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 16.0 }) { mut v =>
+        v.col("badge", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, pad: ui.Insets.all(10.0), style: v.style(ui.Style { bg: .Some(t.well), radius: 8.0 }) }) { mut v => icon(mut v, "icon", if page == "" { .CircleCheck } else { .Download }, 20.0, t.fg) }
+        v.col("about", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("title", s.words.t("$key.title"), ink(mut v, t.fg, semibold(14.0)))
+            // The version stands out, as the translations mark it.
+            v.row("text", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                let n: u64 = 0
+                for part in s.words.with("$key.description", "version", version).replace("</strong>", "<strong>").split("<strong>") {
+                    if part != "" { v.text("$n", part, ink(mut v, if n == 1 { t.fg } else { t.muted }, if n == 1 { medium(12.0) } else { font(12.0) })) }
+                    n += 1
+                }
+            }
+        }
+    }
+    if page != "" {
+        v.scroll("notes", ui.Box { w: .Fill, h: .Fixed { pt: 256.0 }, pad: ui.Insets.all(12.0), style: v.style(ui.Style { bg: .Some(t.well), radius: 8.0 }) }) { mut v =>
+            if notes.trim() == "" { v.text("none", s.words.t("updater.noNotes"), ink(mut v, t.muted, font(12.0))) } else { v.stack("said", ui.Box { w: .Fill, h: .Fixed { pt: s.notes.tall } }) { mut v => s.notes.draw(mut v, t, .Muted, scene.Range { from: 0, to: 0 }) } }
+        }
+    }
+    v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+        plain_button(mut v, t, "later", s.words.t(if page == "" { "updater.close" } else { "updater.later" }), .Help(.Close))
+        if page != "" { button(mut v, t, "get", s.words.t("updater.update"), true, false, .Hug, .Help(.Visit(page))) }
+    }
+}

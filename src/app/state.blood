@@ -1,7 +1,7 @@
 /// What the window shows, and what each thing done in it changes.
 namespace app
 
-@derive(Copy, Eq) enum Menu { File, Import, Export, ExportSelected, Edit, View }
+@derive(Copy, Eq) enum Menu { File, Import, Export, ExportSelected, Edit, View, Help }
 /// The menu of the title bar that it is, or opens from.
 fn Menu.top(m: Menu) -> Menu { if m is .Import || m is .Export || m is .ExportSelected { .File } else { m } }
 
@@ -120,6 +120,7 @@ enum Msg {
     Chat(ChatMsg)
     Gallery(GalleryMsg)
     Reader(ReadMsg)
+    Help(HelpMsg)
     /// The gallery's threads told something.
     Browsed
     /// What's searched for among the projects.
@@ -333,6 +334,12 @@ struct State {
     chat: Chat = Chat {}
     browse: Browse = Browse {}
     reading: Reading = Reading {}
+    /// Whether what Koharu is shows, what a check for a newer version found, its notes as they're set, and whether one goes on.
+    about: bool = false
+    update: Option<Update> = .None
+    notes: Prose = Prose {}
+    checking: bool = false
+    logo_of: Option<ui.ImageId> = .None
     /// What's searched for among the projects.
     sought: str = ""
     /// The agent's settings, and as the file has them.
@@ -552,6 +559,7 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
         .Chat(msg) => s.on_chat(lanes, move msg, mut c)?
         .Gallery(msg) => s.on_gallery(move msg)
         .Projects(text) => s.sought = text
+        .Help(msg) => s.on_help(lanes, msg)
         .Reader(msg) => s.on_reader(msg, mut c)?
         .Seek(msg) => s.on_seek(move msg, mut c)?
         .Shift(to) => s.history = to

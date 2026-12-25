@@ -333,7 +333,7 @@ priv fn State.placed(mut s: State, move bytes: Vec<u8>, mut c: ui.Cmds<Msg>) nee
 }
 
 /// The list that scrolls down in the gallery.
-fn shelves_id() -> ui.Id { ui.key("root").child("start").child("page").child("gallery").child("list") }
+fn shelves_id() -> ui.Id { ui.key("root").child("app").child("start").child("page").child("gallery").child("list") }
 
 /// Lays the rows out, and asks for what's in view and not here: covers, and the next page of a list shown to its end.
 fn State.lay_gallery(mut s: State, host: u64, top: f32) needs { ui.WindowHost, native.C } {

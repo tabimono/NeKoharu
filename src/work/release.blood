@@ -1,0 +1,39 @@
+/// A newer version than this one, which GitHub tells.
+namespace work
+
+priv const LATEST: str = "https://api.github.com/repos/tabimono/NeKoharu/releases/latest"
+
+@derive(Eq, std.Json) priv struct Published { tag_name: str, html_url: str, body: Option<str> = .None }
+/// A version, what's new in it, and the page it's downloaded from.
+@derive(Eq) pub struct Release { pub version: str, pub notes: str, pub page: str }
+
+/// The newest version, if it's newer than this one; none too when GitHub can't be asked.
+fn newer() -> Option<Release> needs { native.C } {
+    let net = native.Net.open()
+    let q = net.get(LATEST, [("User-Agent", "koharu/${pipeline.VERSION}"), ("Accept", "application/vnd.github+json")], 15_000)
+    while q.progress() == .Running { net.wait(100) }
+    let body = if q.progress() == .Done && q.status() == 200 { std.text.from_utf8_lossy(q.take()) } else { "" }
+    q.end()
+    net.close()
+    let own: Published = (try std.json.decode<Published>(body)).ok()?
+    let version = if own.tag_name.starts_with("v") { own.tag_name[1..].clone() } else { own.tag_name.clone() }
+    if !later(version, pipeline.VERSION) || !own.html_url.starts_with("https://github.com/") { return .None }
+    .Some(Release { version, notes: own.body ?? "", page: own.html_url })
+}
+/// Whether version `a` comes after `b`, each its numbers between dots.
+priv fn later(a: str, b: str) -> bool {
+    let (x, y) = (numbers(a), numbers(b))
+    if x.len() == 0 { return false }
+    for i in 0..std.num.min(x.len(), y.len()) { if x[i] != y[i] { return x[i] > y[i] } }
+    x.len() > y.len()
+}
+priv fn numbers(version: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for part in version.split(".") { out.push(std.num.parse_u64(part) ?? return []) }
+    out
+}
+
+test "a version comes after another by its numbers" {
+    assert later("0.129.0", "0.128.0") && later("0.128.10", "0.128.9") && later("1.0", "0.999.0")
+    assert !later("0.128.0", "0.128.0") && !later("0.99.0", "0.128.0") && !later("nightly", "0.128.0")
+}

@@ -56,6 +56,7 @@ fn paint(mut s: State, mut sh: ui.Window, size: ui.Size) needs { ui.WindowHost, 
     s.paint_picker(mut sh)
     s.paint_samples(mut sh)
     s.paint_covers(mut sh)
+    s.paint_logo(mut sh)
     if s.settings_at is .Some(_) { return s.paint_settings(mut sh) }
     if s.open.len() == 0 || s.renderer.len() == 0 || s.room.width == 0 { return }
     if s.pasting && s.open[0].canvas.typing.len() > 0 && sh.clipboard_read() is .Some(text) {

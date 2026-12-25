@@ -65,22 +65,24 @@ fn editor(s: State, mut v: ui.View<Msg>) needs { native.C } {
 
 fn State.title_bar(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
-    let o: view Project = s.open[0]
     v.stack("bar", ui.Box { w: .Fill, h: .Fixed { pt: s.room.top }, style: v.style(ui.Style { bg: .Some(t.title) }) }) { mut v =>
         v.row("name", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+            if s.open.len() == 0 { return v.text("project", "Koharu", ink(mut v, t.muted, font(11.0))) }
+            let o: view Project = s.open[0]
             v.text("project", o.name, ink(mut v, t.fg, medium(11.0)))
             if s.settings_at is .None && o.page is .Some(id) {
                 v.text("page", "/ ${s.words.with("navigator.pageNumber", "number", "${number(o.session.project, id)}")}", ink(mut v, t.muted, font(11.0)))
             }
         }
-        v.row("menus", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 2.0, pad: ui.Insets { left: 8.0 } }) { mut v =>
+        v.row("menus", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+            v.col("logo", ui.Box { w: .Fixed { pt: LOGO }, h: .Fill, align: .Center, justify: .Center }) { mut v => s.logo(mut v, 16.0) }
             for (menu, key) in MENUS {
                 let on = s.menu is .Some(own) && own.top() == menu
-                let style = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(9.0, 0.0), bg: if on { .Some(t.hover()) } else { .None }, hover_bg: .Some(t.hover()) })
-                pressable(mut v, key, s.words.t(key), .Hug, 26.0, style, ink(mut v, t.fg, font(11.0)), .Menu(if on { .None } else { .Some(menu) }))
+                let style = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(6.0, 0.0), bg: if on { .Some(t.hover()) } else { .None }, hover_bg: .Some(t.hover()) })
+                pressable(mut v, key, s.words.t(key), .Hug, 24.0, style, ink(mut v, t.muted, medium(11.0)), .Menu(if on { .None } else { .Some(menu) }))
             }
         }
-        if s.settings_at is .None {
+        if s.settings_at is .None && s.open.len() > 0 {
             v.row("modes", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { right: 8.0 } }) { mut v =>
                 v.row("mode", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(t.canvas), border_w: 1.0, border: .Some(t.input), radius: 6.0 }) }) { mut v =>
                     for (key, i, read) in [("reader.read", Icon.BookOpen, true), ("reader.edit", Icon.PenLine, false)] {
@@ -101,24 +103,27 @@ fn State.title_bar(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-const MENUS: [(Menu, str); 3] = [(.File, "menu.file"), (.Edit, "menu.edit"), (.View, "menu.view")]
+const MENUS: [(Menu, str); 4] = [(.File, "menu.file"), (.Edit, "menu.edit"), (.View, "menu.view"), (.Help, "menu.help")]
+/// How wide the app's picture before the menus is, with the room around it.
+priv const LOGO: f32 = 40.0
 
 priv fn number(p: scene.Project, id: scene.Id) -> u64 { (p.order.index_of(id) ?? 0) + 1 }
 
 /// The open menu's entries, under its name.
 fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
     let t = s.theme
-    let o: view Project = s.open[0]
-    let left: f32 = 8.0
+    let held = s.open.len() > 0
+    let left = LOGO
     for (other, key) in MENUS {
         if other == menu.top() { break }
-        left += v.measure_text(s.words.t(key), font(11.0)) + 20.0
+        left += v.measure_text(s.words.t(key), medium(11.0)) + 12.0
     }
-    let (back, on) = (o.session.undo_label() is .Some(_), o.session.redo_label() is .Some(_))
+    let (back, on, picked) = if held { (s.open[0].session.undo_label() is .Some(_), s.open[0].session.redo_label() is .Some(_), s.open[0].canvas.selection.len() > 0) } else { (false, false, false) }
     let grid = s.chosen.canvas.grid
     let entries: Vec<(str, str, Act, bool)> = match menu.top() {
         .File => [("menu.useDefaultStyles", "", .UseStyles, true), ("menu.saveDefaultStyles", "", .SaveStyles, true), ("menu.closeProject", "", .CloseProject, true)]
-        .Edit => [("menu.undo", s.shortcut(.Undo), .Undo, back), ("menu.redo", s.shortcut(.Redo), .Redo, on), ("menu.paste", s.shortcut(.Paste), .Paste, !s.importing()), ("menu.selectAllLayers", s.shortcut(.SelectAll), .SelectAll, true), ("menu.find", s.shortcut(.Find), .Find, true), ("menu.delete", s.shortcut(.Delete), .Delete, o.canvas.selection.len() > 0), ("menu.unloadModels", "", .Unload, true)]
+        .Edit => [("menu.undo", s.shortcut(.Undo), .Undo, back), ("menu.redo", s.shortcut(.Redo), .Redo, on), ("menu.paste", s.shortcut(.Paste), .Paste, !s.importing()), ("menu.selectAllLayers", s.shortcut(.SelectAll), .SelectAll, true), ("menu.find", s.shortcut(.Find), .Find, true), ("menu.delete", s.shortcut(.Delete), .Delete, picked), ("menu.unloadModels", "", .Unload, true)]
+        .Help => []
         _ => [("menu.zoomIn", s.shortcut(.ZoomIn), .ZoomIn, true), ("menu.zoomOut", s.shortcut(.ZoomOut), .ZoomOut, true), ("menu.fit", s.shortcut(.Fit), .Fit, true), ("menu.actualSize", s.shortcut(.ActualSize), .ActualSize, true), ("menu.original", s.shortcut(.Original), .Original, true), ("menu.rulers", s.shortcut(.Rulers), .Rulers, true), ("menu.grid", s.shortcut(.Grid), .Grid, true), ("menu.snapToGrid", s.shortcut(.Snap), .Snap, grid.shown), ("menu.history", "", .History, true)]
     }
     v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
@@ -130,17 +135,17 @@ fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
             let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 8.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets.all(4.0) })
             v.col("card", ui.Box { w: .Fixed { pt: 230.0 }, style: card }) { mut v =>
                 if menu.top() == .File {
-                    let still = s.open[0].session.project.order.len() == 0 || s.sending is .Some(_)
-                    s.submenu(mut v, "import", menu, .Import, if s.importing() { "navigator.importing" } else { "menu.import" }, s.importing() || s.settings_at is .Some(_), s.importing())
+                    let still = !held || s.open[0].session.project.order.len() == 0 || s.sending is .Some(_)
+                    s.submenu(mut v, "import", menu, .Import, if s.importing() { "navigator.importing" } else { "menu.import" }, !held || s.importing() || s.settings_at is .Some(_), s.importing())
                     s.submenu(mut v, "export", menu, .Export, "menu.export", still, s.sending is .Some(own) && !own.selected)
-                    s.submenu(mut v, "export-selected", menu, .ExportSelected, "menu.exportSelected", still || o.chosen.len() == 0, s.sending is .Some(own) && own.selected)
+                    s.submenu(mut v, "export-selected", menu, .ExportSelected, "menu.exportSelected", still || s.open[0].chosen.len() == 0, s.sending is .Some(own) && own.selected)
                 }
                 for (key, keys, act, can) in entries {
                     if act is .UseStyles || act is .CloseProject || act is .Unload || act is .Rulers || act is .History { v.col("above-$key", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => rule(mut v, t, "rule", false) } }
-                    let enabled = can && (s.settings_at is .None && !s.reading.on || act is .CloseProject || act is .UseStyles || act is .SaveStyles || act is .Unload)
+                    let enabled = can && (held || act is .Unload) && (s.settings_at is .None && !s.reading.on || act is .CloseProject || act is .UseStyles || act is .SaveStyles || act is .Unload)
                     v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: if enabled { .Some(t.hover()) } else { .None }, opacity: if enabled { 1.0 } else { 0.45 } }) }) { mut v =>
                         if enabled { v.on_click(.Act(act)) }
-                        let on = act is .Original && o.canvas.original || act is .Rulers && s.chosen.canvas.rulers || act is .Grid && grid.shown || act is .History && s.history is .Some(_) || act is .Snap && grid.snap
+                        let on = act is .Original && held && s.open[0].canvas.original || act is .Rulers && s.chosen.canvas.rulers || act is .Grid && grid.shown || act is .History && s.history is .Some(_) || act is .Snap && grid.snap
                         v.text_box("name", s.words.t(key), .Fill, .Hug, ink(mut v, t.fg, font(12.0)))
                         if on {
                             icon(mut v, "on", .Check, 14.0, t.fg)
@@ -149,12 +154,18 @@ fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
                         v.text("keys", keys, ink(mut v, t.muted, font(10.0)))
                     }
                 }
+                if menu == .Help {
+                    for (key, url) in HELP {
+                        if key == "menu.donate" { v.col("above-$key", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => rule(mut v, t, "rule", false) } }
+                        s.entry(mut v, key, true, .Help(.Visit(url.clone())))
+                    }
+                    v.col("between", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => rule(mut v, t, "rule", false) }
+                    s.entry(mut v, "menu.checkForUpdates", !s.checking, .Help(.Check))
+                    s.entry(mut v, "menu.about", true, .Help(.About(true)))
+                }
                 if menu.top() == .File {
                     v.col("between", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => rule(mut v, t, "rule", false) }
-                    v.row("settings", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
-                        v.on_click(.Settings(.Some(.Appearance)))
-                        v.text("name", s.words.t("menu.settings"), ink(mut v, t.fg, font(12.0)))
-                    }
+                    s.entry(mut v, "menu.settings", true, .Settings(.Some(.Appearance)))
                 }
             }
         }
@@ -162,6 +173,15 @@ fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
             let row: f32 = if menu == .Import { 0.0 } else if menu == .Export { 1.0 } else { 2.0 }
             v.col("beside", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left + 228.0, top: s.room.top - 4.0 + row * 28.0 } }) { mut v => if menu == .Import { s.import_card(mut v) } else { s.send_card(mut v, menu == .ExportSelected) } }
         }
+    }
+}
+
+priv fn State.entry(s: State, mut v: ui.View<Msg>, key: str, enabled: bool, move msg: Msg) {
+    let t = s.theme
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: if enabled { .Some(t.hover()) } else { .None }, opacity: if enabled { 1.0 } else { 0.45 } }) }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        v.describe(if enabled { 0 } else { ui.DISABLED }, s.words.t(key))
+        v.text("name", s.words.t(key), ink(mut v, t.fg, font(12.0)))
     }
 }
 

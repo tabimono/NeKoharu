@@ -168,6 +168,9 @@ static const uint8_t hosted_models[] = {
 static const uint8_t locale_ar[] = {
 #embed "../../../packages/koharu/public/locales/ar/translation.json"
 };
+static const uint8_t icon[] = {
+#embed "../../../packages/koharu/public/icon.png"
+};
 static const uint8_t locale_en_US[] = {
 #embed "../../../packages/koharu/public/locales/en-US/translation.json"
 };
@@ -258,6 +261,7 @@ static const struct { const char *name; const uint8_t *data; size_t len; } files
   ENTRY("agent/tools", agent_tools),
   ENTRY("hosted/models", hosted_models),
   ENTRY("locales/ar", locale_ar),
+  ENTRY("icon", icon),
   ENTRY("locales/en-US", locale_en_US),
   ENTRY("locales/es-ES", locale_es_ES),
   ENTRY("locales/fr-FR", locale_fr_FR),

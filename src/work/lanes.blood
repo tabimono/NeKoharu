@@ -22,6 +22,8 @@ pub enum Order {
     Previews { families: Vec<str>, height: u64 }
     /// The GPU the models run on, started if it isn't, with its memory now.
     Hardware
+    /// Whether there's a newer version, which the user `asked`.
+    Release { asked: bool }
     /// Unloads the models these settings don't use; every model without them.
     Settle(Option<pipeline.PipelineConfig>)
     /// The pages of files, or of a folder, that the user picks in the desktop's dialog.
@@ -68,6 +70,7 @@ pub enum News {
     /// A family's name set in it, by how much each pixel is covered; none of one that can't be had.
     Preview { family: str, picture: Option<pix.Grid<u8>> }
     Hardware(Hardware)
+    Release { found: Option<Release>, asked: bool }
     /// The pages read, or why they can't be; none and no reason when the user picked nothing.
     Found { pages: Vec<imports.Found>, reason: str }
     /// Each provider, and whether it's connected, or why that can't be told.
@@ -229,6 +232,7 @@ pub fn Lanes.run(l: Lanes, lane: Lane) needs { native.Torch, native.Sd, native.L
                     l.tell(.Preview { family: family.clone(), picture: picture ?? .None })
                 }
             }
+            .Release { asked } => l.tell(.Release { found: newer(), asked })
             .Hardware => l.tell(.Hardware(l.started(mut store)))
             .Settle(config) => {
                 networks.settle(config)
