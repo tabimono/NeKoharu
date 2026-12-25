@@ -328,7 +328,7 @@ pub fn Local.speak(mut l: Local, t: Talk, told: Heard -> (), goes: () -> bool) -
         // A call that was cut off isn't run; one the model left unclosed itself is as it meant it.
         let cut = own.clone()
         cut.cut = true
-        cut.bad = .Some(cut.bad ?? cut.arguments)
+        cut.bad = .Some(cut.bad ?? cut.arguments.clone())
         reader.parts[last - 1].block = .Call(cut)
     }
     Spoken { parts: reader.parts.clone(), tokens: .Some((a.prompt_tokens + a.output_tokens).to_u64()), long }

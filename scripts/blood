@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 image=${KOHARU_IMAGE:-localhost/koharu-blood:13}
-version=0.0.21
+version=0.0.23
 home="$HOME/.blood" cache="${XDG_CACHE_HOME:-$HOME/.cache}/koharu-build"
 store="$PWD/.blood"
 podman image exists "$image" || podman build --platform linux/amd64 -t "$image" -f ci/blood.Dockerfile ci >&2
