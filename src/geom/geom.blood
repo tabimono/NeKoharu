@@ -6,6 +6,7 @@ pub fn Point.to(a: Point, b: Point) -> Point { Point { x: b.x - a.x, y: b.y - a.
 pub fn Point.plus(a: Point, b: Point) -> Point { Point { x: a.x + b.x, y: a.y + b.y } }
 pub fn Point.times(a: Point, k: f64) -> Point { Point { x: a.x * k, y: a.y * k } }
 pub fn Point.cross(a: Point, b: Point) -> f64 { a.x * b.y - a.y * b.x }
+pub fn Point.dot(a: Point, b: Point) -> f64 { a.x * b.x + a.y * b.y }
 pub fn Point.length(a: Point) -> f64 { (a.x * a.x + a.y * a.y).sqrt() }
 pub fn Point.lerp(a: Point, b: Point, t: f64) -> Point { Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t } }
 
@@ -32,6 +33,8 @@ pub fn Rect.intersect(a: Rect, b: Rect) -> Rect {
 }
 pub fn Rect.inflate(r: Rect, x: f64, y: f64) -> Rect { Rect { x0: r.x0 - x, y0: r.y0 - y, x1: r.x1 + x, y1: r.y1 + y } }
 pub fn Rect.contains(r: Rect, p: Point) -> bool { p.x >= r.x0 && p.x < r.x1 && p.y >= r.y0 && p.y < r.y1 }
+pub fn Rect.holds(r: Rect, o: Rect) -> bool { r.x0 <= o.x0 && r.y0 <= o.y0 && r.x1 >= o.x1 && r.y1 >= o.y1 }
+/// From the top left, clockwise.
 pub fn Rect.corners(r: Rect) -> [Point; 4] {
     [Point { x: r.x0, y: r.y0 }, Point { x: r.x1, y: r.y0 }, Point { x: r.x1, y: r.y1 }, Point { x: r.x0, y: r.y1 }]
 }
@@ -45,6 +48,12 @@ pub fn Affine.scale(x: f64, y: f64) -> Affine { Affine { a: x, d: y } }
 pub fn Affine.rotate(angle: f64) -> Affine {
     let (s, c) = (angle.sin(), angle.cos())
     Affine { a: c, b: s, c: -s, d: c }
+}
+/// It about `at`.
+pub fn Affine.rotate_about(angle: f64, at: Point) -> Affine { Affine.translate(at.x, at.y).after(Affine.rotate(angle)).after(Affine.translate(0.0 - at.x, 0.0 - at.y)) }
+/// The map taking `from` onto `to`.
+pub fn Affine.between(from: Rect, to: Rect) -> Affine {
+    Affine.translate(to.x0, to.y0).after(Affine.scale(to.width() / from.width(), to.height() / from.height())).after(Affine.translate(0.0 - from.x0, 0.0 - from.y0))
 }
 /// `m` after `n`.
 pub fn Affine.after(m: Affine, n: Affine) -> Affine {

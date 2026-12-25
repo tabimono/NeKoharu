@@ -53,15 +53,15 @@ fn paint(mut s: State, mut sh: ui.Window, size: ui.Size) needs { ui.WindowHost, 
     s.paint_fonts(mut sh)
     if s.settings_at is .Some(_) { return s.paint_settings(mut sh) }
     if s.open.len() == 0 || s.renderer.len() == 0 || s.room.width == 0 { return }
-    if s.pasting && s.open[0].typing.len() > 0 && sh.clipboard_read() is .Some(text) {
+    if s.pasting && s.open[0].canvas.typing.len() > 0 && sh.clipboard_read() is .Some(text) {
         let meta = s.open[0].session.project.meta.clone()
-        let _ = try s.open[0].typing[0].insert(mut s.renderer[0].library, meta, text.replace("\r\n", "\n"))
+        let _ = try s.open[0].canvas.typing[0].insert(mut s.renderer[0].library, meta, text.replace("\r\n", "\n"))
     }
     s.pasting = false
-    s.open[0].view.resize(s.room.width.to_f64(), s.room.height.to_f64(), s.room.scale)
+    s.open[0].canvas.view.resize(s.room.width.to_f64(), s.room.height.to_f64(), s.room.scale, s.chosen.canvas.rulers)
     s.build()
     s.thumb(mut sh)
-    if s.open[0].frame.len() > 0 { s.compose(mut sh) }
+    if s.open[0].canvas.frame.len() > 0 { s.compose(mut sh) }
     s.place_ime(mut sh)
     let _ = sh.set_cursor(s.cursor())
 }
@@ -78,34 +78,14 @@ priv fn State.paint_settings(mut s: State, mut sh: ui.Window) needs { ui.WindowH
 
 /// Draws the page into the output the window doesn't show, and shows it, unless it would look the same.
 priv fn State.compose(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, native.C } {
-    let typed: Option<(scene.Id, u64)> = if s.open[0].typing.len() > 0 { .Some((s.open[0].typing[0].layer, s.open[0].typing[0].version)) } else { .None }
-    let next = Drawn {
-        page: s.open[0].frame[0].page, revision: s.open[0].frame[0].revision, view: s.open[0].view, dark: s.theme.dark, around: s.chosen.around
-        selection: s.open[0].selection.clone(), hover: s.open[0].hover, typed, blinks: s.blinks
-    }
+    let (with, colors) = (s.chosen.canvas, s.colors())
+    let next = s.open[0].canvas.look(with, colors, s.blinks)
     if s.open[0].drawn is .Some(was) && was == next { return }
-    let (view, color, scale) = (s.open[0].view, s.theme.selection(), s.room.scale)
-    // A line is as thin as a point allows, on whole pixels.
-    let thin = scale.round().max(1.0)
-    let marks: Vec<page.Overlay> = []
-    let hidden: Option<scene.Id> = .None
-    if s.open[0].typing.len() > 0 {
-        hidden = .Some(s.open[0].typing[0].layer)
-        marks = s.open[0].typing[0].marks(view.to_output(), thin, color, s.blinks)
-    } else {
-        for on in s.open[0].controls {
-            let picked = s.open[0].selection.contains(on.layer)
-            if !picked && s.open[0].hover != .Some(on.layer) { continue }
-            let map = scene.Projection.of(view.to_output()).after(on.transform)
-            canvas.outlined(on.local, map, thin, color, mut marks)
-            if picked && on.overflows && map.map(geom.Point { x: on.local.x0, y: on.local.y0 }) is .Some(at) { canvas.overflow(at, thin, color, mut marks) }
-        }
-    }
     let slot: u32 = if s.open[0].slot == 1 { 2 } else { 1 }
-    match (try s.renderer[0].draw(s.open[0].frame[0], view.to_output(), slot, s.room.width, s.room.height, s.ground(), hidden, marks)) {
-        .Ok(_) => ()
-        .Err(native.Failed { message, .. }) => return s.fail(message)
-    }
+    try {
+        let parts = s.open[0].canvas.parts(mut s.renderer[0], with, colors, s.blinks)?
+        s.renderer[0].draw(s.open[0].canvas.view.to_output(), slot, s.room.width, s.room.height, parts)?
+    } catch { native.Failed { message, .. } => return s.fail(message) }
     if s.renderer[0].show(slot, sh.host_handle(), slot.to_u64()) && ui.ExternalSlot.new(slot) is .Some(shown) && sh.external_bound(shown) { s.open[0].slot = slot }
     s.open[0].drawn = .Some(move next)
 }
@@ -122,13 +102,13 @@ priv fn State.thumb(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, nati
         let (w, h) = (frame.size.width.to_f64(), frame.size.height.to_f64())
         let k = (THUMB_W * s.room.scale / w).min(THUMB_H * s.room.scale / h)
         let (pw, ph) = ((w * k).round().max(1.0), (h * k).round().max(1.0))
-        let drew = (try s.renderer[0].draw(frame, geom.Affine.scale(pw / w, ph / h), 0, pw.to_u32(), ph.to_u32(), scene.Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, .None, [])) is .Ok(_)
+        let drew = (try s.renderer[0].draw(geom.Affine.scale(pw / w, ph / h), 0, pw.to_u32(), ph.to_u32(), [.Ground(scene.Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }), .Page(frame)])) is .Ok(_)
         if drew && (try s.renderer[0].read(0)) is .Ok(pixels) {
             let image = sh.upload_image(pixels, pw.to_u64(), ph.to_u64())
             done = Thumb { image, width: (pw / s.room.scale).to_f32(), height: (ph / s.room.scale).to_f32() }
         }
         // Building it may have moved what the shown page is drawn from.
-        if s.open[0].page != .Some(id) { s.open[0].frame.clear() }
+        if s.open[0].page != .Some(id) { s.open[0].canvas.frame.clear() }
         s.build()
     }
     let _ = s.open[0].thumbs.replace(id, done)
@@ -137,8 +117,8 @@ priv fn State.thumb(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, nati
 /// Tells the input method where the caret is on the canvas, or that nothing takes text.
 priv fn State.place_ime(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
     let at: Option<geom.Rect> = .None
-    if s.open[0].typing.len() > 0 && s.open[0].typing[0].caret_box() is .Some(box) {
-        let (r, k, left, top) = (s.open[0].view.to_output().map_rect(box), s.room.scale, s.room.rail.to_f64(), (s.room.top + s.room.bar).to_f64())
+    if s.open[0].canvas.typing.len() > 0 && s.open[0].canvas.typing[0].caret_box() is .Some(box) {
+        let (r, k, left, top) = (s.open[0].canvas.view.to_output().map_rect(box), s.room.scale, s.room.rail.to_f64(), (s.room.top + s.room.bar).to_f64())
         at = .Some(geom.Rect { x0: left + r.x0 / k, y0: top + r.y0 / k, x1: left + r.x1 / k, y1: top + r.y1 / k })
     }
     s.tell_ime(mut sh, at)

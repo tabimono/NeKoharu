@@ -1,0 +1,290 @@
+/// The canvas: the view, what's shown, the selection, and the gesture in progress. It hands each pointer event to the tool or
+/// the gesture, and answers what the app has to do.
+namespace canvas
+
+/// How near a text a press still types into it, in points, and how far around that one moves it.
+const SLACK: f64 = 4.0
+const AROUND: f64 = 8.0
+
+/// What a press does until it lifts.
+enum Gesture {
+    None
+    /// The page's corner before the turn, and the pointer there, when it started.
+    Pan { from: geom.Point, corner: geom.Point }
+    /// The view turned as the pointer goes round its middle: the pointer's angle and the view's turn when it started.
+    Turn { from: f64, turn: f64 }
+    /// Selects across the text being typed.
+    Type
+    /// A selection rectangle, from where it started to where it is, on the page.
+    Marquee { start: geom.Point, current: geom.Point, additive: bool }
+    Transform(Transform)
+}
+
+pub struct Canvas {
+    pub view: View = View {}
+    /// One once the page is built.
+    pub frame: Vec<page.Frame> = []
+    pub controls: Vec<Control> = []
+    /// The panels', the balloons' and the masks' outlines on the page, hidden ones' too, which Layers can still select; and the
+    /// blocks' clean-ups, and their masks with the clean-up each one shows.
+    outlines: Vec<(scene.Id, geom.Path)> = []
+    pieces: Vec<(scene.Id, Option<scene.Id>)> = []
+    /// The selected layers, in the order they were picked, and the one the select tool would pick under the pointer.
+    pub selection: Vec<scene.Id> = []
+    pub hover: Option<scene.Id> = .None
+    /// One while a text is typed into, and the tool a double click left for that, picked again once it ends.
+    pub typing: Vec<Typing> = []
+    pub back: Option<Tool> = .None
+    /// Whether the page shows its scan alone.
+    pub original: bool = false
+    pub pointer: Option<Sample> = .None
+    gesture: Gesture = .None
+    /// Counts the gesture's steps, for what's drawn to follow.
+    step: u64 = 0
+    /// The rulers' numbers laid out.
+    marks: Map<i64, page.Layout> = Map.new()
+    /// The colour they're laid out in.
+    inked: Option<scene.Rgba> = .None
+}
+
+pub fn Canvas.new(size: Option<scene.Size>) -> Canvas {
+    let c = Canvas {}
+    if size is .Some(s) { c.view.show(s) }
+    c
+}
+
+/// Shows `on`, a page of the project, as `frame` draws it.
+pub fn Canvas.show(mut c: Canvas, r: page.Renderer, move frame: page.Frame, on: scene.Page) {
+    // The project changed under a gesture, which would write over that change.
+    if c.frame.len() > 0 && !(c.gesture is .Pan { .. } | .Turn { .. } | .Type) { c.gesture = .None }
+    if c.frame.len() == 0 || c.frame[0].page != frame.page {
+        c.selection.clear()
+        c.hover = .None
+    }
+    c.controls = controls(r, frame, on)
+    c.outlines.clear()
+    c.pieces.clear()
+    c.parted(on.layers)
+    if c.view.page != on.size { c.view.show(on.size) }
+    c.selection.retain { x => holds(on.layers, x) }
+    if c.hover is .Some(id) && c.control(id) is .None { c.hover = .None }
+    c.frame = [move frame]
+}
+priv fn Canvas.parted(mut c: Canvas, layers: Vec<scene.Layer>) {
+    for layer in layers {
+        match layer.content {
+            .Panel(p) | .Balloon(p) => c.outlines.push((layer.head.id, p.outline.path()))
+            .Block(b) => {
+                let own = b.view()
+                // A mask draws nothing to outline; it was made in its source's frame.
+                let path: Option<geom.Path> = match own.source.frame { .Box { bounds, .. } => .Some(geom.Path.rect(bounds.geom())), .Path { path, .. } => .Some(path.path()), .Point => .None }
+                if path is .Some(p) && own.source.transform.map_path(p, 0.1) is .Some(on) { c.outlines.push((own.mask.head.id, on)) }
+                c.pieces.push((own.cleanup.head.id, .None))
+                c.pieces.push((own.mask.head.id, .Some(own.cleanup.head.id)))
+            }
+            _ => ()
+        }
+        c.parted(layer.children)
+    }
+}
+/// A layer of `layers`, a block's parts included.
+priv fn holds(layers: Vec<scene.Layer>, id: scene.Id) -> bool {
+    for layer in layers {
+        if layer.head.id == id || holds(layer.children, id) { return true }
+        if layer.content is .Block(b) && (b.view().mask.head.id == id || b.view().cleanup.head.id == id) { return true }
+    }
+    false
+}
+
+/// The topmost control of `layer`.
+pub fn Canvas.control(c: Canvas, layer: scene.Id) -> Option<Control> {
+    let out: Option<Control> = .None
+    for on in c.controls { if on.layer == layer { out = .Some(on.clone()) } }
+    out
+}
+/// The one selected layer, when exactly one is.
+pub fn Canvas.single(c: Canvas) -> Option<scene.Id> { if c.selection.len() == 1 { .Some(c.selection[0]) } else { .None } }
+
+pub fn Canvas.select(mut c: Canvas, layers: Vec<scene.Id>) { c.selection = layers.clone() }
+/// Brings a layer into view at the zoom the view has.
+pub fn Canvas.reveal(mut c: Canvas, layer: scene.Id) { if c.control(layer) is .Some(on) { c.view.reveal(on.bounds) } }
+
+/// The pointer's place, `x` and `y` in points from the canvas's corner.
+pub fn Canvas.sample(c: Canvas, x: f32, y: f32, keys: Keys, clicks: u32) -> Sample {
+    let screen = geom.Point { x: x.to_f64() * c.view.scale, y: y.to_f64() * c.view.scale }
+    Sample { page: c.view.to_page(screen), screen, keys, clicks }
+}
+
+/// Whether a press is held.
+pub fn Canvas.busy(c: Canvas) -> bool { !(c.gesture is .None) }
+/// Drops what the press held does.
+pub fn Canvas.cancel(mut c: Canvas) {
+    c.gesture = .None
+    c.step += 1
+}
+
+/// A press, `hand` for one that pans whatever the tool. Its text is typed into by the app, which asks `typable` first.
+pub fn Canvas.down(mut c: Canvas, r: page.Renderer, with: Settings, at: Sample, hand: bool) -> Vec<Effect> {
+    c.pointer = .Some(at)
+    c.step += 1
+    if c.view.on_ruler(at.screen) || c.frame.len() == 0 { return [] }
+    if hand || with.tool is .Pan {
+        c.gesture = .Pan { from: c.view.unturned(at.screen), corner: geom.Point { x: c.view.x, y: c.view.y } }
+        return []
+    }
+    match with.tool {
+        .Rotate => {
+            let off = c.view.middle().to(at.screen)
+            c.gesture = .Turn { from: off.y.atan2(off.x), turn: c.view.turn }
+        }
+        .Select => c.pick(r, at)
+        _ => ()
+    }
+    []
+}
+
+/// A press with the select tool: on a handle it resizes, turns, skews or distorts its layer, and one inside a selected layer
+/// drags the selection, even one under another layer; a click selects what it hits, toggled with Shift or Ctrl, and drags the
+/// selection; one that hits nothing starts a marquee.
+priv fn Canvas.pick(mut c: Canvas, r: page.Renderer, at: Sample) {
+    if c.grip(at) is .Some((control, mode)) {
+        c.gesture = .Transform(Transform.new(c.frame[0], c.view, mode, at.page, [control], false))
+        return
+    }
+    let additive = at.keys.shift || at.keys.ctrl
+    let inside = false
+    for on in c.controls { inside = inside || c.selection.contains(on.layer) && on.contains(at.page) }
+    if inside && !additive { return c.drag(at) }
+    let .Some(found) = hit(r, c.frame[0], c.controls, at.page) else {
+        c.gesture = .Marquee { start: at.page, current: at.page, additive }
+        return
+    }
+    if additive { toggle(mut c.selection, found.layer) } else if !c.selection.contains(found.layer) { c.selection = [found.layer] }
+    if c.selection.contains(found.layer) { c.drag(at) }
+}
+/// `id` into `all`, or out of it.
+pub fn toggle(mut all: Vec<scene.Id>, id: scene.Id) { if all.contains(id) { all.retain { x => x != id } } else { all.push(id) } }
+
+/// What a press at `at` on the single selected control's handles does, as Photoshop's Free Transform does with Ctrl: a corner
+/// or a side resizes and the rotate handle turns; with Ctrl, a corner of a text distorts it, Ctrl+Alt+Shift putting it in
+/// perspective, and a side, caught anywhere along it, skews.
+priv fn Canvas.grip(c: Canvas, at: Sample) -> Option<(Control, Mode)> {
+    let control = c.control(c.single()?)?
+    let handle = control.handle_at(at.page, c.view)
+    if handle is .Some(.Rotate) { return .Some((control, .Rotate)) }
+    if at.keys.ctrl && control.corner_at(at.page, c.view) is .Some(corner) {
+        return .Some((control, if at.keys.alt && at.keys.shift { .Perspective(corner) } else { .Distort(corner) }))
+    }
+    if handle is .Some(h) && h.corner() is .Some(_) { return .Some((control, .Resize(h))) }
+    if at.keys.ctrl && control.side_at(at.page, c.view) is .Some(side) { return .Some((control, .Skew(side))) }
+    .Some((control, .Resize(handle?)))
+}
+
+/// The selected layers a move takes: the unlocked ones the canvas shows.
+priv fn Canvas.movable(c: Canvas) -> Vec<Control> { [on.clone() for on in c.controls if c.selection.contains(on.layer) && !on.locked] }
+/// A move of the selection from `at`, of copies of it while Alt is held.
+priv fn Canvas.drag(mut c: Canvas, at: Sample) { c.gesture = .Transform(Transform.new(c.frame[0], c.view, .Move, at.page, c.movable(), at.keys.alt)) }
+/// An arrow key's move of the selection by page pixels.
+pub fn Canvas.nudge(c: Canvas, x: f64, y: f64) -> Vec<Effect> {
+    let ops: Vec<scene.Op> = [transformed(on, on.layer.text(), scene.Projection.of(geom.Affine.translate(x, y))) for on in c.movable()]
+    if ops.len() == 0 { [] } else { [.Edit { label: "move", ops, selects: [] }] }
+}
+
+/// The keys held changed: a drag under way follows them, and so does the pointer's shape.
+pub fn Canvas.held(mut c: Canvas, r: page.Renderer, with: Settings, keys: Keys) { if c.pointer is .Some(at) && at.keys != keys { c.moved(r, with, Sample { page: c.view.to_page(at.screen), keys, ..at }) } }
+/// A press goes on selecting in the text typed into.
+pub fn Canvas.hold_text(mut c: Canvas) { c.gesture = .Type }
+
+/// The pointer moved to `at`, or the keys held with it changed.
+pub fn Canvas.moved(mut c: Canvas, r: page.Renderer, with: Settings, at: Sample) {
+    c.pointer = .Some(at)
+    if c.frame.len() == 0 { return }
+    let gesture = std.mem.replace(mut c.gesture, .None)
+    if !(gesture is .None) { c.step += 1 }
+    c.gesture = match move gesture {
+        .None => {
+            // Only the select tool hovers.
+            c.hover = .None
+            if with.tool is .Select && c.typing.len() == 0 && !c.view.on_ruler(at.screen) && hit(r, c.frame[0], c.controls, at.page) is .Some(on) { c.hover = .Some(on.layer) }
+            Gesture.None
+        }
+        .Pan { from, corner } => {
+            let by = from.to(c.view.unturned(at.screen))
+            c.view.place(corner.plus(by))
+            Gesture.Pan { from, corner }
+        }
+        .Turn { from, turn } => {
+            let off = c.view.middle().to(at.screen)
+            let to = turn + off.y.atan2(off.x) - from
+            if at.keys.shift { to = (to / TURN).round() * TURN }
+            // Within half a turn either way, so a full one comes back to 0.
+            let whole = 2.0 * std.f64.PI
+            c.view.turn = to - ((to + std.f64.PI) / whole).floor() * whole
+            Gesture.Turn { from, turn }
+        }
+        .Type => {
+            if c.typing.len() > 0 { c.typing[0].follow(at.page) }
+            Gesture.Type
+        }
+        .Marquee { start, additive, .. } => Gesture.Marquee { start, current: at.page, additive }
+        .Transform(t) => {
+            t.moved(c.view, with.grid, at)
+            Gesture.Transform(t)
+        }
+    }
+}
+
+/// The press lifted at `at`.
+pub fn Canvas.up(mut c: Canvas, r: page.Renderer, with: Settings, on: scene.Page, at: Sample) -> Vec<Effect> {
+    if c.gesture is .None { return [] }
+    if !(c.gesture is .Type) { c.moved(r, with, at) }
+    c.step += 1
+    match move std.mem.replace(mut c.gesture, .None) {
+        .Transform(t) => t.finish(on)
+        .Marquee { start, current, additive } => {
+            let rect = geom.Rect.of(start, current)
+            if !additive { c.selection.clear() }
+            for own in c.controls { if own.picks && !own.locked && rect.holds(own.bounds) && !c.selection.contains(own.layer) { c.selection.push(own.layer) } }
+            []
+        }
+        _ => []
+    }
+}
+
+pub fn Canvas.leave(mut c: Canvas) {
+    if c.busy() { return }
+    c.pointer = .None
+    c.hover = .None
+}
+
+/// A wheel's turn by points: it pans, sideways with Shift; with Ctrl it zooms about the pointer, and with Alt and a brush tool
+/// it steps the brush.
+pub fn Canvas.wheel(mut c: Canvas, with: Settings, at: Sample, dx: f64, dy: f64) -> Vec<Effect> {
+    if at.keys.alt && with.tool.is_brush() {
+        if dy == 0.0 { return [] }
+        let most = std.num.max(c.view.page.width, c.view.page.height).to_f64().max(1.0)
+        return [.Diameter((with.brush.diameter + if dy < 0.0 { 4.0 } else { -4.0 }).max(1.0).min(most))]
+    }
+    if at.keys.ctrl { c.view.wheel_zoom(at.screen, dy) } else {
+        let (across, down) = if at.keys.shift && dx == 0.0 { (dy, dx) } else { (dx, dy) }
+        c.view.pan(0.0 - across * c.view.scale, 0.0 - down * c.view.scale)
+    }
+    []
+}
+
+/// The pointer's shape over the canvas, `hand` while Space is held.
+pub fn Canvas.cursor(c: Canvas, with: Settings, hand: bool) -> Cursor {
+    match c.gesture {
+        .None => ()
+        .Pan { .. } | .Turn { .. } => return .Grabbing
+        .Type => return .Text
+        .Marquee { .. } => return .Arrow
+        .Transform(t) => return t.cursor()
+    }
+    let .Some(at) = c.pointer else { return .Arrow }
+    if c.view.on_ruler(at.screen) { return .Arrow }
+    if hand { return .Grab }
+    if c.typing.len() > 0 && c.typing[0].covers(at.page, c.view.length(SLACK)) { return .Text }
+    if with.tool is .Select && c.grip(at) is .Some((_, mode)) { return mode.cursor() }
+    with.tool.cursor()
+}

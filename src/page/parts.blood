@@ -1,0 +1,145 @@
+/// A page's parts apart: without some layers, only what's over one, or one alone, as the editor's tools and its marks take them.
+namespace page
+
+/// The longest side drawn at once, in pixels: what draws a page keeps textures as large as the largest it drew.
+const PIECE: u64 = 4096
+
+/// The nodes `kept` keeps, a node going with the one that holds it.
+priv fn keeping(nodes: Vec<Node>, kept: Node -> bool) -> Vec<Node> {
+    let out: Vec<Node> = []
+    for node in nodes { if kept(node) { out.push(Node { children: keeping(node.children, kept), ..node.clone() }) } }
+    out
+}
+priv fn Frame.with(f: Frame, move nodes: Vec<Node>) -> Frame { Frame { page: f.page, revision: f.revision, size: f.size, nodes } }
+
+/// Whether the node draws `id` itself: a text of its own, a block's translation, or a layer without layers in it.
+priv fn Node.draws(n: Node, id: scene.Id) -> bool { n.letters == .Some(id) || n.letters is .None && n.layer == .Some(id) && !n.group }
+
+/// It without what `layers` draw themselves: of a block, only its translation.
+pub fn Frame.without(f: Frame, layers: Vec<scene.Id>) -> Frame {
+    f.with(keeping(f.nodes) { n =>
+        for id in layers { if n.draws(id) { return false } }
+        true
+    })
+}
+/// It without its lettering, which a clean-up or a tool that reads the page doesn't bake in, since it changes after.
+pub fn Frame.unlettered(f: Frame) -> Frame { f.with(keeping(f.nodes) { n => n.letters is .None }) }
+/// Only its lettering.
+pub fn Frame.lettering(f: Frame) -> Frame { f.with(keeping(f.nodes) { n => n.group || n.letters is .Some(_) }) }
+/// The scan alone.
+pub fn Frame.scan(f: Frame) -> Option<Frame> {
+    if f.nodes.len() == 0 || f.nodes[0].layer is .Some(_) { return .None }
+    .Some(f.with([Node { visible: true, ..f.nodes[0].clone() }]))
+}
+
+/// Only what draws over `layer`, in the groups holding it too, so a stroke painted into it shows under that. Nothing when it
+/// doesn't draw `layer`.
+pub fn Frame.above(f: Frame, layer: scene.Id) -> Frame {
+    let passed = false
+    f.with(over(f.nodes, layer, mut passed))
+}
+priv fn over(nodes: Vec<Node>, layer: scene.Id, mut passed: bool) -> Vec<Node> {
+    let out: Vec<Node> = []
+    for node in nodes {
+        if passed { out.push(node.clone()) } else if node.layer == .Some(layer) { passed = true } else {
+            let children = over(node.children, layer, mut passed)
+            if passed { out.push(Node { children, ..node.clone() }) }
+        }
+    }
+    out
+}
+
+priv fn found(nodes: Vec<Node>, wanted: Node -> bool) -> Option<Node> {
+    for node in nodes {
+        if wanted(node) { return .Some(node.clone()) }
+        if found(node.children, wanted) is .Some(n) { return .Some(n) }
+    }
+    .None
+}
+
+/// Only what `id` draws itself, shown, without its opacity, blend mode or masks; `None` when it draws nothing.
+pub fn Frame.alone(f: Frame, id: scene.Id) -> Option<Frame> {
+    let .Some(node) = found(f.nodes) { n => n.draws(id) && n.content is .Some(_) } else { return .None }
+    .Some(f.with([Node { visible: true, opacity: 1.0, blend: .Normal, masks: [], ..node }]))
+}
+/// The masks of `id` as one coverage, white where they let it show.
+pub fn Frame.cover(f: Frame, id: scene.Id) -> Option<Frame> {
+    let .Some(node) = found(f.nodes) { n => n.layer == .Some(id) } else { return .None }
+    let page = geom.Rect.sized(0.0, 0.0, f.size.width.to_f64(), f.size.height.to_f64())
+    if node.masks.len() == 0 { return .None }
+    .Some(f.with([Node { layer: .None, visible: true, masks: node.masks, covers: .Some(page), bounds: .Some(page) }]))
+}
+
+/// It with what each node draws carried along `by`, on the page. Masks stay where they are.
+pub fn Renderer.carried(r: Renderer, f: Frame, by: scene.Projection) -> Frame { f.with(r.carry(f.nodes, by)) }
+priv fn Renderer.carry(r: Renderer, nodes: Vec<Node>, by: scene.Projection) -> Vec<Node> {
+    let out: Vec<Node> = []
+    for node in nodes {
+        let children = r.carry(node.children, by)
+        let next = Node { children: [], ..node.clone() }
+        next.bounds = .None
+        if node.content is .Some(d) {
+            let own = Drawn { at: d.at, map: by.after(d.map) }
+            next.content = .Some(own)
+            next.bounds = r.bounds(own)
+        }
+        for child in children { if child.bounds is .Some(b) { next.bounds = .Some(if next.bounds is .Some(all) { all.union(b) } else { b }) } }
+        next.children = move children
+        out.push(move next)
+    }
+    out
+}
+
+/// The whole pixels of the page that `rect` holds, drawn one to one: RGBA with premultiplied alpha.
+pub fn Renderer.pixels(mut r: Renderer, f: Frame, rect: scene.Rect) -> Vec<u8> needs { native.C } fails { native.Failed } {
+    let (width, height) = (rect.width.to_u64(), rect.height.to_u64())
+    let side = std.num.min(PIECE, r.largest.to_u64())
+    let out: Vec<u8> = []
+    if width == 0 || height == 0 { return out }
+    if width > side || height > side { out = Vec.filled(width * height * 4, 0) }
+    for top in 0..(height + side - 1) / side {
+        for left in 0..(width + side - 1) / side {
+            let (x, y) = (left * side, top * side)
+            let (w, h) = (std.num.min(side, width - x), std.num.min(side, height - y))
+            r.draw(geom.Affine.translate(0.0 - rect.x.to_f64() - x.to_f64(), 0.0 - rect.y.to_f64() - y.to_f64()), 0, w.to_u32(), h.to_u32(), [.Page(f.clone())])?
+            let own = r.read(0)?
+            if out.len() == 0 { return own }
+            for row in 0..h { for i in 0..w * 4 { out[((y + row) * width + x) * 4 + i] = own[row * w * 4 + i] } }
+        }
+    }
+    out
+}
+
+/// Who takes a stroke that covers the page pixels `rect` as `coverage` says, for it to show under the lettering: each layer
+/// drawing there, topmost first, a block's clean-up among them, with its part of the coverage, and last `bottom`, the page's
+/// bottom raster if it has one, with the part only the scan shows at. A layer takes the stroke wherever it draws, and where it
+/// isn't opaque what's under it takes it too, so a soft edge or a half-open mask leaves no seam.
+pub fn Renderer.shares(mut r: Renderer, f: Frame, rect: scene.Rect, coverage: Vec<u8>, bottom: Option<scene.Id>) -> Vec<(Option<scene.Id>, Vec<u8>)> needs { native.C } fails { native.Failed } {
+    let pictures: Vec<scene.Id> = []
+    under_stroke(f.nodes, rect.geom(), bottom, mut pictures)
+    let left = coverage.clone()
+    let out: Vec<(Option<scene.Id>, Vec<u8>)> = []
+    for i in 0..pictures.len() {
+        let id = pictures[pictures.len() - 1 - i]
+        let alone = r.pixels(f.with(keeping(f.nodes) { n => n.group || n.layer == .Some(id) }), rect)?
+        let share = left.clone()
+        for at in 0..share.len() {
+            let a = alone[at * 4 + 3]
+            if a == 0 { share[at] = 0 } else if a == 255 { left[at] = 0 }
+        }
+        out.push((.Some(id), share))
+    }
+    out.push((bottom, left))
+    out.retain { s =>
+        for v in s.1 { if v > 0 { return true } }
+        false
+    }
+    out
+}
+priv fn under_stroke(nodes: Vec<Node>, rect: geom.Rect, bottom: Option<scene.Id>, mut out: Vec<scene.Id>) {
+    for node in nodes {
+        if !node.visible { continue }
+        if node.letters is .None && node.content is .Some(_) && node.bounds is .Some(b) && !b.intersect(rect).is_empty() && node.layer is .Some(id) && bottom != .Some(id) { out.push(id) }
+        under_stroke(node.children, rect, bottom, mut out)
+    }
+}

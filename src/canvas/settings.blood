@@ -1,0 +1,139 @@
+/// What the user sets for the canvas: the tool and its options, the grid and the rulers. The app keeps them; the canvas only
+/// reads them.
+namespace canvas
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "snake_case")
+pub enum Tool {
+    Select
+    DirectSelect
+    /// Photoshop's Rectangular Marquee: marks a rectangle of the page's pixels.
+    Marquee
+    /// Photoshop's Lasso: marks a freehand shape of the page's pixels.
+    Lasso
+    /// Photoshop's Magic Wand: marks the page's pixels near the clicked one's colour.
+    MagicWand
+    Text
+    /// Draws a text block, for a text detection missed.
+    Block
+    Draw
+    Eraser
+    ColorPicker
+    Remove
+    /// Photoshop's Clone Stamp: paints the page's pixels from the spot an Alt-click set.
+    CloneStamp
+    Pan
+    /// Photoshop's Rotate View: turns the view, not the page.
+    Rotate
+}
+
+/// Whether it strokes with the brush.
+pub fn Tool.is_brush(t: Tool) -> bool { t is .Draw | .Eraser | .Remove | .CloneStamp }
+
+/// The brush the draw, eraser, remove and clone stamp tools stroke with, across in page pixels.
+@derive(Copy, Eq, std.Json) pub struct Brush { pub diameter: f64 = 48.0, pub color: scene.Rgba = scene.Rgba { r: 1.0, g: 1.0, b: 1.0 } }
+
+/// The magic wand's options, as Photoshop's: how far a pixel's colour may be from the clicked one's, whether only the pixels
+/// connected to that count, and whether the edge is soft.
+@derive(Copy, Eq, std.Json) pub struct Wand { pub tolerance: u8 = 32, pub contiguous: bool = true, pub antialias: bool = true }
+
+/// Photoshop's grid, over the page and for a drag to snap to: a line every so many page pixels from the page's top left, each
+/// span cut into `subdivisions`. It snaps only while it shows.
+@derive(Copy, Eq, std.Json) pub struct Grid { pub shown: bool = false, pub snap: bool = true, pub every: f64 = 100.0, pub subdivisions: u32 = 4 }
+
+/// The page pixels between neighbouring lines; `None` for a grid without spacing, which neither shows nor snaps.
+pub fn Grid.step(g: Grid) -> Option<f64> {
+    let step = g.every / g.subdivisions.to_f64()
+    if step.is_finite() && step > 0.0 { .Some(step) } else { .None }
+}
+
+@derive(Copy, Eq, std.Json) pub struct Settings {
+    pub tool: Tool = .Select
+    pub brush: Brush = Brush {}
+    pub wand: Wand = Wand {}
+    /// Whether the clone stamp's offset holds for every later stroke, rather than each starting again from the source.
+    pub aligned: bool = true
+    pub grid: Grid = Grid {}
+    pub rulers: bool = false
+}
+
+/// The keys held with a press or another key.
+@derive(Copy, Eq) pub struct Keys { pub shift: bool = false, pub ctrl: bool = false, pub alt: bool = false, pub logo: bool = false }
+
+/// Where the pointer is.
+@derive(Copy, Eq) pub struct Sample {
+    /// The page point under it.
+    pub page: geom.Point
+    /// It in the canvas's output pixels, for what follows the screen rather than the page.
+    pub screen: geom.Point
+    pub keys: Keys = Keys {}
+    /// 2 for a double click.
+    pub clicks: u32 = 1
+    /// How much of the brush's size a stroke takes here, from 0 to 1.
+    pub pressure: f64 = 1.0
+}
+
+/// The colours the canvas draws with.
+@derive(Copy, Eq) pub struct Colors {
+    /// Around the page.
+    pub workspace: scene.Rgba
+    /// Outlines, handles, and the marquee.
+    pub selection: scene.Rgba
+    /// The rulers' ground, and their ticks and numbers.
+    pub ruler: scene.Rgba
+    pub ink: scene.Rgba
+}
+
+/// The pointer's shape over the canvas.
+@derive(Copy, Eq) pub enum Cursor {
+    Arrow
+    Text
+    Crosshair
+    Move
+    Grab
+    Grabbing
+    /// The sides a handle resizes.
+    Across
+    Down
+    /// Toward the top left or the bottom right, and the other way.
+    Falling
+    Rising
+    Turn
+    Copy
+    /// The brush's ring stands for it.
+    Hidden
+}
+
+/// Its shape with nothing under it.
+pub fn Tool.cursor(t: Tool) -> Cursor {
+    match t {
+        .Select | .DirectSelect => .Arrow
+        .Text => .Text
+        .Draw | .Eraser | .Remove | .CloneStamp => .Hidden
+        .Marquee | .Lasso | .MagicWand | .Block | .ColorPicker => .Crosshair
+        .Pan | .Rotate => .Grab
+    }
+}
+
+/// What the canvas asks of the app.
+pub enum Effect {
+    /// One undo step. The layers it makes under the labels `selects` come selected.
+    Edit { label: str, ops: Vec<scene.Op>, selects: Vec<str> }
+    /// The colour picked, opaque.
+    Color(scene.Rgba)
+    /// An area to run inpainting on, its pixels and their coverage, and the raster or clean-up the result goes onto, or with
+    /// none, the layers that show there.
+    Inpaint { layer: Option<scene.Id>, rect: scene.Rect, mask: Vec<u8> }
+    /// The brush's diameter, in page pixels.
+    Diameter(f64)
+    /// The tool the canvas picked, as a double click on a text picks the type tool.
+    Tool(Tool)
+    Notice(Notice)
+}
+
+/// Why a press did nothing.
+@derive(Copy, Eq) pub enum Notice {
+    /// With no layer selected, the eraser found nothing over the scan to take away.
+    EraserNeedsRaster
+    /// The clone stamp has no source until an Alt-click sets one.
+    CloneNeedsSource
+}

@@ -45,6 +45,14 @@
 #define UI_CURSOR_RESIZE_NS 4u
 #define UI_CURSOR_GRAB      5u
 #define UI_CURSOR_GRABBING  6u
+#define UI_CURSOR_CROSSHAIR   7u
+#define UI_CURSOR_MOVE        8u
+#define UI_CURSOR_RESIZE_NESW 9u
+#define UI_CURSOR_RESIZE_NWSE 10u
+#define UI_CURSOR_COPY        11u
+#define UI_CURSOR_ALIAS       12u
+#define UI_CURSOR_HIDDEN      13u
+#define UI_CURSOR_LAST      UI_CURSOR_HIDDEN
 
 // blood_ui_present_frame flag bits: synchronous subview transaction, or offscreen-only render.
 #ifndef UI_PRESENT_SYNC_TX

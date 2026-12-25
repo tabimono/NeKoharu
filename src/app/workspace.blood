@@ -21,6 +21,8 @@ fn Around.name(a: Around) -> str { match a { .Default => "default", .Black => "b
     only_favorites: bool = false
     /// The keys given in place of the shortcuts' own, by their names; none where another shortcut took it.
     shortcuts: Map<str, Option<str>> = Map.new()
+    /// The tool, its options, the grid and the rulers.
+    canvas: canvas.Settings = canvas.Settings {}
     stages: Vec<pipeline.Stage> = [.Detect, .Recognize, .Inpaint, .Translate]
 }
 
@@ -49,11 +51,18 @@ fn State.dress(mut s: State) { s.theme = Theme.of(match s.chosen.look { .Light =
 /// The colour around the page.
 fn State.ground(s: State) -> scene.Rgba {
     let v: f32 = match s.chosen.around {
-        .Default => if s.theme.dark { 0.0 } else { 1.0 }
+        .Default => if s.theme.dark { 0.0 } else { 255.0 }
         .Black => 0.0
-        .DarkGray => 64.0 / 255.0
-        .MediumGray => 128.0 / 255.0
-        .LightGray => 192.0 / 255.0
+        .DarkGray => 64.0
+        .MediumGray => 128.0
+        .LightGray => 192.0
     }
-    scene.Rgba { r: v, g: v, b: v, a: 1.0 }
+    gray(v)
+}
+priv fn gray(v: f32) -> scene.Rgba { scene.Rgba { r: v / 255.0, g: v / 255.0, b: v / 255.0, a: 1.0 } }
+
+/// The colours the canvas draws with, as pages have theirs.
+fn State.colors(s: State) -> canvas.Colors {
+    let dark = s.theme.dark
+    canvas.Colors { workspace: s.ground(), selection: s.theme.selection(), ruler: gray(if dark { 0.0 } else { 255.0 }), ink: gray(if dark { 165.0 } else { 98.0 }) }
 }

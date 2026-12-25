@@ -114,9 +114,9 @@ priv fn State.made(mut s: State, lanes: work.Lanes, job: work.Job, seen: scene.P
     try { let _ = s.open[0].session.edit(job.stage.name(), move ops)? } catch { e => s.fail("$e") }
     lanes.answer(job.lane(), .Kept)
     // A text typed into may be gone, with nothing left to keep what was typed.
-    if s.open[0].typing.len() > 0 {
-        let id = s.open[0].typing[0].layer
-        if s.open[0].session.project.page_of(id) is .None { s.open[0].typing.clear() }
+    if s.open[0].canvas.typing.len() > 0 {
+        let id = s.open[0].canvas.typing[0].layer
+        if s.open[0].session.project.page_of(id) is .None { s.open[0].canvas.typing.clear() }
     }
     s.stale(job.page)
     s.touched(mut c)
@@ -164,7 +164,7 @@ fn State.await_of(mut s: State, lanes: work.Lanes, move order: work.Order, news:
 /// Every page is drawn again, its texts set in the fonts that are here now.
 priv fn State.reset(mut s: State, mut c: ui.Cmds<Msg>) {
     if s.open.len() == 0 { return }
-    s.open[0].frame.clear()
+    s.open[0].canvas.frame.clear()
     s.open[0].drawn = .None
     for id in s.open[0].session.project.order.clone() { s.stale(id) }
     c.after(std.time.millis(60), .Thumb)

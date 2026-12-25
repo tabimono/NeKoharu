@@ -750,6 +750,12 @@ pub fn CursorIntent.to_pointer_cursor(c: ui.CursorIntent) -> ui.PointerCursor {
         ui.CursorIntent.ResizeNS | ui.CursorIntent.RowResize => ui.PointerCursor.ResizeNS
         ui.CursorIntent.Grab => ui.PointerCursor.Grab
         ui.CursorIntent.Grabbing => ui.PointerCursor.Grabbing
+        ui.CursorIntent.Crosshair => ui.PointerCursor.Crosshair
+        ui.CursorIntent.Move => ui.PointerCursor.Move
+        ui.CursorIntent.ResizeNESW => ui.PointerCursor.ResizeNESW
+        ui.CursorIntent.ResizeNWSE => ui.PointerCursor.ResizeNWSE
+        ui.CursorIntent.Copy => ui.PointerCursor.Copy
+        ui.CursorIntent.Alias => ui.PointerCursor.Alias
         _ => ui.PointerCursor.Default
     }
 }
@@ -765,6 +771,13 @@ pub fn CursorIntent.from_pointer_cursor(p: ui.PointerCursor) -> ui.CursorIntent 
         ui.PointerCursor.ResizeNS => ui.CursorIntent.ResizeNS
         ui.PointerCursor.Grab => ui.CursorIntent.Grab
         ui.PointerCursor.Grabbing => ui.CursorIntent.Grabbing
+        ui.PointerCursor.Crosshair => ui.CursorIntent.Crosshair
+        ui.PointerCursor.Move => ui.CursorIntent.Move
+        ui.PointerCursor.ResizeNESW => ui.CursorIntent.ResizeNESW
+        ui.PointerCursor.ResizeNWSE => ui.CursorIntent.ResizeNWSE
+        ui.PointerCursor.Copy => ui.CursorIntent.Copy
+        ui.PointerCursor.Alias => ui.CursorIntent.Alias
+        ui.PointerCursor.Hidden => ui.CursorIntent.Default
     }
 }
 

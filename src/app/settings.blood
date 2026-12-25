@@ -3,7 +3,7 @@ namespace app
 
 @derive(Copy, Eq) enum Tab { Appearance, Canvas, Keyboard, Hardware, Pipeline, Providers, Typesetting }
 /// A setting that's a number.
-@derive(Copy, Eq) enum Number { Dilation, Text, Onomatopoeia, Window }
+@derive(Copy, Eq) enum Number { Dilation, Text, Onomatopoeia, Window, Gridline, Subdivisions }
 
 priv const TABS: [(Tab, str, Icon); 7] = [(Tab.Appearance, "appearance", Icon.Palette), (Tab.Canvas, "canvas", Icon.Pencil), (Tab.Keyboard, "keyboard", Icon.Keyboard), (Tab.Hardware, "hardware", Icon.Gpu), (Tab.Pipeline, "pipeline", Icon.Cpu), (Tab.Providers, "providers", Icon.KeyRound), (Tab.Typesetting, "typesetting", Icon.Type)]
 priv const NAV: f32 = 256.0
@@ -77,7 +77,7 @@ fn State.on_settings(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.C
             let value: Option<f64> = .None
             if clean != "" {
                 let .Ok(x) = (try std.num.parse_f64(clean)) else { return }
-                value = .Some((if which is .Dilation || which is .Window { x.round() } else { x }).max(least).min(most))
+                value = .Some((if which is .Text | .Onomatopoeia { x } else { x.round() }).max(least).min(most))
             }
             s.draft = .Some((which, text))
             s.put(which, value)
@@ -121,10 +121,10 @@ fn State.on_settings(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.C
 }
 
 /// The least and the most a number can be, and what an arrow key changes it by.
-priv fn Number.range(n: Number) -> (f64, f64, f64) { match n { .Dilation => (0.0, 255.0, 1.0), .Window => (1.0, 4294967295.0, 1.0), _ => (0.0, 1.0, 0.05) } }
+priv fn Number.range(n: Number) -> (f64, f64, f64) { match n { .Dilation => (0.0, 255.0, 1.0), .Window => (1.0, 4294967295.0, 1.0), .Gridline => (1.0, 10000.0, 1.0), .Subdivisions => (1.0, 100.0, 1.0), _ => (0.0, 1.0, 0.05) } }
 priv fn State.value(s: State, n: Number) -> Option<f64> {
     let d: view pipeline.DetectorConfig = s.pipeline.detector
-    let held: Option<f32> = match n { .Window => return if s.server(COMPATIBLE).context_window is .Some(x) { .Some(x.to_f64()) } else { .None }, .Dilation => return if d.dilation is .Some(x) { .Some(x.to_f64()) } else { .None }, .Text => d.thresholds.text, .Onomatopoeia => d.thresholds.onomatopoeia }
+    let held: Option<f32> = match n { .Gridline => return .Some(s.chosen.canvas.grid.every), .Subdivisions => return .Some(s.chosen.canvas.grid.subdivisions.to_f64()), .Window => return if s.server(COMPATIBLE).context_window is .Some(x) { .Some(x.to_f64()) } else { .None }, .Dilation => return if d.dilation is .Some(x) { .Some(x.to_f64()) } else { .None }, .Text => d.thresholds.text, .Onomatopoeia => d.thresholds.onomatopoeia }
     // As written, in as many digits as a number shows.
     if held is .Some(x) { .Some((x.to_f64() * 1000.0).round() / 1000.0) } else { .None }
 }
@@ -132,6 +132,8 @@ priv fn State.put(mut s: State, n: Number, value: Option<f64>) {
     let small: Option<f32> = if value is .Some(x) { .Some(((x * 1000.0).round() / 1000.0).to_f32()) } else { .None }
     match n {
         .Window => s.serve(COMPATIBLE, accounts.Endpoint { context_window: if value is .Some(x) { .Some(x.to_i64()) } else { .None }, ..s.server(COMPATIBLE) })
+        .Gridline => if value is .Some(x) { s.chosen.canvas.grid.every = x }
+        .Subdivisions => if value is .Some(x) { s.chosen.canvas.grid.subdivisions = x.to_u32() }
         .Dilation => s.pipeline.detector.dilation = if value is .Some(x) { .Some(x.to_u8()) } else { .None }
         .Text => s.pipeline.detector.thresholds.text = small
         .Onomatopoeia => s.pipeline.detector.thresholds.onomatopoeia = small
@@ -293,6 +295,9 @@ priv fn State.around(s: State, mut v: ui.View<Msg>) {
     s.section(mut v, "settings.canvas.background", "settings.canvas.backgroundDescription") { mut v =>
         s.setting(mut v, "settings.canvas.color", "", true, false) { mut v => s.choice_box(mut v, .Around, s.words.t("settings.canvas.color"), s.words.t("settings.canvas.colors.${s.chosen.around.name()}"), "") }
     }
+    s.section(mut v, "settings.canvas.grid", "settings.canvas.gridDescription") { mut v =>
+        s.setting(mut v, "settings.canvas.spacing", "settings.canvas.spacingDescription", true, true) { mut v => s.pair(mut v, (.Gridline, "settings.canvas.gridlineEvery"), (.Subdivisions, "settings.canvas.subdivisions")) }
+    }
 }
 
 /// The stages in the order they run, each with its model first.
@@ -332,9 +337,7 @@ priv fn State.detecting(s: State, mut v: ui.View<Msg>) {
     }
     if s.advanced {
         s.setting(mut v, "settings.pipeline.options.dilation", "settings.pipeline.options.dilationDescription", false, false) { mut v => s.number_field(mut v, .Dilation, "settings.pipeline.options.dilationPixels", half) }
-        s.setting(mut v, "settings.pipeline.thresholds", "", false, true) { mut v =>
-            s.thresholds(mut v, half)
-        }
+        s.setting(mut v, "settings.pipeline.thresholds", "", false, true) { mut v => s.pair(mut v, (.Text, "settings.pipeline.options.textThreshold"), (.Onomatopoeia, "settings.pipeline.options.onomatopoeiaThreshold")) }
     }
 }
 /// A stage's settings: its model, then its options.
@@ -369,9 +372,11 @@ priv fn State.looks(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn State.thresholds(s: State, mut v: ui.View<Msg>, half: f32) {
+/// Two numbers' fields side by side.
+priv fn State.pair(s: State, mut v: ui.View<Msg>, one: (Number, str), other: (Number, str)) {
+    let half = (widths(v.vp()).1 - 8.0) / 2.0
     v.row("both", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .End }) { mut v =>
-        s.number_field(mut v, .Text, "settings.pipeline.options.textThreshold", half)
-        s.number_field(mut v, .Onomatopoeia, "settings.pipeline.options.onomatopoeiaThreshold", half)
+        s.number_field(mut v, one.0, one.1, half)
+        s.number_field(mut v, other.0, other.1, half)
     }
 }

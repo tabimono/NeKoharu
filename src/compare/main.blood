@@ -111,7 +111,7 @@ priv fn draws(session: scene.Session, dir: str) needs { native.C, std.sys.Fs, st
         let want = try { image.decode(golden, image.Caps {})? } catch { _ => continue }
         let drawn = try {
             let frame = r.frame(session, session.project.order[i])?
-            r.draw(frame, geom.Affine {}, 0, want.w, want.h, scene.Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, .None, [])?
+            r.draw(geom.Affine {}, 0, want.w, want.h, [.Page(frame)])?
             r.read(0)?
         } catch {
             native.Failed { message, .. } => fail scene.Error.Io("page $i: $message")

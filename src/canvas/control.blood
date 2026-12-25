@@ -1,26 +1,316 @@
-/// A layer as the canvas hits and outlines it.
+/// A layer as the canvas handles it: the frame it's hit and outlined by, the handles it offers, and the resize, turn, skew and
+/// distort they make, all in page space.
 namespace canvas
 
-/// `local`, in the layer's own coordinates, through `transform` onto the page.
-@derive(Copy, Eq) pub struct Control {
+/// A handle's reach, in points.
+pub const REACH: f64 = 7.0
+/// How far the rotate handle stands above the top, in points.
+const ROTATE: f64 = 16.0
+
+/// The rotate handle stands above the top.
+@derive(Copy, Eq) pub enum Handle { NorthWest, North, NorthEast, East, SouthEast, South, SouthWest, West, Rotate }
+
+/// Clockwise from the top left, as `Control.corners` lists them.
+const CORNERS: [Handle; 4] = [Handle.NorthWest, Handle.NorthEast, Handle.SouthEast, Handle.SouthWest]
+/// Each from a corner to the next.
+const SIDES: [Handle; 4] = [Handle.North, Handle.East, Handle.South, Handle.West]
+
+pub fn Handle.cursor(h: Handle) -> Cursor {
+    match h {
+        .NorthWest | .SouthEast => .Falling
+        .NorthEast | .SouthWest => .Rising
+        .North | .South => .Down
+        .East | .West => .Across
+        .Rotate => .Turn
+    }
+}
+/// Its place among the corners; `None` for a side or the rotate handle.
+fn Handle.corner(h: Handle) -> Option<u64> { among(CORNERS, h) }
+priv fn among(all: [Handle; 4], h: Handle) -> Option<u64> {
+    for i in 0..4 { if all[i] == h { return .Some(i) } }
+    .None
+}
+/// Which way it moves its sides: -1 the near one, 1 the far one.
+priv fn Handle.sides(h: Handle) -> (i32, i32) {
+    match h {
+        .NorthWest => (-1, -1)
+        .North => (0, -1)
+        .NorthEast => (1, -1)
+        .East => (1, 0)
+        .SouthEast => (1, 1)
+        .South => (0, 1)
+        .SouthWest => (-1, 1)
+        .West => (-1, 0)
+        .Rotate => (0, 0)
+    }
+}
+
+/// Which handles resize a control.
+@derive(Copy, Eq) pub enum Resize {
+    All
+    /// The corners, and the sides along their length, as a text's frame.
+    Edges
+    None
+}
+
+/// `local`, in the layer's own coordinates, through `transform` onto the page. A block's is its translation's, or its source's
+/// without one; its clean-up has its own.
+@derive(Eq) pub struct Control {
     pub layer: scene.Id
     pub kind: scene.Kind
     pub local: geom.Rect
     pub transform: scene.Projection
+    pub resize: Resize = .None
+    pub rotates: bool = false
     pub locked: bool
     /// Whether a press on the canvas picks it: a block's clean-up is picked only from Layers.
     pub picks: bool = true
     /// Whether its text runs past its frame.
     pub overflows: bool = false
+    /// Whether Ctrl on a corner distorts it, as only a text can take a perspective.
+    pub distorts: bool = false
+    /// Whether all of `local` lies in front of the horizon; only then does it offer handles.
+    whole: bool = true
+    /// `local` on the page, as a polygon, and the box around it.
+    pub outline: Vec<geom.Point> = []
+    pub bounds: geom.Rect = geom.Rect.sized(0.0, 0.0, 0.0, 0.0)
+}
+
+/// It with its outline made from its frame and its map.
+pub fn Control.settled(move c: Control) -> Control {
+    c.whole = c.transform.map_rect(c.local) is .Some(_)
+    c.outline = outline(c.local, c.transform)
+    c.bounds = geom.Rect.sized(0.0, 0.0, 0.0, 0.0)
+    for i in 0..c.outline.len() { c.bounds = if i == 0 { geom.Rect.of(c.outline[0], c.outline[0]) } else { c.bounds.with(c.outline[i]) } }
+    c
+}
+
+/// `local`'s outline on the page through `map`: of its corners however foreshortened, or for a frame that grew past the
+/// horizon, of what's in front, cut first where it crosses.
+priv fn outline(local: geom.Rect, map: scene.Projection) -> Vec<geom.Point> {
+    let corners = local.corners()
+    if map.affine() is .Some(m) { return [m.map(c) for c in corners] }
+    let ws = [map.w(c) for c in corners]
+    let (front, most) = (true, 0.0f64)
+    for w in ws {
+        front = front && w > 2.220446049250313e-16
+        most = most.max(w)
+    }
+    // The cut stops short of the horizon, which lies at infinity on the page.
+    let floor = if front { 0.0 } else { most * 0.001 }
+    let out: Vec<geom.Point> = []
+    for i in 0..4 {
+        let next = (i + 1) % 4
+        if ws[i] >= floor && map.map(corners[i]) is .Some(p) { out.push(p) }
+        if (ws[i] >= floor) != (ws[next] >= floor) && map.map(corners[i].lerp(corners[next], (floor - ws[i]) / (ws[next] - ws[i]))) is .Some(p) { out.push(p) }
+    }
+    out
 }
 
 pub fn Control.contains(c: Control, at: geom.Point) -> bool {
-    let .Some(back) = c.transform.inverse() else { return false }
-    let .Some(own) = back.map(at) else { return false }
-    own.x >= c.local.x0 && own.x <= c.local.x1 && own.y >= c.local.y0 && own.y <= c.local.y1
+    let b = c.bounds
+    at.x >= b.x0 && at.x <= b.x1 && at.y >= b.y0 && at.y <= b.y1 && geom.winding([c.outline.clone()], at) != 0
 }
 
-pub fn Control.bounds(c: Control) -> Option<geom.Rect> { c.transform.map_rect(c.local) }
+/// `at`, its own, on the page; a point past the horizon at the middle of what shows.
+priv fn Control.page(c: Control, at: geom.Point) -> geom.Point { c.transform.map(at) ?? c.bounds.center() }
+
+/// Its corners on the page, clockwise from the top left.
+pub fn Control.corners(c: Control) -> [geom.Point; 4] {
+    let own = c.local.corners()
+    [c.page(own[0]), c.page(own[1]), c.page(own[2]), c.page(own[3])]
+}
+
+/// The handles it offers, the rotate handle first, and corners before the sides that meet there.
+pub fn Control.handles(c: Control) -> Vec<Handle> {
+    let out: Vec<Handle> = []
+    if c.locked || !c.whole { return out }
+    if c.rotates { out.push(.Rotate) }
+    if c.resize != .None {
+        for h in CORNERS { out.push(h) }
+        for h in SIDES { out.push(h) }
+    }
+    out
+}
+
+/// Where `handle` is on the page; the rotate handle stands `stem` page pixels above the top.
+pub fn Control.handle_point(c: Control, handle: Handle, view: View) -> geom.Point {
+    let r = c.local
+    let mid = r.center()
+    let (dx, dy) = handle.sides()
+    let own = geom.Point { x: if dx < 0 { r.x0 } else if dx > 0 { r.x1 } else { mid.x }, y: if handle is .Rotate || dy < 0 { r.y0 } else if dy > 0 { r.y1 } else { mid.y } }
+    let at = c.page(own)
+    if handle != .Rotate { return at }
+    // Away from the bottom's middle, which a perspective may lean.
+    let up = c.page(geom.Point { x: mid.x, y: r.y1 }).to(at)
+    if up.length() > 0.0 { at.plus(up.times(view.length(ROTATE) / up.length())) } else { at }
+}
+
+/// The handle at the page point `at`. A side of a control resizing by its edges is caught along its length.
+pub fn Control.handle_at(c: Control, at: geom.Point, view: View) -> Option<Handle> {
+    let reach = view.length(REACH)
+    let q = c.corners()
+    for h in c.handles() {
+        let side = among(SIDES, h)
+        let near = if c.resize is .Edges && side is .Some(i) { off_line(q[i], q[(i + 1) % 4], at) <= reach } else { c.handle_point(h, view).to(at).length() <= reach }
+        if near { return .Some(h) }
+    }
+    .None
+}
+priv fn off_line(a: geom.Point, b: geom.Point, at: geom.Point) -> f64 {
+    let off = geom.Segment.Line(a, b).distance_squared(at, 0.000001).sqrt()
+    if off.is_nan() { a.to(at).length() } else { off }
+}
+
+/// The corner within reach of `at` of a control that distorts; the nearer where two are.
+pub fn Control.corner_at(c: Control, at: geom.Point, view: View) -> Option<Handle> {
+    if c.locked || !c.whole || !c.distorts { return .None }
+    let (best, out) = (view.length(REACH), Option<Handle>.None)
+    let q = c.corners()
+    for i in 0..4 {
+        let off = q[i].to(at).length()
+        if off <= best && (out is .None || off < best) {
+            best = off
+            out = .Some(CORNERS[i])
+        }
+    }
+    out
+}
+
+/// The side within reach of `at`, anywhere along it, of a control that turns; where two meet, the nearer.
+pub fn Control.side_at(c: Control, at: geom.Point, view: View) -> Option<Handle> {
+    if c.locked || !c.whole || !c.rotates { return .None }
+    let (best, out) = (view.length(REACH), Option<Handle>.None)
+    let q = c.corners()
+    for i in 0..4 {
+        let off = off_line(q[i], q[(i + 1) % 4], at)
+        if off <= best && (out is .None || off < best) {
+            best = off
+            out = .Some(SIDES[i])
+        }
+    }
+    out
+}
+
+/// The page-space skew that drags `side` along itself as the pointer goes from `from` to `to`, the opposite side staying: only
+/// the drag's part along the side counts.
+pub fn Control.skew(c: Control, side: Handle, from: geom.Point, to: geom.Point) -> scene.Projection {
+    let still = scene.Projection {}
+    let .Some(back) = c.transform.inverse() else { return still }
+    let .Some(a) = back.map(from) else { return still }
+    let .Some(b) = back.map(to) else { return still }
+    let (by, r) = (a.to(b), c.local)
+    // A shear about the side that stays, taking the dragged one along.
+    let (shear, x, y): (geom.Affine, f64, f64) = match side {
+        .North => (geom.Affine { c: by.x / (r.y0 - r.y1) }, 0.0, r.y1)
+        .South => (geom.Affine { c: by.x / (r.y1 - r.y0) }, 0.0, r.y0)
+        .West => (geom.Affine { b: by.y / (r.x0 - r.x1) }, r.x1, 0.0)
+        .East => (geom.Affine { b: by.y / (r.x1 - r.x0) }, r.x0, 0.0)
+        _ => return still
+    }
+    // Nothing, exactly, for no drag: the map and its inverse would leave a click rounding error to write.
+    if !shear.b.is_finite() || !shear.c.is_finite() || shear.b == 0.0 && shear.c == 0.0 { return still }
+    let own = geom.Affine.translate(x, y).after(shear).after(geom.Affine.translate(0.0 - x, 0.0 - y))
+    c.transform.after(scene.Projection.of(own)).after(back)
+}
+
+/// The page-space map that takes it onto `quad`, its corners clockwise from the top left. `None` for a quad turned inside out,
+/// or one with a corner nearer the line between its neighbours than `reach`, or than it is now if it's nearer already: the map
+/// onto so flat a quad crushes the text toward one side.
+pub fn Control.onto(c: Control, quad: [geom.Point; 4], reach: f64) -> Option<scene.Projection> {
+    let (now, next) = (offsets(c.corners()), offsets(quad))
+    let turn = if now[0] < 0.0 { -1.0 } else { 1.0 }
+    let margin = reach
+    for off in now { margin = margin.min(off * turn) }
+    for off in next { if !(off * turn >= margin) { return .None } }
+    .Some(scene.Projection.rect_onto(c.local, quad)?.after(c.transform.inverse()?))
+}
+
+/// Its corners with `corner` dragged `by`, as Photoshop's Distort drags one alone.
+pub fn Control.distorted(c: Control, corner: Handle, by: geom.Point) -> [geom.Point; 4] {
+    let q = c.corners()
+    if corner.corner() is .Some(i) { q[i] = q[i].plus(by) }
+    q
+}
+
+/// The corner a perspective from `corner` moves the mirror way: the other end of the side that meets there that the drag `by`
+/// runs more along.
+pub fn Control.mirror(c: Control, corner: Handle, by: geom.Point) -> Option<Handle> {
+    let i = corner.corner()?
+    let q = c.corners()
+    let (next, last) = ((i + 1) % 4, (i + 3) % 4)
+    .Some(CORNERS[if along(q[i].to(q[next]), by).length() >= along(q[i].to(q[last]), by).length() { next } else { last }])
+}
+
+/// Its corners with `corner` dragged `by` along its side to `mirror`, which goes the mirror way, as Photoshop's Perspective
+/// drags one: the side narrows or widens about its middle.
+pub fn Control.in_perspective(c: Control, corner: Handle, mirror: Handle, by: geom.Point) -> [geom.Point; 4] {
+    let q = c.corners()
+    if corner.corner() is .Some(i) && mirror.corner() is .Some(k) {
+        let part = along(q[i].to(q[k]), by)
+        q[i] = q[i].plus(part)
+        q[k] = q[k].plus(part.times(-1.0))
+    }
+    q
+}
+
+/// The frame a resize from `handle` gives it with the pointer at the page point `to`: the opposite side or corner stays, and no
+/// side gets shorter than `least`.
+pub fn Control.resize_to(c: Control, handle: Handle, to: geom.Point, least: f64) -> geom.Rect {
+    let .Some(back) = c.transform.inverse() else { return c.local }
+    let .Some(at) = back.map(to) else { return c.local }
+    let (dx, dy) = handle.sides()
+    let r = c.local
+    if dx > 0 { r.x1 = at.x.max(r.x0 + least) } else if dx < 0 { r.x0 = at.x.min(r.x1 - least) }
+    if dy > 0 { r.y1 = at.y.max(r.y0 + least) } else if dy < 0 { r.y0 = at.y.min(r.y1 - least) }
+    r
+}
+
+priv fn Control.center(c: Control) -> geom.Point { c.page(c.local.center()) }
+/// The angle about its centre from `from` to `to`; `None` when either is on the centre.
+priv fn Control.angle(c: Control, from: geom.Point, to: geom.Point) -> Option<f64> {
+    let (a, b) = (c.center().to(from), c.center().to(to))
+    if a.length() > 0.000001 && b.length() > 0.000001 { .Some(a.cross(b).atan2(a.dot(b))) } else { .None }
+}
+/// The turn about its centre that takes the pointer from `from` to `to`.
+pub fn Control.turn(c: Control, from: geom.Point, to: geom.Point) -> geom.Affine {
+    let angle = c.angle(from, to) ?? 0.0
+    if angle == 0.0 { geom.Affine {} } else { geom.Affine.rotate_about(angle, c.center()) }
+}
+/// The pointer at `to` moved about its centre so the turn from `from` leaves its top side at a multiple of `step` radians on
+/// the page, and a text set at a slant turns back level.
+pub fn Control.turned_to_step(c: Control, from: geom.Point, to: geom.Point, step: f64) -> geom.Point {
+    let .Some(angle) = c.angle(from, to) else { return to }
+    let q = c.corners()
+    let side = q[0].to(q[1])
+    let top = side.y.atan2(side.x)
+    geom.Affine.rotate_about(((top + angle) / step).round() * step - top, c.center()).map(from)
+}
+
+/// Whether its sides run along the page's axes: it isn't skewed or distorted, and it's level or turned a quarter.
+pub fn Control.upright(c: Control) -> bool {
+    let .Some(m) = c.transform.affine() else { return false }
+    m.b.abs() < 0.000000001 && m.c.abs() < 0.000000001 || m.a.abs() < 0.000000001 && m.d.abs() < 0.000000001
+}
+
+/// It carried along the page-space map `by`.
+pub fn Control.moved(c: Control, by: scene.Projection) -> Control { Control { transform: by.after(c.transform), ..c.clone() }.settled() }
+pub fn Control.with_local(c: Control, local: geom.Rect) -> Control { Control { local, ..c.clone() }.settled() }
+
+/// The part of `by` along `side`; none along a side with no length.
+priv fn along(side: geom.Point, by: geom.Point) -> geom.Point {
+    let whole = side.dot(side)
+    if whole > 0.0 { side.times(by.dot(side) / whole) } else { geom.Point { x: 0.0, y: 0.0 } }
+}
+/// How far each of `quad`'s corners stands off the line between its neighbours, signed by the way the quad turns there: all one
+/// sign for a convex quad, and not a number where the neighbours meet.
+priv fn offsets(quad: [geom.Point; 4]) -> Vec<f64> {
+    [{
+        let (last, next) = (quad[(i + 3) % 4], quad[(i + 1) % 4])
+        let across = last.to(next)
+        across.cross(last.to(quad[i])) / across.length()
+    } for i in 0..4]
+}
 
 /// What the canvas shows of `on`, bottom first: hidden layers draw nothing to hit, and a locked one locks what's in it.
 pub fn controls(r: page.Renderer, frame: page.Frame, on: scene.Page) -> Vec<Control> {
@@ -29,43 +319,44 @@ pub fn controls(r: page.Renderer, frame: page.Frame, on: scene.Page) -> Vec<Cont
     out
 }
 
-priv fn walk(r: page.Renderer, frame: page.Frame, layers: Vec<scene.Layer>, locked: bool, mut out: Vec<Control>) {
+priv fn walk(r: page.Renderer, frame: page.Frame, layers: Vec<scene.Layer>, held: bool, mut out: Vec<Control>) {
     for layer in layers {
         if !layer.head.visible { continue }
-        let locked = locked || layer.head.locked
+        let locked = held || layer.head.locked
         let (id, kind) = (layer.head.id, layer.kind())
         let drawn = r.extent(frame, id)
         match layer.content {
-            .Text(t) => letters(id, kind, t.view(), drawn, locked, mut out)
+            .Text(t) => if text_control(id, kind, t.view(), drawn, locked) is .Some(c) { out.push(c) }
             .Block(b) => {
                 let own = b.view()
                 let head: view scene.Head = own.cleanup.head
-                if r.extent(frame, head.id) is .Some(e) { out.push(Control { layer: head.id, kind: .Raster, local: e.box, transform: scene.Projection {}, locked: locked || head.locked, picks: false }) }
-                if own.translation.get() is .Some(t) { letters(id, kind, t, drawn, locked, mut out) } else { letters(id, kind, own.source, .None, locked, mut out) }
+                if r.extent(frame, head.id) is .Some(e) { out.push(Control { layer: head.id, kind: .Raster, local: e.box, transform: scene.Projection.of(geom.Affine.translate(own.cleanup.offset.x.to_f64(), own.cleanup.offset.y.to_f64())), locked: locked || head.locked, picks: false }.settled()) }
+                let made = if own.translation.get() is .Some(t) { text_control(id, kind, t, drawn, locked) } else { text_control(id, kind, own.source, .None, locked) }
+                if made is .Some(c) { out.push(c) }
             }
-            .Image(i) => if drawn is .Some(e) { out.push(Control { layer: id, kind, local: e.box, transform: scene.Projection.of(i.transform.map), locked }) }
-            .Shape(_) => if drawn is .Some(e) { out.push(Control { layer: id, kind, local: e.box, transform: scene.Projection {}, locked }) }
-            .Raster(p) => if drawn is .Some(e) { out.push(Control { layer: id, kind, local: e.box, transform: scene.Projection.of(geom.Affine.translate(p.offset.x.to_f64(), p.offset.y.to_f64())), locked }) }
+            .Image(i) => if drawn is .Some(e) { out.push(Control { layer: id, kind, local: e.box, transform: scene.Projection.of(i.transform.map), resize: .All, rotates: true, locked }.settled()) }
+            .Shape(s) => out.push(Control { layer: id, kind, local: s.path.path().bounds(), transform: scene.Projection {}, resize: .All, rotates: true, locked }.settled())
+            .Raster(p) => if drawn is .Some(e) { out.push(Control { layer: id, kind, local: e.box, transform: scene.Projection.of(geom.Affine.translate(p.offset.x.to_f64(), p.offset.y.to_f64())), locked }.settled()) }
             _ => ()
         }
         walk(r, frame, layer.children, locked, mut out)
     }
 }
 
-/// A text's control: the box it laid out in, or its frame's for one that drew nothing.
-priv fn letters(id: scene.Id, kind: scene.Kind, text: scene.Text, drawn: Option<page.Extent>, locked: bool, mut out: Vec<Control>) {
-    let box = if drawn is .Some(e) { Option.Some(e.box) } else { text.frame_rect() }
-    let .Some(local) = box else { return }
-    if local.is_empty() { return }
-    out.push(Control { layer: id, kind, local, transform: text.transform, locked, overflows: if drawn is .Some(e) { e.overflowed } else { false } })
+/// A text's control: the box it laid out in, or its frame's for one that drew nothing. Point text that drew nothing has none.
+pub fn text_control(layer: scene.Id, kind: scene.Kind, text: scene.Text, drawn: Option<page.Extent>, locked: bool) -> Option<Control> {
+    let local = if drawn is .Some(e) { e.box } else { text.frame_rect()? }
+    if local.is_empty() { return .None }
+    let overflows = if drawn is .Some(e) { e.overflowed } else { false }
+    .Some(Control { layer, kind, local, transform: text.transform, resize: if text.frame is .Point { .None } else { .Edges }, rotates: true, locked, overflows, distorts: true }.settled())
 }
 
 /// The topmost of `all` a press at `at` picks: a raster only where it has a pixel, so the repairs on a page's bottom raster
 /// don't take a press on the art between them.
 pub fn hit(r: page.Renderer, frame: page.Frame, all: Vec<Control>, at: geom.Point) -> Option<Control> {
     for i in 0..all.len() {
-        let c = all[all.len() - 1 - i]
-        if c.picks && !c.locked && c.contains(at) && (c.kind != .Raster || r.paints(frame, c.layer, at)) { return .Some(c) }
+        let c: view Control = all[all.len() - 1 - i]
+        if c.picks && !c.locked && c.contains(at) && (c.kind != .Raster || r.paints(frame, c.layer, at)) { return .Some(c.to_owned()) }
     }
     .None
 }

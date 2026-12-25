@@ -1129,6 +1129,10 @@ static NSCursor *ns_cursor_for(uint32_t kind) {
         case UI_CURSOR_RESIZE_NS: return [NSCursor resizeUpDownCursor];
         case UI_CURSOR_GRAB:      return [NSCursor openHandCursor];
         case UI_CURSOR_GRABBING:  return [NSCursor closedHandCursor];
+        case UI_CURSOR_CROSSHAIR: return [NSCursor crosshairCursor];
+        case UI_CURSOR_COPY:      return [NSCursor dragCopyCursor];
+        case UI_CURSOR_ALIAS:     return [NSCursor dragLinkCursor];
+        case UI_CURSOR_HIDDEN:    return [[NSCursor alloc] initWithImage:[[NSImage alloc] initWithSize:NSMakeSize(1, 1)] hotSpot:NSZeroPoint];
         default:                  return [NSCursor arrowCursor];
     }
 }
@@ -3972,7 +3976,7 @@ static void apply_cursor_invalidation(uint64_t host) {
 }
 
 uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
-    if (kind > UI_CURSOR_GRABBING) return 0u;
+    if (kind > UI_CURSOR_LAST) return 0u;
     bool has_win = false;
     {
         BORROW_SHELL(s, host);

@@ -34,7 +34,8 @@ pub fn Path.segments(p: Path) -> Vec<Segment> {
     out
 }
 pub fn Segment.start(s: Segment) -> Point { match s { .Line(a, _) => a, .Quad(a, _, _) => a, .Cubic(a, _, _, _) => a } }
-priv fn dot(a: Point, b: Point) -> f64 { a.x * b.x + a.y * b.y }
+
+priv fn dot(a: Point, b: Point) -> f64 { a.dot(b) }
 
 /// The squared distance from `p` to the segment, the parameter of a cubic's nearest point found only to `accuracy`.
 pub fn Segment.distance_squared(s: Segment, p: Point, accuracy: f64) -> f64 {

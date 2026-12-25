@@ -550,13 +550,20 @@ static bool apply_cursor(LinuxShell *s, uint32_t kind) {
         [UI_CURSOR_RESIZE_NS] = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NS_RESIZE,
         [UI_CURSOR_GRAB]      = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_GRAB,
         [UI_CURSOR_GRABBING]  = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_GRABBING,
+        [UI_CURSOR_CROSSHAIR] = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_CROSSHAIR,
+        [UI_CURSOR_MOVE]      = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_MOVE,
+        [UI_CURSOR_RESIZE_NESW] = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NESW_RESIZE,
+        [UI_CURSOR_RESIZE_NWSE] = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NWSE_RESIZE,
+        [UI_CURSOR_COPY]      = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_COPY,
+        [UI_CURSOR_ALIAS]     = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_ALIAS,
     };
     if (!s->cur_mgr || !s->wl_ptr || !s->ptr_inside) return true;
     if (!s->cur_dev) {
         s->cur_dev = wp_cursor_shape_manager_v1_get_pointer(s->cur_mgr, s->wl_ptr);
         if (!s->cur_dev) return false;
     }
-    wp_cursor_shape_device_v1_set_shape(s->cur_dev, s->ptr_serial, shapes[kind]);
+    if (kind == UI_CURSOR_HIDDEN) wl_pointer_set_cursor(s->wl_ptr, s->ptr_serial, NULL, 0, 0);
+    else wp_cursor_shape_device_v1_set_shape(s->cur_dev, s->ptr_serial, shapes[kind]);
     if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) { shell_die(s); return false; }
     return true;
 }

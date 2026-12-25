@@ -1,10 +1,13 @@
 /// The window with a project: its pages, the canvas, its layers, and the bars around them.
 namespace app
 
-fn mods_of(m: ui.Mods) -> Keys { Keys { shift: m.shift, ctrl: m.cmd, alt: m.opt, logo: m.ctrl } }
+fn mods_of(m: ui.Mods) -> canvas.Keys { canvas.Keys { shift: m.shift, ctrl: m.cmd, alt: m.opt, logo: m.ctrl } }
 
 /// The tools, each with its shortcut, its icon and its name.
-priv const TOOLS: [(Shortcut, Tool, Icon, str); 3] = [(Shortcut.Select, Tool.Select, Icon.MousePointer2, "tools.select"), (Shortcut.Text, Tool.Text, Icon.Type, "tools.text"), (Shortcut.Pan, Tool.Hand, Icon.Hand, "tools.pan")]
+priv const TOOLS: [(Shortcut, canvas.Tool, Icon, str); 4] = [
+    (Shortcut.Select, canvas.Tool.Select, Icon.MousePointer2, "tools.select"), (Shortcut.Text, canvas.Tool.Text, Icon.Type, "tools.text")
+    (Shortcut.Pan, canvas.Tool.Pan, Icon.Hand, "tools.pan"), (Shortcut.Rotate, canvas.Tool.Rotate, Icon.RotateCw, "tools.rotate")
+]
 
 fn editor(s: State, mut v: ui.View<Msg>) needs { native.C } {
     let t = s.theme
@@ -12,9 +15,14 @@ fn editor(s: State, mut v: ui.View<Msg>) needs { native.C } {
     v.key(.Hotkey { id: ui.DROPPED }, ui.Mods {}, .Dropped)
     // What's open over the editor keeps the keys.
     if s.menu is .None && s.choice is .None && s.importing_at is .None && s.actions is .None && s.doomed_pages.len() == 0 {
-        for (own, act) in [(Shortcut.Undo, Act.Undo), (Shortcut.Redo, Act.Redo), (Shortcut.SelectAll, Act.SelectAll), (Shortcut.Deselect, Act.Deselect), (Shortcut.Fit, Act.Fit), (Shortcut.ActualSize, Act.ActualSize), (Shortcut.ZoomIn, Act.ZoomIn), (Shortcut.ZoomOut, Act.ZoomOut)] { s.bind(mut v, own, .Act(act)) }
-        if o.typing.len() == 0 {
+        for (own, act) in [(Shortcut.Undo, Act.Undo), (Shortcut.Redo, Act.Redo), (Shortcut.SelectAll, Act.SelectAll), (Shortcut.Fit, Act.Fit), (Shortcut.ActualSize, Act.ActualSize), (Shortcut.ZoomIn, Act.ZoomIn), (Shortcut.ZoomOut, Act.ZoomOut), (Shortcut.Rulers, Act.Rulers), (Shortcut.Grid, Act.Grid), (Shortcut.Snap, Act.Snap)] { s.bind(mut v, own, .Act(act)) }
+        if o.canvas.typing.len() == 0 {
             s.bind(mut v, .Paste, .Act(.Paste))
+            if s.comparing is .None { s.bind(mut v, .Original, .Act(.Original)) }
+            if o.canvas.selection.len() > 0 {
+                s.bind(mut v, .Delete, .Act(.Delete))
+                v.key(.Backspace, ui.Mods {}, .Act(.Delete))
+            }
             for (own, tool, _, _) in TOOLS { s.bind(mut v, own, .Pick(tool)) }
         }
     }
@@ -77,10 +85,11 @@ fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
         left += v.measure_text(s.words.t(key), font(11.0)) + 20.0
     }
     let (back, on) = (o.session.undo_label() is .Some(_), o.session.redo_label() is .Some(_))
+    let grid = s.chosen.canvas.grid
     let entries: Vec<(str, str, Act, bool)> = match menu {
         .File | .Import => [("menu.useDefaultStyles", "", .UseStyles, true), ("menu.saveDefaultStyles", "", .SaveStyles, true), ("menu.closeProject", "", .CloseProject, true)]
-        .Edit => [("menu.undo", s.shortcut(.Undo), .Undo, back), ("menu.redo", s.shortcut(.Redo), .Redo, on), ("menu.paste", s.shortcut(.Paste), .Paste, !s.importing()), ("menu.selectAllLayers", s.shortcut(.SelectAll), .SelectAll, true), ("menu.unloadModels", "", .Unload, true)]
-        .View => [("menu.zoomIn", s.shortcut(.ZoomIn), .ZoomIn, true), ("menu.zoomOut", s.shortcut(.ZoomOut), .ZoomOut, true), ("menu.fit", s.shortcut(.Fit), .Fit, true), ("menu.actualSize", s.shortcut(.ActualSize), .ActualSize, true)]
+        .Edit => [("menu.undo", s.shortcut(.Undo), .Undo, back), ("menu.redo", s.shortcut(.Redo), .Redo, on), ("menu.paste", s.shortcut(.Paste), .Paste, !s.importing()), ("menu.selectAllLayers", s.shortcut(.SelectAll), .SelectAll, true), ("menu.delete", s.shortcut(.Delete), .Delete, o.canvas.selection.len() > 0), ("menu.unloadModels", "", .Unload, true)]
+        .View => [("menu.zoomIn", s.shortcut(.ZoomIn), .ZoomIn, true), ("menu.zoomOut", s.shortcut(.ZoomOut), .ZoomOut, true), ("menu.fit", s.shortcut(.Fit), .Fit, true), ("menu.actualSize", s.shortcut(.ActualSize), .ActualSize, true), ("menu.original", s.shortcut(.Original), .Original, true), ("menu.rulers", s.shortcut(.Rulers), .Rulers, true), ("menu.grid", s.shortcut(.Grid), .Grid, true), ("menu.snapToGrid", s.shortcut(.Snap), .Snap, grid.shown)]
     }
     v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Menu(.None))
@@ -99,11 +108,16 @@ fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
                     }
                 }
                 for (key, keys, act, can) in entries {
-                    if act is .UseStyles || act is .CloseProject || act is .Unload { v.col("above-$key", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => rule(mut v, t, "rule", false) } }
+                    if act is .UseStyles || act is .CloseProject || act is .Unload || act is .Rulers { v.col("above-$key", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => rule(mut v, t, "rule", false) } }
                     let enabled = can && (s.settings_at is .None || act is .CloseProject || act is .UseStyles || act is .SaveStyles || act is .Unload)
                     v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: if enabled { .Some(t.hover()) } else { .None }, opacity: if enabled { 1.0 } else { 0.45 } }) }) { mut v =>
                         if enabled { v.on_click(.Act(act)) }
+                        let on = act is .Original && o.canvas.original || act is .Rulers && s.chosen.canvas.rulers || act is .Grid && grid.shown || act is .Snap && grid.snap
                         v.text_box("name", s.words.t(key), .Fill, .Hug, ink(mut v, t.fg, font(12.0)))
+                        if on {
+                            icon(mut v, "on", .Check, 14.0, t.fg)
+                            v.spacer("gap", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
+                        }
                         v.text("keys", keys, ink(mut v, t.muted, font(10.0)))
                     }
                 }
@@ -239,15 +253,20 @@ priv fn translated(layers: Vec<scene.Layer>) -> (u64, u64) {
 priv fn State.canvas(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
     let o: view Project = s.open[0]
-    let typing = o.typing.len() > 0
+    let typing = o.canvas.typing.len() > 0
+    let (nudges, comparing) = (s.chosen.canvas.tool is .Select && o.canvas.selection.len() > 0, s.comparing is .Some(_))
+    let inset: f32 = if s.chosen.canvas.rulers { 28.0 } else { 12.0 }
     v.stack("canvas", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.canvas), clip_children: true }) }) { mut v =>
         if o.page is .Some(_) && ui.ExternalSlot.new(o.slot) is .Some(slot) {
             v.image("page", ui.Size { w: (s.room.width.to_f64() / s.room.scale).to_f32(), h: (s.room.height.to_f64() / s.room.scale).to_f32() }, ui.ImageId.external(slot))
         }
-        v.col("tools", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 12.0, top: 12.0 } }) { mut v =>
+        v.col("tools", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: inset, top: inset } }) { mut v =>
             v.col("card", ui.Box { w: .Fixed { pt: 44.0 }, gap: 4.0, pad: ui.Insets.all(6.0), style: v.style(ui.Style { bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 10.0, shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.12 }) }) { mut v =>
                 for (_, tool, i, key) in TOOLS {
-                    icon_button(mut v, t, key, i, s.words.t(key), 32.0, s.tool == tool, t.muted, .Pick(tool))
+                    // The view's tools apart from the page's.
+                    if tool is .Pan { v.row("line", ui.Box { w: .Fill, h: .Fixed { pt: 9.0 }, align: .Center, justify: .Center }) { mut v => v.rect("rule", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.border) }) }) } }
+                    icon_button(mut v, t, key, i, s.words.t(key), 32.0, s.chosen.canvas.tool == tool, t.muted, .Pick(tool))
+                    if tool is .Rotate { v.on_input { move e => if e.kind is .Down { clicks, .. } && clicks == 2 { .Send(.Upright) } else { .Pass } } }
                 }
             }
         }
@@ -257,13 +276,14 @@ priv fn State.canvas(s: State, mut v: ui.View<Msg>) {
         let (x, y, keys) = (e.x, e.y, mods_of(e.mods))
         match e.kind {
             .Down { button, clicks } => .Send(.Down { x, y, hand: button is .Middle, clicks, keys })
-            .Move => .Send(.Move { x, y })
-            .Up { .. } => .Send(.Up)
-            .Cancel => .Send(.Up)
+            .Move => .Send(.Move { x, y, keys })
+            .Up { .. } => .Send(.Up { x, y, keys })
+            .Cancel => .Send(.Cancel)
+            .Mods => .Send(.Held(keys))
             .Leave => .Send(.Leave)
             .Wheel { dx, dy, .. } => .Send(.Wheel { x, y, dx, dy, keys })
-            .Key { key, .. } => if (if typing { typing_takes(key, e.mods) } else { key is .Space || key is .Escape }) { .Send(.Key { key, keys }) } else { .Pass }
-            .KeyUp { key } => if key is .Space { .Send(.KeyUp(key)) } else { .Pass }
+            .Key { key, .. } => if (if typing { typing_takes(key, e.mods) } else { key is .Space || key is .Escape || nudges && (key is .Left || key is .Right || key is .Up || key is .Down) }) { .Send(.Key { key, keys }) } else { .Pass }
+            .KeyUp { key } => if key is .Space || key is .Char { .. } && comparing { .Send(.KeyUp(key)) } else { .Pass }
             .Text { text } => if typing { .Send(.Text(text)) } else { .Pass }
             .Composing { text, caret } => if typing { .Send(.Composing { text, caret }) } else { .Pass }
             .Blur => .Send(.KeyUp(.Space))
@@ -313,7 +333,7 @@ priv fn State.rows(s: State, mut v: ui.View<Msg>, layers: Vec<scene.Layer>, dept
 priv fn State.layer(s: State, mut v: ui.View<Msg>, layer: scene.Layer, depth: u64, texts: Vec<scene.Id>) {
     let t = s.theme
     let id = layer.head.id
-    let picked = s.open[0].selection.contains(id)
+    let picked = s.open[0].canvas.selection.contains(id)
     let (i, kind): (Icon, str) = match layer.kind() {
         .Group => (.Folder, "group")
         .Image => (.Image, "image")
@@ -357,7 +377,7 @@ priv fn State.status(s: State, mut v: ui.View<Msg>) {
         rule(mut v, t, "rule", false)
         v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
             if o.page is .Some(_) {
-                let percent = (o.view.shown_zoom() * 100.0).to_f32()
+                let percent = (o.canvas.view.shown_zoom() * 100.0).to_f32()
                 let place = ((percent - 10.0) / 790.0).max(0.0).min(1.0)
                 let track = 120.0
                 v.stack("slider", ui.Box { w: .Fixed { pt: track }, h: .Fixed { pt: 16.0 } }) { mut v =>

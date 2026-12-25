@@ -1,0 +1,229 @@
+/// Moving, resizing, turning, skewing and distorting selected layers: the drag, its preview, and the ops it leaves. A move and a
+/// resize snap to the grid, and Shift turns in steps.
+namespace canvas
+
+/// The shortest side a resize leaves, in a layer's own units.
+const MINIMUM: f64 = 1.0
+/// How near a gridline a drag snaps to it, in points, as Photoshop's.
+const SNAP: f64 = 8.0
+/// The angle Shift turns in, as it holds Photoshop's Free Transform and its Rotate View to 15° steps.
+const TURN: f64 = 0.2617993877991494
+
+/// What a drag on selected layers does.
+@derive(Copy, Eq) enum Mode {
+    Move
+    Resize(Handle)
+    Rotate
+    /// A side dragged along itself.
+    Skew(Handle)
+    /// A corner dragged on its own.
+    Distort(Handle)
+    /// A corner dragged along a side, the side's other corner going the mirror way.
+    Perspective(Handle)
+}
+
+/// The pointer's shape while it runs, or over the handle that starts it.
+fn Mode.cursor(m: Mode) -> Cursor {
+    match m {
+        .Move => .Arrow
+        .Resize(h) => h.cursor()
+        .Rotate => .Turn
+        .Skew(h) => if h is .North | .South { .Across } else { .Down }
+        .Distort(_) | .Perspective(_) => .Move
+    }
+}
+/// The history's name for the edit it leaves.
+priv fn Mode.label(m: Mode) -> str {
+    match m { .Move => "move", .Resize(_) => "resize", .Rotate => "rotate", .Skew(_) => "skew", .Distort(_) => "distort", .Perspective(_) => "perspective" }
+}
+
+/// Selected layers dragged, by their body or one's handle, from `start` to `current` on the page: the pointer, or where snapping
+/// or Shift's steps put it.
+struct Transform {
+    mode: Mode
+    start: geom.Point
+    current: geom.Point
+    controls: Vec<Control>
+    /// Their bounds on the page when the drag started, whose sides and middle a move snaps to the grid.
+    bounds: geom.Rect
+    /// What a distort or a perspective does to its one control so far: the last drag that left its corners a quad `onto` takes.
+    shaped: scene.Projection = scene.Projection {}
+    /// The corner a perspective moves the mirror way, once the drag has gone past `reach`: it holds for the rest of the drag.
+    mirror: Option<Handle> = .None
+    /// A handle's reach on the page when the drag started.
+    reach: f64
+    /// What a drag but a resize lifts out of the page: each layer's own drawing beside the control it follows.
+    lifted: Vec<(u64, page.Frame)> = []
+    /// Whether the move copies its layers, as Alt held at its press does: the originals stay where they are.
+    copies: bool = false
+}
+
+fn Transform.new(frame: page.Frame, view: View, mode: Mode, start: geom.Point, move controls: Vec<Control>, copies: bool) -> Transform {
+    let lifted: Vec<(u64, page.Frame)> = []
+    let bounds: Option<geom.Rect> = .None
+    for i in 0..controls.len() {
+        bounds = .Some(if bounds is .Some(all) { all.union(controls[i].bounds) } else { controls[i].bounds })
+        if !(mode is .Resize(_)) && frame.alone(controls[i].layer) is .Some(own) { lifted.push((i, own)) }
+    }
+    Transform { mode, start, current: start, controls, bounds: bounds ?? geom.Rect.of(start, start), reach: view.length(REACH), lifted, copies }
+}
+
+/// The layers the page draws without while the drag draws them.
+fn Transform.taken(t: Transform) -> Vec<scene.Id> { if t.copies { [] } else { [t.controls[i].layer for (i, _) in t.lifted] } }
+
+fn Transform.moved(mut t: Transform, view: View, grid: Grid, to: Sample) {
+    if t.controls.len() == 0 { return }
+    let snap = Snap.of(view, grid, to.keys)
+    t.current = match t.mode {
+        .Move => carried(snap, t.bounds, t.start, to)
+        // A side a resize drags goes where the pointer goes, on the page's axes while the layer's sides run along them.
+        .Resize(_) => if snap is .Some(s) && t.controls[0].upright() { s.point(to.page) } else { to.page }
+        .Rotate => if to.keys.shift { t.controls[0].turned_to_step(t.start, to.page, TURN) } else { to.page }
+        _ => to.page
+    }
+    // Nothing, exactly, back where the drag started: the corners solved again would leave a click rounding error to write.
+    if t.current == t.start { return t.shaped = scene.Projection {} }
+    let by = t.start.to(t.current)
+    let quad = match t.mode {
+        .Distort(corner) => t.controls[0].distorted(corner, by)
+        .Perspective(corner) => {
+            let own = if t.mirror is .None { t.controls[0].mirror(corner, by) } else { t.mirror }
+            let .Some(mirror) = own else { return }
+            if by.length() > t.reach { t.mirror = .Some(mirror) }
+            t.controls[0].in_perspective(corner, mirror, by)
+        }
+        _ => return
+    }
+    if t.controls[0].onto(quad, t.reach) is .Some(shaped) { t.shaped = shaped }
+}
+
+fn Transform.cursor(t: Transform) -> Cursor { if t.copies { .Copy } else { t.mode.cursor() } }
+
+/// What the drag does to `control` so far, in page space; nothing for a resize, which changes its frame instead.
+fn Transform.by(t: Transform, control: Control) -> scene.Projection {
+    match t.mode {
+        .Move => {
+            let by = t.start.to(t.current)
+            scene.Projection.of(geom.Affine.translate(by.x, by.y))
+        }
+        .Rotate => scene.Projection.of(control.turn(t.start, t.current))
+        .Skew(side) => control.skew(side, t.start, t.current)
+        .Distort(_) | .Perspective(_) => t.shaped
+        .Resize(_) => scene.Projection {}
+    }
+}
+
+/// What the drag draws over the page: each layer it lifted, carried along.
+fn Transform.preview(t: Transform, r: page.Renderer, mut out: Vec<page.Part>) { for (i, own) in t.lifted { out.push(.Page(r.carried(own, t.by(t.controls[i])))) } }
+
+/// The controls, where the drag puts them.
+fn Transform.dragged(t: Transform) -> Vec<Control> {
+    [if t.mode is .Resize(h) { c.with_local(c.resize_to(h, t.current, MINIMUM)) } else { c.moved(t.by(c)) } for c in t.controls]
+}
+
+/// The edit the drag leaves, if it changed anything. A copying move duplicates each layer above itself and carries the copy
+/// where the drag went, the copies selected.
+fn Transform.finish(t: Transform, on: scene.Page) -> Vec<Effect> {
+    let ops: Vec<scene.Op> = []
+    let made: Vec<str> = []
+    if t.copies {
+        if t.current == t.start { return [] }
+        for c in t.controls {
+            let label = "$$copy${made.len()}"
+            ops.push(.DuplicateLayer { layer: c.layer.text(), id: label.clone(), index: .None })
+            ops.push(transformed(c, label, t.by(c)))
+            made.push(label)
+        }
+        return [.Edit { label: "duplicate_layers", ops, selects: made }]
+    }
+    for c in t.controls {
+        if t.mode is .Resize(h) {
+            let local = c.resize_to(h, t.current, MINIMUM)
+            if local != c.local && resized(on, c, local) is .Some(op) { ops.push(op) }
+        } else {
+            let by = t.by(c)
+            if by != (scene.Projection {}) { ops.push(transformed(c, c.layer.text(), by)) }
+        }
+    }
+    if ops.len() == 0 { [] } else { [.Edit { label: t.mode.label(), ops, selects: [] }] }
+}
+
+/// The grid's lines a drag snaps to: one every `step` page pixels from the page's top left, caught within `reach`.
+@derive(Copy) struct Snap { step: f64, reach: f64 }
+
+/// While the grid shows and snaps, but not while Ctrl is held, as Photoshop's Move tool lets go of snapping.
+fn Snap.of(view: View, grid: Grid, keys: Keys) -> Option<Snap> {
+    if !grid.shown || !grid.snap || keys.ctrl { return .None }
+    .Some(Snap { step: grid.step()?, reach: view.length(SNAP) })
+}
+/// The least shift on one axis that puts one of `values` on a line within reach; none without one.
+priv fn Snap.by(s: Snap, values: [f64]) -> f64 {
+    let best: Option<f64> = .None
+    for v in values {
+        let shift = (v / s.step).round() * s.step - v
+        if shift.abs() <= s.reach && (best is .None || shift.abs() < (best ?? 0.0).abs()) { best = .Some(shift) }
+    }
+    best ?? 0.0
+}
+/// `at` with each axis on its nearest line within reach.
+fn Snap.point(s: Snap, at: geom.Point) -> geom.Point { geom.Point { x: at.x + s.by([at.x]), y: at.y + s.by([at.y]) } }
+
+/// Where a move of `bounds` pressed at `start` takes `to`: along the nearest axis or diagonal while Shift is held; otherwise the
+/// moved bounds' nearest side or middle on each axis on the grid's lines while it snaps.
+fn carried(snap: Option<Snap>, bounds: geom.Rect, start: geom.Point, to: Sample) -> geom.Point {
+    let by = start.to(to.page)
+    if to.keys.shift { return start.plus(stepped(by)) }
+    let .Some(s) = snap else { return to.page }
+    let mid = bounds.center()
+    to.page.plus(geom.Point { x: s.by([bounds.x0 + by.x, mid.x + by.x, bounds.x1 + by.x]), y: s.by([bounds.y0 + by.y, mid.y + by.y, bounds.y1 + by.y]) })
+}
+/// `by` along the nearest of the axes and the diagonals: an axis within 22.5° of it, a diagonal otherwise, half its two sides
+/// along each.
+priv fn stepped(by: geom.Point) -> geom.Point {
+    let (across, down) = (by.x.abs(), by.y.abs())
+    let tan = 0.41421356237309503
+    if down <= across * tan { return geom.Point { x: by.x, y: 0.0 } }
+    if across <= down * tan { return geom.Point { x: 0.0, y: by.y } }
+    let along = (across + down) / 2.0
+    geom.Point { x: std.f64.copysign(along, by.x), y: std.f64.copysign(along, by.y) }
+}
+
+/// The op that carries `layer`, which `control` is of, along `by`. A picture, which can't turn, moves by whole pixels.
+fn transformed(control: Control, layer: str, by: scene.Projection) -> scene.Op {
+    let own = by
+    if !control.rotates && by.affine() is .Some(m) { own = scene.Projection.of(geom.Affine.translate(m.e.round(), m.f.round())) }
+    .TransformLayer { layer: layer.clone(), by: own }
+}
+
+/// The op that gives `control` the frame `local`, for a resize; `None` for what doesn't resize. Text resizes its frame without
+/// scaling its type, as Photoshop resizes a paragraph's box; an image or a shape is stretched.
+fn resized(on: scene.Page, control: Control, local: geom.Rect) -> Option<scene.Op> {
+    let stretch = geom.Affine.between(control.local, local)
+    let layer = on.layer(control.layer)?
+    let id = control.layer.text()
+    if layer.content is .Image(_) || layer.content is .Shape(_) {
+        return .Some(.TransformLayer { layer: id, by: control.transform.after(scene.Projection.of(stretch)).after(control.transform.inverse()?) })
+    }
+    let (_, text) = lettered(layer)?
+    let frame: scene.Frame = match text.frame {
+        .Box { fit, anchor, .. } => .Box { bounds: scene.Bounds { x: local.x0, y: local.y0, width: local.width(), height: local.height() }, fit, anchor }
+        .Path { path, fit, anchor, inset } => .Path { path: scene.Outline.of(path.path().map(stretch)), fit, anchor, inset }
+        .Point => return .None
+    }
+    .Some(framed(layer, std.json.encode(frame))?)
+}
+
+/// The text a layer draws, and where it lies among the layer's values: a block's source while it has no translation.
+fn lettered(layer: scene.Layer) -> Option<(str, scene.Text)> {
+    match layer.content {
+        .Text(t) => .Some(("", t.get()))
+        .Block(b) => if b.view().translation.get() is .Some(t) { .Some(("translation", t)) } else { .Some(("source", b.view().source.clone())) }
+        _ => .None
+    }
+}
+/// The op that gives the text `layer` draws the frame `frame` patches it with, in JSON.
+fn framed(layer: scene.Layer, frame: str) -> Option<scene.Op> {
+    let (part, _) = lettered(layer)?
+    let own = "{\"frame\":$frame}"
+    .Some(.UpdateLayer { layer: layer.head.id.text(), patch: scene.value_of(if part == "" { own } else { "{\"$part\":$own}" }) })
+}

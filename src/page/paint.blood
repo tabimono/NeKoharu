@@ -10,17 +10,28 @@ struct Painter {
     to_output: geom.Affine
     /// The output pixels that draw.
     clip: geom.Rect
-    /// The text being typed, which its marks draw.
-    typed: Option<scene.Id>
     out: Vec<native.Command> = []
 }
 
-/// What an editor draws over a page.
-pub enum Overlay {
+/// What's drawn, one part over another.
+pub enum Part {
+    /// All of the output.
+    Ground(scene.Rgba)
+    /// A page, from page pixels as the drawing takes them.
+    Page(Frame)
+    /// It only where `clip`, on the page, covers it; `key` names that path among all drawn.
+    Through { frame: Frame, clip: geom.Path, key: str }
+    /// `tint` over `area` of the page, but where `clear` draws.
+    Isolate { area: geom.Rect, tint: scene.Rgba, clear: Option<Frame> }
+    /// Others drawn as one, so where they overlap shows no more than either.
+    Faint { opacity: f32, parts: Vec<Part> }
     /// `rect` through `map`, onto the output's pixels.
     Bar { rect: geom.Rect, map: geom.Affine, color: scene.Rgba }
     /// A text laid out, through `map` onto the output's pixels; `key` names it among all drawn.
     Text { set: Layout, map: scene.Projection, key: scene.Hash }
+    /// A path through `map` onto the output's pixels, filled, and stroked so many of them wide, in dashes of a length and a gap;
+    /// `key` names its shape among all drawn.
+    Line { path: geom.Path, map: scene.Projection, key: str, fill: Option<scene.Rgba>, stroke: Option<(f64, scene.Rgba)>, dash: Option<(f64, f64)> }
 }
 
 /// Whole pixels holding `r`.
@@ -28,31 +39,87 @@ fn expanded(r: geom.Rect) -> geom.Rect { geom.Rect { x0: r.x0.floor(), y0: r.y0.
 
 fn tint(c: scene.Rgba) -> [f32; 4] { [c.r * c.a, c.g * c.a, c.b * c.a, c.a] }
 
-/// Draws `frame` through `to_output`, from page pixels to output pixels, onto the output `slot` of `width`×`height` pixels,
-/// over `ground`, without the text of `typed`, a text layer or a block, and with `marks` over it.
-pub fn Renderer.draw(mut r: Renderer, frame: Frame, to_output: geom.Affine, slot: u32, width: u32, height: u32, ground: scene.Rgba, typed: Option<scene.Id>, marks: Vec<Overlay>) needs { native.C } fails { native.Failed } {
+fn Painter.bar(mut p: Painter, rect: geom.Rect, map: geom.Affine, color: scene.Rgba) {
+    let over = expanded(map.map_rect(rect)).intersect(p.clip)
+    if !over.is_empty() && map.determinant() != 0.0 { p.out.push(native.Command { op: .Bar, rect: over, map: map.inverse(), inner: rect, color: tint(color) }) }
+}
+
+/// Draws `parts`, a page's through `to_output`, from page pixels to output pixels, onto the output `slot` of `width`×`height`
+/// pixels.
+pub fn Renderer.draw(mut r: Renderer, to_output: geom.Affine, slot: u32, width: u32, height: u32, parts: Vec<Part>) needs { native.C } fails { native.Failed } {
     r.clock += 1
-    let whole = geom.Rect { x0: 0.0, y0: 0.0, x1: width.to_f64(), y1: height.to_f64() }
-    let on = geom.Rect.sized(0.0, 0.0, frame.size.width.to_f64(), frame.size.height.to_f64())
-    let p = Painter { to_output, clip: expanded(to_output.map_rect(on)).intersect(whole), typed }
-    if ground.a > 0.0 { p.out.push(native.Command { op: .Fill, rect: whole, color: tint(ground) }) }
-    if !p.clip.is_empty() { r.nodes(mut p, frame.nodes)? }
-    p.clip = whole
-    for m in marks {
-        match m {
-            .Bar { rect, map, color } => {
-                let over = expanded(map.map_rect(rect)).intersect(whole)
-                if !over.is_empty() && map.determinant() != 0.0 { p.out.push(native.Command { op: .Bar, rect: over, map: map.inverse(), inner: rect, color: tint(color) }) }
-            }
-            .Text { set, map, key } => r.lettering(mut p, key, set, map)?
-        }
-    }
+    let p = Painter { to_output, clip: geom.Rect { x0: 0.0, y0: 0.0, x1: width.to_f64(), y1: height.to_f64() } }
+    r.parts(mut p, parts)?
     if !r.gpu.draw(slot, width, height, p.out) { fail native.Failed { code: 1, message: "a page has too many layers inside each other" } }
     // Coverage the last draws didn't use is of another scale or an older text.
     for key in r.covers.keys() {
         if r.covers.get_cloned(key) is .Some(d) && d.used + 2 < r.clock {
             if d.texture is .Some(t) { t.drop() }
             let _ = r.covers.remove(key)
+        }
+    }
+}
+
+priv fn Renderer.parts(mut r: Renderer, mut p: Painter, parts: Vec<Part>) needs { native.C } fails { native.Failed } {
+    for m in parts {
+        match m {
+            .Ground(color) => p.out.push(native.Command { op: .Fill, rect: p.clip, color: tint(color) })
+            .Page(frame) => r.nodes(mut p, frame.nodes)?
+            .Through { frame, clip, key } => {
+                let map = affine(p.to_output)
+                let rect = expanded(p.to_output.map_rect(clip.bounds())).intersect(p.clip)
+                if rect.is_empty() { continue }
+                p.out.push(native.Command { op: .Push, rect })
+                r.nodes(mut p, frame.nodes)?
+                p.out.push(native.Command { op: .Push, rect })
+                r.line(mut p, clip, map, key, .Some(scene.Rgba { r: 1.0, g: 1.0, b: 1.0 }), .None, .None)
+                p.out.push(native.Command { op: .Pop, rect, compose: 1 })
+                p.out.push(native.Command { op: .Pop, rect })
+            }
+            .Isolate { area, tint: over, clear } => {
+                let rect = expanded(p.to_output.map_rect(area)).intersect(p.clip)
+                if rect.is_empty() { continue }
+                p.out.push(native.Command { op: .Push, rect })
+                p.bar(area, p.to_output, over)
+                if clear is .Some(frame) {
+                    p.out.push(native.Command { op: .Push, rect })
+                    r.nodes(mut p, frame.nodes)?
+                    p.out.push(native.Command { op: .Pop, rect, compose: 2 })
+                }
+                p.out.push(native.Command { op: .Pop, rect })
+            }
+            .Faint { opacity, parts: own } => {
+                p.out.push(native.Command { op: .Push, rect: p.clip })
+                r.parts(mut p, own)?
+                p.out.push(native.Command { op: .Pop, rect: p.clip, opacity })
+            }
+            .Bar { rect, map, color } => p.bar(rect, map, color)
+            .Text { set, map, key } => r.lettering(mut p, key, set, map)?
+            .Line { path, map, key, fill, stroke, dash } => r.line(mut p, path, map, key, fill, stroke, dash)
+        }
+    }
+}
+
+priv fn Renderer.line(mut r: Renderer, mut p: Painter, path: geom.Path, map: scene.Projection, name: str, fill: Option<scene.Rgba>, stroke: Option<(f64, scene.Rgba)>, dash: Option<(f64, f64)>) needs { native.C } {
+    let bounds = path.bounds()
+    let wide = if stroke is .Some((w, _)) { w } else { 0.0 }
+    let around = 2.0 * wide / largest_scale(map, bounds).max(1e-9)
+    let .Some(place) = placed(p, scene.Hash.of(name), map, bounds.inflate(around, around)) else { return }
+    if fill is .Some(color) {
+        let key = scene.Hash.of("${place.key} fill")
+        if !r.cover(mut p, place, key, color) {
+            r.uncovered(place, key, [(through(path.flatten(STRAY / place.scale), place.map) ?? [], false)])
+            let _ = r.cover(mut p, place, key, color)
+        }
+    }
+    if stroke is .Some((width, color)) {
+        let gap = if dash is .Some((on, off)) { "$on $off" } else { "" }
+        let key = scene.Hash.of("${place.key} stroke $width $gap")
+        if !r.cover(mut p, place, key, color) {
+            let lines = through(path.flatten(STRAY / place.scale), place.map) ?? []
+            if dash is .Some((on, off)) { lines = geom.dashed(lines, on, off) }
+            r.uncovered(place, key, [(geom.stroked(lines, width / 2.0, false, STRAY), false)])
+            let _ = r.cover(mut p, place, key, color)
         }
     }
 }
@@ -65,7 +132,7 @@ pub fn Renderer.show(r: Renderer, slot: u32, host: u64, external: u64) -> bool n
 priv fn Renderer.nodes(mut r: Renderer, mut p: Painter, nodes: Vec<Node>) needs { native.C } fails { native.Failed } { for node in nodes { r.paint(mut p, node)? } }
 
 priv fn Renderer.paint(mut r: Renderer, mut p: Painter, node: Node) needs { native.C } fails { native.Failed } {
-    if !node.visible || node.letters is .Some(id) && p.typed == .Some(id) { return }
+    if !node.visible { return }
     let whole = node.opacity >= 1.0
     for m in node.masks { whole = whole && !m.visible }
     let through = node.group && node.blend is .PassThrough
@@ -101,6 +168,7 @@ priv fn Renderer.paint(mut r: Renderer, mut p: Painter, node: Node) needs { nati
 /// What `node` draws itself, or its children.
 priv fn Renderer.own(mut r: Renderer, mut p: Painter, node: Node) needs { native.C } fails { native.Failed } {
     if node.group { r.nodes(mut p, node.children)? } else if node.content is .Some(d) { r.content(mut p, d)? }
+    if node.covers is .Some(area) { p.bar(area, p.to_output, scene.Rgba { r: 1.0, g: 1.0, b: 1.0 }) }
 }
 
 /// Whether `node` draws onto what's under it with normal blending alone, its children included.

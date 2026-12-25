@@ -1,57 +1,278 @@
-/// The canvas's own drawing over the page. Lines keep their width on screen at any zoom.
+/// The canvas's own drawing over the page. Lines and handles keep their size on screen at any zoom.
 namespace canvas
 
-/// An overflow mark's side, in points.
+/// A handle's side, an anchor's, and an overflow mark's, in points.
+const HANDLE: f64 = 6.0
+const ANCHOR: f64 = 5.0
 const OVERFLOW: f64 = 10.0
+/// How close the lines of one of the grid's levels may come, in points, before it isn't drawn, so the grid never washes the
+/// page grey.
+const DENSEST: f64 = 8.0
+/// The least distance between a ruler's numbers, and their height, in points.
+const LABELLED: f64 = 50.0
+const NUMBER: f64 = 9.0
+/// How many ruler numbers stay laid out before they're laid out afresh.
+const KEPT: u64 = 512
 
 const WHITE: scene.Rgba = scene.Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+const BLACK: scene.Rgba = scene.Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+/// A grey that shows on a page in either theme.
+const GREY: scene.Rgba = scene.Rgba { r: 0.5019608, g: 0.5019608, b: 0.5019608, a: 1.0 }
 
-/// A line `width` output pixels wide between two of them, its ends square.
-priv fn line(a: geom.Point, b: geom.Point, width: f64, color: scene.Rgba) -> page.Overlay {
-    let along = a.to(b)
-    let map = geom.Affine.translate(a.x, a.y).after(geom.Affine.rotate(along.y.atan2(along.x)))
+/// What the canvas's marks are drawn with: the page's way to the output, a point there, and the colours.
+@derive(Copy) struct Pen { map: geom.Affine, scale: f64, thin: f64, color: scene.Rgba }
+
+/// A line is as thin as a point allows, on whole pixels.
+fn thinnest(scale: f64) -> f64 { scale.round().max(1.0) }
+fn Pen.of(view: View, colors: Colors) -> Pen { Pen { map: view.to_output(), scale: view.scale, thin: thinnest(view.scale), color: colors.selection } }
+
+fn faint(c: scene.Rgba, by: f32) -> scene.Rgba { scene.Rgba { a: c.a * by, ..c } }
+
+/// A line `width` output pixels wide between two of them, its ends square; one along the output's rows or columns covers whole
+/// ones.
+priv fn line(a: geom.Point, b: geom.Point, width: f64, color: scene.Rgba) -> page.Part {
+    let (from, to) = (a, b)
+    if (a.x - b.x).abs() < 0.001 || (a.y - b.y).abs() < 0.001 {
+        from = sharp(a, width)
+        to = sharp(b, width)
+    }
+    let along = from.to(to)
+    let map = geom.Affine.translate(from.x, from.y).after(geom.Affine.rotate(along.y.atan2(along.x)))
     let half = width * 0.5
     .Bar { rect: geom.Rect { x0: 0.0 - half, y0: 0.0 - half, x1: along.length() + half, y1: half }, map, color }
 }
-
 /// Where a line of `width` pixels through `at` covers whole ones.
 priv fn sharp(at: geom.Point, width: f64) -> geom.Point {
     let half = width * 0.5
     geom.Point { x: (at.x - half).round() + half, y: (at.y - half).round() + half }
 }
 
-/// `box`'s edge through `map`, onto the output's pixels.
-pub fn outlined(box: geom.Rect, map: scene.Projection, width: f64, color: scene.Rgba, mut out: Vec<page.Overlay>) {
-    let c = box.corners()
-    for i in 0..4 {
-        let .Some(a) = map.map(c[i]) else { continue }
-        let .Some(b) = map.map(c[if i == 3 { 0 } else { i + 1 }]) else { continue }
-        out.push(line(sharp(a, width), sharp(b, width), width, color))
+/// The polygon `ring` through `map`, outlined.
+priv fn ringed(ring: Vec<geom.Point>, map: geom.Affine, width: f64, color: scene.Rgba, mut out: Vec<page.Part>) {
+    for i in 0..ring.len() { out.push(line(map.map(ring[i]), map.map(ring[(i + 1) % ring.len()]), width, color)) }
+}
+/// A page path outlined.
+fn Pen.outline(p: Pen, path: geom.Path, mut out: Vec<page.Part>) {
+    out.push(.Line { path: path.clone(), map: scene.Projection.of(p.map), key: path.to_svg(), fill: .None, stroke: .Some((p.scale, p.color)), dash: .None })
+}
+fn Pen.control(p: Pen, on: Control, mut out: Vec<page.Part>) { ringed(on.outline, p.map, p.thin, p.color, mut out) }
+
+/// A square `side` points wide around `at` in the output.
+priv fn Pen.square(p: Pen, at: geom.Point, side: f64, fill: scene.Rgba, edge: scene.Rgba, mut out: Vec<page.Part>) {
+    let (half, own) = ((side * p.scale * 0.5).round(), sharp(at, p.thin))
+    let box = geom.Rect { x0: own.x - half, y0: own.y - half, x1: own.x + half, y1: own.y + half }
+    out.push(.Bar { rect: box, map: geom.Affine {}, color: fill })
+    ringed(box.corners().to_vec(), geom.Affine {}, p.thin, edge, mut out)
+}
+
+/// When `on`'s text runs past its frame, Photoshop's overflow mark, a plus in a hollow square, on the frame's top left corner.
+fn Pen.overflow(p: Pen, on: Control, mut out: Vec<page.Part>) {
+    if on.overflows { p.overflow_at(p.map.map(on.corners()[0]), mut out) }
+}
+fn Pen.overflow_at(p: Pen, at: geom.Point, mut out: Vec<page.Part>) {
+    p.square(at, OVERFLOW, WHITE, p.color, mut out)
+    let (own, arm) = (sharp(at, p.thin), OVERFLOW * p.scale * 0.3)
+    out.push(line(geom.Point { x: own.x - arm, y: own.y }, geom.Point { x: own.x + arm, y: own.y }, p.thin, p.color))
+    out.push(line(geom.Point { x: own.x, y: own.y - arm }, geom.Point { x: own.x, y: own.y + arm }, p.thin, p.color))
+}
+
+/// The corners of a control resizing by them, and the rotate handle on its stem; one resizing by its edges catches them along
+/// its sides, which draw nothing more.
+fn Pen.handles(p: Pen, on: Control, view: View, mut out: Vec<page.Part>) {
+    for h in on.handles() {
+        let at = p.map.map(on.handle_point(h, view))
+        if h is .Rotate { out.push(line(p.map.map(on.handle_point(.North, view)), at, p.thin, p.color)) } else if h.corner() is .None && on.resize != .All { continue }
+        p.square(at, HANDLE, p.color, WHITE, mut out)
     }
 }
 
-/// Photoshop's overflow mark, a plus in a hollow square, on a frame's corner at `at`.
-pub fn overflow(at: geom.Point, scale: f64, color: scene.Rgba, mut out: Vec<page.Overlay>) {
-    let half = (OVERFLOW * scale * 0.5).round()
-    let own = sharp(at, scale)
-    let box = geom.Rect { x0: own.x - half, y0: own.y - half, x1: own.x + half, y1: own.y + half }
-    out.push(.Bar { rect: box, map: geom.Affine {}, color: WHITE })
-    outlined(box, scene.Projection {}, scale, color, mut out)
-    let arm = half * 0.6
-    out.push(line(geom.Point { x: own.x - arm, y: own.y }, geom.Point { x: own.x + arm, y: own.y }, scale, color))
-    out.push(line(geom.Point { x: own.x, y: own.y - arm }, geom.Point { x: own.x, y: own.y + arm }, scale, color))
+/// A selection rectangle over the page, turned with the view.
+fn Pen.marquee(p: Pen, rect: geom.Rect, mut out: Vec<page.Part>) {
+    out.push(.Bar { rect, map: p.map, color: faint(p.color, 0.1) })
+    ringed(rect.corners().to_vec(), p.map, p.thin, p.color, mut out)
 }
 
-priv fn faint(c: scene.Rgba, by: f32) -> scene.Rgba { scene.Rgba { a: c.a * by, ..c } }
+/// Photoshop's grid over the page: a hairline every subdivision, fainter but at a gridline. A level whose lines would come
+/// closer than `DENSEST` isn't drawn.
+fn gridded(view: View, grid: Grid, mut out: Vec<page.Part>) {
+    let .Some(step) = grid.step() else { return }
+    // Laid out on the page's axes before the view's turn, which turns them as it does the page.
+    let (camera, turning, width) = (view.camera(), view.turning(), thinnest(view.scale))
+    let all = geom.Rect.sized(0.0, 0.0, view.page.width.to_f64(), view.page.height.to_f64())
+    let shown = camera.map_rect(all).intersect(turning.inverse().map_rect(geom.Rect.sized(0.0, 0.0, view.width, view.height)))
+    let densest = DENSEST * view.scale
+    if shown.is_empty() || step * grid.subdivisions.to_f64() * camera.a < densest { return }
+    let (gridlines, between): (Vec<page.Part>, Vec<page.Part>) = ([], [])
+    let every = grid.subdivisions.to_i64()
+    for (at, x) in lines(shown.x0, shown.x1, camera.e, camera.a, step, width) {
+        let bar: page.Part = .Bar { rect: geom.Rect { x0: x, y0: shown.y0, x1: x + width, y1: shown.y1 }, map: turning, color: GREY }
+        if at % every == 0 { gridlines.push(bar) } else { between.push(bar) }
+    }
+    for (at, y) in lines(shown.y0, shown.y1, camera.f, camera.a, step, width) {
+        let bar: page.Part = .Bar { rect: geom.Rect { x0: shown.x0, y0: y, x1: shown.x1, y1: y + width }, map: turning, color: GREY }
+        if at % every == 0 { gridlines.push(bar) } else { between.push(bar) }
+    }
+    if step * camera.a >= densest { out.push(.Faint { opacity: 0.2509804, parts: between }) }
+    out.push(.Faint { opacity: 0.5019608, parts: gridlines })
+}
 
-/// What typing shows, through `to_output`: the selection under the glyphs, the text, its frame, the input method's
-/// composition underlined where a tenth of the line is left, and the caret while it `blinks` on.
-pub fn Typing.marks(t: Typing, to_output: geom.Affine, scale: f64, color: scene.Rgba, blinks: bool) -> Vec<page.Overlay> {
-    let out: Vec<page.Overlay> = []
-    let map = scene.Projection.of(to_output).after(t.base.transform)
-    for box in t.highlight() { filled(box, map, faint(color, 0.3), mut out) }
+/// The lines `step` page pixels apart on one of the output's axes, from `from` to `to` on it, where the page's corner is at
+/// `offset` and a page pixel takes `zoom` of its own: each one's number from that corner, and where a hairline on it starts.
+priv fn lines(from: f64, to: f64, offset: f64, zoom: f64, step: f64, width: f64) -> Vec<(i64, f64)> {
+    let first = ((from - offset) / (zoom * step)).ceil().to_i64()
+    let last = ((to - offset) / (zoom * step)).floor().to_i64()
+    [(at, crisp(at.to_f64() * step * zoom + offset, width)) for at in first..last + 1]
+}
+/// Where a hairline centred on `at` starts, on a whole pixel.
+priv fn crisp(at: f64, width: f64) -> f64 { (at - width * 0.5).round() }
+
+/// The least of 1, 2, or 5 × 10ⁿ whole page pixels at least `least` long.
+fn numbered(least: f64) -> f64 {
+    let power = 1.0f64
+    while power * 10.0 <= least { power *= 10.0 }
+    for digit in [1.0f64, 2.0, 5.0] { if digit * power >= least { return digit * power } }
+    10.0 * power
+}
+
+/// `text` at `size` and `weight`, as the canvas letters its own marks.
+fn labelled(mut lib: page.Library, text: str, size: f64, weight: u16, fill: scene.Rgba) -> Option<page.Layout> needs { native.C } fails { native.Failed } {
+    let chars = scene.CharStyle { family: .Some("Arial"), size: .Some(size), weight: .Some(weight), fill: .Some(fill) }
+    page.layout(mut lib, scene.Meta {}, scene.Text { content: scene.RichText.plain(text), style: scene.TextStyle { chars } })?
+}
+
+/// Photoshop's rulers along the canvas's top and left, in page pixels from the page's top left. A number stands at the least
+/// step of 1, 2, or 5 × 10ⁿ that puts numbers `LABELLED` apart, with ten ticks to a step, the middle one longer. The left
+/// ruler's numbers read up it. A marker on each follows the pointer. The view's turn leaves them be.
+priv fn Canvas.ruled(mut c: Canvas, mut lib: page.Library, colors: Colors, mut out: Vec<page.Part>) needs { native.C } fails { native.Failed } {
+    let v = c.view
+    let (breadth, width, flat) = (v.ruler(), thinnest(v.scale), geom.Affine {})
+    let (corner, end) = (0.0f64, breadth - width)
+    out.push(.Bar { rect: geom.Rect { x0: corner, y0: corner, x1: v.width, y1: breadth }, map: flat, color: colors.ruler })
+    out.push(.Bar { rect: geom.Rect { x0: corner, y0: breadth, x1: breadth, y1: v.height }, map: flat, color: colors.ruler })
+    out.push(.Faint { opacity: 0.3, parts: [
+        .Bar { rect: geom.Rect { x0: corner, y0: end, x1: v.width, y1: breadth }, map: flat, color: colors.ink },
+        .Bar { rect: geom.Rect { x0: end, y0: corner, x1: breadth, y1: v.height }, map: flat, color: colors.ink },
+    ] })
+    let step = numbered(LABELLED * v.scale / v.zoom)
+    if c.marks.len() > KEPT || c.inked != .Some(colors.ink) {
+        c.marks = Map.new()
+        c.inked = .Some(colors.ink)
+    }
+    for up in [false, true] {
+        for (at, x) in lines(breadth, if up { v.height } else { v.width }, if up { v.y } else { v.x }, v.zoom, step / 10.0, width) {
+            if x < breadth { continue }
+            let tenth = (at % 10 + 10) % 10
+            let long = if tenth == 0 { breadth } else if tenth == 5 { breadth * 0.5 } else { breadth * 0.25 }
+            out.push(.Bar { rect: if up { geom.Rect { x0: breadth - long, y0: x, x1: breadth, y1: x + width } } else { geom.Rect { x0: x, y0: breadth - long, x1: x + width, y1: breadth } }, map: flat, color: colors.ink })
+            if tenth != 0 { continue }
+            let value = at / 10 * step.to_i64()
+            let set = c.marks.get_cloned(value) ?? {
+                let .Some(made) = labelled(mut lib, "$value", NUMBER, 400, colors.ink)? else { continue }
+                let _ = c.marks.replace(value, made.clone())
+                made
+            }
+            // A point off the ruler's edge, and two past its tick.
+            let (text, k) = (set.bounds, geom.Affine.scale(v.scale, v.scale))
+            let place = if up {
+                geom.Affine.translate(v.scale * (1.0 - text.y0), x + v.scale * (2.0 + text.x1)).after(k).after(geom.Affine.rotate(0.0 - std.f64.PI / 2.0))
+            } else { geom.Affine.translate(x + v.scale * (2.0 - text.x0), v.scale * (1.0 - text.y0)).after(k) }
+            out.push(.Text { set, map: scene.Projection.of(place), key: scene.Hash.of("ruler $value ${std.json.encode(colors.ink)}") })
+        }
+    }
+    let .Some(at) = c.pointer else { return }
+    let (x, y) = (crisp(at.screen.x, width), crisp(at.screen.y, width))
+    if x >= breadth { out.push(.Bar { rect: geom.Rect { x0: x, y0: corner, x1: x + width, y1: breadth }, map: flat, color: colors.selection }) }
+    if y >= breadth { out.push(.Bar { rect: geom.Rect { x0: corner, y0: y, x1: breadth, y1: y + width }, map: flat, color: colors.selection }) }
+}
+
+/// Everything a drawing reads, but the page itself: two alike draw the same.
+@derive(Eq) pub struct Look {
+    page: scene.Id
+    revision: u64
+    view: View
+    with: Settings
+    colors: Colors
+    original: bool
+    selection: Vec<scene.Id>
+    hover: Option<scene.Id>
+    step: u64
+    typed: Option<(scene.Id, u64)>
+    blinks: bool
+    pointer: Option<geom.Point>
+}
+
+pub fn Canvas.look(c: Canvas, with: Settings, colors: Colors, blinks: bool) -> Look {
+    Look {
+        page: c.frame[0].page, revision: c.frame[0].revision, view: c.view, with, colors, original: c.original, selection: c.selection.clone()
+        hover: c.hover, step: c.step, typed: if c.typing.len() > 0 { .Some((c.typing[0].layer, c.typing[0].version)) } else { .None }, blinks
+        pointer: if c.pointer is .Some(at) && c.view.rulers { .Some(at.screen) } else { .None }
+    }
+}
+
+/// What the canvas draws, bottom first: the workspace, the page, the grid, what the gesture previews, the selection's outlines
+/// and handles, following a drag, the hover, the text typed into, and over everything the rulers.
+pub fn Canvas.parts(mut c: Canvas, mut r: page.Renderer, with: Settings, colors: Colors, blinks: bool) -> Vec<page.Part> needs { native.C } fails { native.Failed } {
+    let (pen, frame) = (Pen.of(c.view, colors), c.frame[0].clone())
+    let whole = geom.Rect.sized(0.0, 0.0, frame.size.width.to_f64(), frame.size.height.to_f64())
+    let typed: Option<scene.Id> = if c.typing.len() > 0 { .Some(c.typing[0].layer) } else { .None }
+    let shown = frame.clone()
+    let (dragged, preview): (Vec<Control>, Vec<page.Part>) = ([], [])
+    match c.gesture {
+        .Transform(t) => {
+            shown = frame.without(t.taken())
+            dragged = t.dragged()
+            t.preview(r, mut preview)
+        }
+        .Marquee { start, current, .. } => pen.marquee(geom.Rect.of(start, current), mut preview)
+        _ => ()
+    }
+    if typed is .Some(id) { shown = frame.without([id]) }
+    if c.original && frame.scan() is .Some(scan) { shown = scan }
+    let out: Vec<page.Part> = [.Ground(colors.workspace), .Bar { rect: whole, map: pen.map, color: WHITE }, .Page(shown)]
+    if c.typing.len() > 0 { c.typing[0].text(pen, mut out) }
+    if with.grid.shown { gridded(c.view, with.grid, mut out) }
+    // A selected clean-up or mask is seen on its own in place of its bounds: a mask as Photoshop's rubylith, half red over what
+    // it hides, and a clean-up with the rest of the page greyed out.
+    let isolated: Option<scene.Id> = .None
+    if c.single() is .Some(id) {
+        for (piece, cleanup) in c.pieces {
+            if piece != id { continue }
+            isolated = .Some(id)
+            out.push(if cleanup is .Some(under) { .Isolate { area: whole, tint: scene.Rgba { r: 1.0, g: 0.0, b: 0.0, a: 0.5019608 }, clear: frame.cover(under) } } else { .Isolate { area: whole, tint: faint(GREY, 0.6), clear: frame.alone(id) } })
+        }
+    }
+    out.append_move(preview)
+    let selected = [id for id in c.selection if isolated != .Some(id) && typed != .Some(id)]
+    for (id, path) in c.outlines { if selected.contains(id) { pen.outline(path, mut out) } }
+    let marked: Vec<Control> = []
+    let picked: u64 = 0
+    for on in c.controls {
+        if !selected.contains(on.layer) { continue }
+        let own = on.clone()
+        for d in dragged { if d.layer == on.layer { own = d.clone() } }
+        marked.push(own)
+        picked += 1
+    }
+    if c.hover is .Some(id) && !c.selection.contains(id) && c.control(id) is .Some(on) { marked.push(on) }
+    for on in marked { pen.control(on, mut out) }
+    if picked == 1 { pen.handles(marked[0], c.view, mut out) }
+    for on in marked { pen.overflow(on, mut out) }
+    if c.typing.len() > 0 { c.typing[0].marks(pen, blinks, mut out) }
+    if c.view.rulers { c.ruled(mut r.library, colors, mut out)? }
+    out
+}
+
+/// The text as typed, over its selection.
+priv fn Typing.text(t: Typing, p: Pen, mut out: Vec<page.Part>) {
+    let map = scene.Projection.of(p.map).after(t.base.transform)
+    for box in t.highlight() { filled(box, map, faint(p.color, 0.3), mut out) }
     if !t.lettering.empty { out.push(.Text { set: t.lettering.layout.clone(), map, key: t.key }) }
-    outlined(t.lettering.layout.frame, map, scale, color, mut out)
+}
+/// Its frame, the input method's composition underlined where a tenth of the line is left, and the caret while it `blinks` on.
+priv fn Typing.marks(t: Typing, p: Pen, blinks: bool, mut out: Vec<page.Part>) {
+    let map = scene.Projection.of(p.map).after(t.base.transform)
+    let c = t.lettering.layout.frame.corners()
+    for i in 0..4 { if map.map(c[i]) is .Some(a) && map.map(c[(i + 1) % 4]) is .Some(b) { out.push(line(a, b, p.thin, p.color)) } }
     for box in t.composing() {
         let (a, b) = if t.vertical() {
             let x = box.x1 - box.width() * 0.1
@@ -60,17 +281,16 @@ pub fn Typing.marks(t: Typing, to_output: geom.Affine, scale: f64, color: scene.
             let y = box.y1 - box.height() * 0.1
             (geom.Point { x: box.x0, y }, geom.Point { x: box.x1, y })
         }
-        if map.map(a) is .Some(p) && map.map(b) is .Some(q) { out.push(line(p, q, scale, color)) }
+        if map.map(a) is .Some(p0) && map.map(b) is .Some(p1) { out.push(line(p0, p1, p.thin, p.color)) }
     }
     if blinks {
         let (a, b) = t.caret()
-        if map.map(a) is .Some(p) && map.map(b) is .Some(q) { out.push(line(sharp(p, scale), sharp(q, scale), scale, color)) }
+        if map.map(a) is .Some(p0) && map.map(b) is .Some(p1) { out.push(line(p0, p1, p.thin, p.color)) }
     }
-    out
 }
 
 /// `box` through `map`: under a perspective, in strips that each nearly keep their shape.
-priv fn filled(box: geom.Rect, map: scene.Projection, color: scene.Rgba, mut out: Vec<page.Overlay>) {
+priv fn filled(box: geom.Rect, map: scene.Projection, color: scene.Rgba, mut out: Vec<page.Part>) {
     if map.affine() is .Some(m) { return out.push(.Bar { rect: box, map: m, color }) }
     let n: u64 = 24
     for i in 0..n {

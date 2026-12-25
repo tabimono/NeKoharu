@@ -16,6 +16,24 @@ pub fn Path.rect(r: Rect) -> Path {
     Path { els: [.Move(c[0]), .Line(c[1]), .Line(c[2]), .Line(c[3]), .Close] }
 }
 
+/// A circle of `radius` about `at`, of four curves.
+pub fn Path.circle(at: Point, radius: f64) -> Path {
+    let out = Path { els: [.Move(Point { x: at.x + radius, y: at.y })] }
+    out.arc(at, radius, 0.0, 2.0 * std.f64.PI)
+    out.els.push(.Close)
+    out
+}
+/// Goes on around `at`, `radius` away, by `sweep` radians from the angle `start`.
+pub fn Path.arc(mut p: Path, at: Point, radius: f64, start: f64, sweep: f64) {
+    let parts = (sweep.abs() / (std.f64.PI / 2.0) - 0.000000001).ceil().max(1.0)
+    let step = sweep / parts
+    let arm = 4.0 / 3.0 * (step / 4.0).tan() * radius
+    for i in 0..parts.to_u64() {
+        let (a, b) = (start + step * i.to_f64(), start + step * (i + 1).to_f64())
+        let (from, to) = (Point { x: at.x + radius * a.cos(), y: at.y + radius * a.sin() }, Point { x: at.x + radius * b.cos(), y: at.y + radius * b.sin() })
+        p.els.push(.Cubic(Point { x: from.x - arm * a.sin(), y: from.y + arm * a.cos() }, Point { x: to.x + arm * b.sin(), y: to.y - arm * b.cos() }, to))
+    }
+}
 pub fn Path.map(p: Path, m: Affine) -> Path {
     Path { els: [match el {
         .Move(a) => .Move(m.map(a))
@@ -391,6 +409,34 @@ pub fn stroked(lines: Vec<Vec<Point>>, radius: f64, round: bool, tolerance: f64)
             wedge.push(b.plus(to))
             out.push(wedge)
         }
+    }
+    out
+}
+
+/// `lines` cut into dashes `on` long with `off` between them, each line starting with one.
+pub fn dashed(lines: Vec<Vec<Point>>, on: f64, off: f64) -> Vec<Vec<Point>> {
+    let out: Vec<Vec<Point>> = []
+    for line in lines {
+        if line.len() < 2 { continue }
+        let (left, drawing) = (on, true)
+        let dash: Vec<Point> = [line[0]]
+        for i in 1..line.len() {
+            let (at, to) = (line[i - 1], line[i])
+            let rest = at.to(to).length()
+            while rest > left {
+                at = at.lerp(to, left / rest)
+                rest -= left
+                if drawing {
+                    dash.push(at)
+                    out.push(std.mem.replace(mut dash, []))
+                } else { dash = [at] }
+                drawing = !drawing
+                left = if drawing { on } else { off }
+            }
+            left -= rest
+            if drawing { dash.push(to) }
+        }
+        if drawing && dash.len() > 1 { out.push(move dash) }
     }
     out
 }

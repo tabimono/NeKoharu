@@ -1,13 +1,10 @@
 /// What the window shows, and what each thing done in it changes.
 namespace app
 
-@derive(Copy, Eq) enum Tool { Select, Text, Hand }
 @derive(Copy, Eq) enum Menu { File, Import, Edit, View }
 
 /// What a menu's entry, or its keys, does.
-@derive(Copy, Eq) enum Act { CloseProject, Paste, Undo, Redo, Unload, UseStyles, SaveStyles, SelectAll, Deselect, ZoomIn, ZoomOut, Fit, ActualSize }
-
-@derive(Copy) struct Keys { shift: bool, ctrl: bool, alt: bool, logo: bool }
+@derive(Copy, Eq) enum Act { CloseProject, Paste, Undo, Redo, Unload, UseStyles, SaveStyles, SelectAll, Delete, ZoomIn, ZoomOut, Fit, ActualSize, Original, Rulers, Grid, Snap }
 
 enum Msg {
     Named(str)
@@ -18,7 +15,9 @@ enum Msg {
     Failed(str)
     Menu(Option<Menu>)
     Act(Act)
-    Pick(Tool)
+    Pick(canvas.Tool)
+    /// The view upright again.
+    Upright
     /// The page at this place in the rail: alone, added to those chosen or taken out of them, or with all up to it.
     Page { index: u64, add: bool, range: bool }
     /// The menu of what to do with a page, or with every chosen one, at a point of the window.
@@ -93,12 +92,14 @@ enum Msg {
     Show(scene.Id)
     Zoom(f32)
     /// On the canvas, in points from its corner.
-    Down { x: f32, y: f32, hand: bool, clicks: u32, keys: Keys }
-    Move { x: f32, y: f32 }
-    Up
+    Down { x: f32, y: f32, hand: bool, clicks: u32, keys: canvas.Keys }
+    Move { x: f32, y: f32, keys: canvas.Keys }
+    Up { x: f32, y: f32, keys: canvas.Keys }
+    Cancel
+    Held(canvas.Keys)
     Leave
-    Wheel { x: f32, y: f32, dx: f32, dy: f32, keys: Keys }
-    Key { key: ui.KeyIn, keys: Keys }
+    Wheel { x: f32, y: f32, dx: f32, dy: f32, keys: canvas.Keys }
+    Key { key: ui.KeyIn, keys: canvas.Keys }
     KeyUp(ui.KeyIn)
     Text(str)
     Composing { text: str, caret: u64 }
@@ -106,17 +107,11 @@ enum Msg {
     Thumb
 }
 
-/// What a press on the canvas does until it lifts.
-@derive(Copy, Eq) enum Drag { None, Pan { x: f32, y: f32 }, Select }
-
 /// A page's picture in the rail, in the window's own memory.
 @derive(Copy) struct Thumb { image: ui.ImageId, width: f32, height: f32, stale: bool = false }
 
 /// What a scrolled list shows next: at least from `top` to `bottom`, in a room this high, all in points.
 @derive(Copy) struct Reveal { id: ui.Id, top: f32, bottom: f32, room: f32 }
-
-/// All that the canvas draws, so nothing draws twice.
-@derive(Eq) struct Drawn { page: scene.Id, revision: u64, view: canvas.View, dark: bool, around: Around, selection: Vec<scene.Id>, hover: Option<scene.Id>, typed: Option<(scene.Id, u64)>, blinks: bool }
 
 /// The open project.
 struct Project {
@@ -126,15 +121,9 @@ struct Project {
     /// The pages picked in the rail, and the one a range is picked from.
     chosen: Vec<scene.Id> = []
     anchor: Option<u64> = .None
-    view: canvas.View = canvas.View {}
-    /// One once the page is built.
-    frame: Vec<page.Frame> = []
-    controls: Vec<canvas.Control> = []
-    selection: Vec<scene.Id> = []
-    hover: Option<scene.Id> = .None
-    /// One while a text is typed into.
-    typing: Vec<canvas.Typing> = []
-    drawn: Option<Drawn> = .None
+    canvas: canvas.Canvas = canvas.Canvas {}
+    /// What it drew last, so nothing draws twice.
+    drawn: Option<canvas.Look> = .None
     /// The output the window shows, from 1; 0 before the first.
     slot: u32 = 0
     thumbs: Map<scene.Id, Thumb> = Map.new()
@@ -151,14 +140,10 @@ struct State {
     doomed: Option<str> = .None
     failure: str = ""
     menu: Option<Menu> = .None
-    tool: Tool = .Select
-    /// The tool a double click left for Text, picked again once typing ends.
-    back: Option<Tool> = .None
-    /// Space held, or a middle press: the canvas pans.
+    /// Whether Space is held, which holds the Hand tool.
     space: bool = false
-    drag: Drag = .None
-    /// The pointer on the canvas, in points.
-    over: Option<(f32, f32)> = .None
+    /// When the key that shows the original went down, while it's held.
+    comparing: Option<u64> = .None
     /// One once the window has a GPU.
     renderer: Vec<page.Renderer> = []
     /// One while a project is open.
@@ -271,8 +256,6 @@ struct State {
 }
 
 const BLINK: std.time.Duration = std.time.millis(530)
-/// How near a text a press still types into it, in points.
-const SLACK: f64 = 8.0
 /// A wheel's notch, in points, as Wayland gives it, and as the canvas scrolls by it.
 const NOTCH: f32 = 24.0
 const SCROLL: f32 = 100.0
@@ -333,9 +316,10 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
         }
         .Pick(tool) => {
             s.finish()?
-            s.tool = tool
-            s.back = .None
+            s.chosen.canvas.tool = tool
+            s.open[0].canvas.back = .None
         }
+        .Upright => if s.open.len() > 0 { s.open[0].canvas.view.turn = 0.0 }
         .Page { index, add, range } => {
             s.finish()?
             if s.open.len() > 0 { s.choose(index, add, range) }
@@ -417,9 +401,9 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
         .Layer { id, add } => {
             s.finish()?
             if s.open.len() == 0 { return }
-            if !add { s.open[0].selection.clear() }
-            toggle(mut s.open[0].selection, id)
-            for control in s.open[0].controls { if control.layer == id && control.bounds() is .Some(box) { s.open[0].view.reveal(box) } }
+            if !add { s.open[0].canvas.selection.clear() }
+            canvas.toggle(mut s.open[0].canvas.selection, id)
+            s.open[0].canvas.reveal(id)
         }
         .Letter(id) => s.letter(id, .None, 1, mut c)?
         .Show(id) => {
@@ -428,9 +412,9 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
             s.open[0].session.change_layer("set_visible", id) { mut layer => layer.head.visible = !layer.head.visible }?
             s.touched(mut c)
         }
-        .Zoom(percent) => if s.open.len() > 0 { s.open[0].view.zoom_to(percent.to_f64() / 100.0) }
+        .Zoom(percent) => if s.open.len() > 0 { s.open[0].canvas.view.zoom_to(percent.to_f64() / 100.0) }
         .Blink(beat) => {
-            if beat != s.beat || s.area() is .None && (s.open.len() == 0 || s.open[0].typing.len() == 0) { return }
+            if beat != s.beat || s.area() is .None && (s.open.len() == 0 || s.open[0].canvas.typing.len() == 0) { return }
             s.blinks = !s.blinks
             c.after(BLINK, .Blink(beat))
         }
@@ -451,9 +435,6 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
     }
 }
 
-/// `id` into the selection, or out of it.
-fn toggle(mut all: Vec<scene.Id>, id: scene.Id) { if all.contains(id) { all.retain { x => x != id } } else { all.push(id) } }
-
 /// Shows the page at `index` of the rail and picks it as its keys say.
 fn State.choose(mut s: State, index: u64, add: bool, range: bool) {
     let order = s.open[0].session.project.order.clone()
@@ -463,7 +444,7 @@ fn State.choose(mut s: State, index: u64, add: bool, range: bool) {
         if !add { s.open[0].chosen.clear() }
         for i in std.num.min(from, index)..std.num.min(std.num.max(from, index) + 1, order.len()) { if !s.open[0].chosen.contains(order[i]) { s.open[0].chosen.push(order[i]) } }
     } else {
-        if add { toggle(mut s.open[0].chosen, id) } else { s.open[0].chosen = [id] }
+        if add { canvas.toggle(mut s.open[0].chosen, id) } else { s.open[0].chosen = [id] }
         s.open[0].anchor = .Some(index)
     }
     s.go(id)
@@ -473,19 +454,19 @@ priv fn State.go(mut s: State, id: scene.Id) {
     if s.open[0].page == .Some(id) { return }
     if s.open[0].session.project.page(id) is .Some(p) {
         let size = p.size
-        s.open[0].view.show(size)
+        s.open[0].canvas.view.show(size)
     }
     s.open[0].page = .Some(id)
-    s.open[0].selection.clear()
+    s.open[0].canvas.selection.clear()
+    s.open[0].canvas.cancel()
 }
 
 priv fn State.show(mut s: State, lanes: work.Lanes, name: str, move session: scene.Session, mut c: ui.Cmds<Msg>) needs { native.Sd, native.C } {
     s.leave(lanes)
     let first = first_page(session.project)
     let project = Project { name: name.clone(), session: move session, page: first }
-    if first is .Some(id) && project.session.project.page(id) is .Some(p) { project.view.show(p.size) }
+    if first is .Some(id) && project.session.project.page(id) is .Some(p) { project.canvas.view.show(p.size) }
     s.open.push(move project)
-    s.tool = .Select
     s.failure = ""
     if s.offered.len() == 0 && s.asking == 0 { s.relist(lanes) }
     c.focus(canvas_id())
@@ -532,13 +513,50 @@ priv fn State.act(mut s: State, lanes: work.Lanes, act: Act, mut c: ui.Cmds<Msg>
         }
         .Undo => if s.open[0].session.undo()? { s.touched(mut c) }
         .Redo => if s.open[0].session.redo()? { s.touched(mut c) }
-        .SelectAll => s.open[0].selection = [x.layer for x in s.open[0].controls if x.picks && !x.locked]
-        .Deselect => s.open[0].selection.clear()
-        .ZoomIn => s.open[0].view.step(true)
-        .ZoomOut => s.open[0].view.step(false)
-        .Fit => s.open[0].view.fit()
-        .ActualSize => s.open[0].view.zoom_to(1.0)
+        .SelectAll => if s.open[0].page is .Some(id) && s.open[0].session.project.page(id) is .Some(on) {
+            let all: Vec<scene.Id> = []
+            every(on.layers, mut all)
+            s.open[0].canvas.select(all)
+        }
+        .Delete => if s.open[0].page is .Some(id) && s.open[0].session.project.page(id) is .Some(on) {
+            let gone: Vec<scene.Id> = []
+            removable(on.layers, s.open[0].canvas.selection.clone(), mut gone)
+            if gone.len() == 0 { return }
+            let _ = s.open[0].session.edit("delete_layers", [scene.Op.RemoveLayer { layer: x.text() } for x in gone])?
+            s.touched(mut c)
+        }
+        .ZoomIn => s.open[0].canvas.view.step(true)
+        .ZoomOut => s.open[0].canvas.view.step(false)
+        .Fit => s.open[0].canvas.view.fit()
+        .ActualSize => s.open[0].canvas.view.zoom_to(1.0)
+        // Held, its key shows the original until it's let go, and a quick press switches it.
+        .Original => {
+            if s.comparing is .None { s.comparing = .Some(std.sys.Clock.now()) }
+            s.open[0].canvas.original = !s.open[0].canvas.original
+        }
+        .Rulers => s.chosen.canvas.rulers = !s.chosen.canvas.rulers
+        .Grid => s.chosen.canvas.grid.shown = !s.chosen.canvas.grid.shown
+        .Snap => if s.chosen.canvas.grid.shown { s.chosen.canvas.grid.snap = !s.chosen.canvas.grid.snap }
     }
+}
+
+/// Every layer, those inside others too, but the masks, which stay with their layer.
+priv fn every(layers: Vec<scene.Layer>, mut out: Vec<scene.Id>) {
+    for layer in layers {
+        if !(layer.content is .Mask(_)) { out.push(layer.head.id) }
+        every(layer.children, mut out)
+    }
+}
+/// The outermost of `picked` that may go: none that's locked, in a locked layer, or holding one.
+priv fn removable(layers: Vec<scene.Layer>, picked: Vec<scene.Id>, mut out: Vec<scene.Id>) {
+    for layer in layers {
+        if layer.head.locked { continue }
+        if picked.contains(layer.head.id) && !locks(layer.children) { out.push(layer.head.id) } else { removable(layer.children, picked, mut out) }
+    }
+}
+priv fn locks(layers: Vec<scene.Layer>) -> bool {
+    for layer in layers { if layer.head.locked || locks(layer.children) { return true } }
+    false
 }
 
 /// The project changed: a page undo took away gives its place to another, and the rail's picture is drawn again.
@@ -554,7 +572,7 @@ fn State.touched(mut s: State, mut c: ui.Cmds<Msg>) {
 /// Draws the rail's next picture, once the canvas has been left alone for a while.
 priv fn State.next_thumb(mut s: State, mut c: ui.Cmds<Msg>) needs { std.sys.Clock } {
     if s.open.len() == 0 { return }
-    if s.busy + 300_000_000 > std.sys.Clock.now() { return c.after(std.time.millis(200), .Thumb) }
+    if s.open[0].canvas.busy() || s.busy + 300_000_000 > std.sys.Clock.now() { return c.after(std.time.millis(200), .Thumb) }
     let wanted: Option<scene.Id> = .None
     for id in s.open[0].session.project.order {
         let missing = if s.open[0].thumbs.get_cloned(id) is .Some(t) { t.stale } else { true }
@@ -568,19 +586,14 @@ priv fn State.next_thumb(mut s: State, mut c: ui.Cmds<Msg>) needs { std.sys.Cloc
 fn State.build(mut s: State) needs { native.C } {
     if s.open.len() == 0 || s.renderer.len() == 0 { return }
     let .Some(id) = s.open[0].page else {
-        s.open[0].frame.clear()
-        s.open[0].controls.clear()
+        s.open[0].canvas.frame.clear()
+        s.open[0].canvas.controls.clear()
         return
     }
-    if s.open[0].frame.len() > 0 && s.open[0].frame[0].page == id && s.open[0].frame[0].revision == s.open[0].session.revision { return }
+    if s.open[0].canvas.frame.len() > 0 && s.open[0].canvas.frame[0].page == id && s.open[0].canvas.frame[0].revision == s.open[0].session.revision { return }
     try {
         let frame = s.renderer[0].frame(s.open[0].session, id)?
-        if s.open[0].session.project.page(id) is .Some(on) {
-            s.open[0].controls = canvas.controls(s.renderer[0], frame, on)
-            if s.open[0].view.page != on.size { s.open[0].view.show(on.size) }
-            s.open[0].selection.retain { x => on.layer(x) is .Some(_) }
-        }
-        s.open[0].frame = [move frame]
+        if s.open[0].session.project.page(id) is .Some(on) { s.open[0].canvas.show(s.renderer[0], move frame, on) }
     } catch {
         native.Failed { message, .. } => s.fail(message)
         e => s.fail("$e")

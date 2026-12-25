@@ -222,7 +222,11 @@ typedef enum UiWinCursor {
     UI_WIN_CURSOR_SIZE_NS     = 4,
     UI_WIN_CURSOR_WAIT        = 5,
     UI_WIN_CURSOR_CROSS       = 6,
-    UI_WIN_CURSOR_NOT_ALLOWED = 7
+    UI_WIN_CURSOR_NOT_ALLOWED = 7,
+    UI_WIN_CURSOR_SIZE_ALL    = 8,
+    UI_WIN_CURSOR_SIZE_NESW   = 9,
+    UI_WIN_CURSOR_SIZE_NWSE   = 10,
+    UI_WIN_CURSOR_NONE        = 11
 } UiWinCursor;
 
 // Posts a zero-polling wake signal (PostMessageW(hwnd, WM_APP + 1, 0, 0) + wake event)

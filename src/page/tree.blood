@@ -34,6 +34,8 @@ struct Node {
     content: Option<Drawn> = .None
     children: Vec<Node> = []
     masks: Vec<MaskNode> = []
+    /// What of the page it fills white, for its masks to cut.
+    covers: Option<geom.Rect> = .None
     /// What it draws, in page pixels; `None` when it draws nothing.
     bounds: Option<geom.Rect> = .None
 }
@@ -137,7 +139,7 @@ priv fn Renderer.node(r: Renderer, layer: Option<scene.Id>, visible: bool, conte
 }
 
 /// What `d` covers on the page.
-priv fn Renderer.bounds(r: Renderer, d: Drawn) -> Option<geom.Rect> {
+fn Renderer.bounds(r: Renderer, d: Drawn) -> Option<geom.Rect> {
     let own = match r.kept[d.at].content {
         .Text(t) => t.bounds
         .Shape(v) => v.bounds

@@ -9,12 +9,12 @@ fn ink(mut v: ui.View<Msg>, color: ui.Color, f: ui.Font) -> ui.StyleId { v.style
 
 /// A button showing one icon, filled when it's `on`.
 fn icon_button(mut v: ui.View<Msg>, t: Theme, key: str, i: Icon, label: str, size: f32, on: bool, color: ui.Color, move msg: Msg) {
-    let style = v.style(ui.Style { radius: 6.0, bg: if on { .Some(t.primary) } else { .None }, hover_bg: .Some(if on { t.primary } else { t.hover() }) })
+    let style = v.style(ui.Style { radius: 6.0, bg: if on { .Some(t.accent) } else { .None }, hover_bg: .Some(if on { t.accent } else { t.hover() }) })
     v.stack(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style }) { mut v =>
         v.on_click(move msg)
         v.describe(0, label)
         let pad = ((size - 16.0) / 2.0).round()
-        v.col("in", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, pad: ui.Insets { left: pad, top: pad } }) { mut v => icon(mut v, "icon", i, 16.0, if on { t.on_primary } else { color }) }
+        v.col("in", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, pad: ui.Insets { left: pad, top: pad } }) { mut v => icon(mut v, "icon", i, 16.0, if on { t.on_accent } else { color }) }
     }
 }
 

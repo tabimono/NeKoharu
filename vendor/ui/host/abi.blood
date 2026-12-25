@@ -109,6 +109,20 @@ pub enum PointerCursor {
     Grab
     /// Closed hand while it is (`UI_CURSOR_GRABBING`).
     Grabbing
+    /// Crosshair where a drag marks a place (`UI_CURSOR_CROSSHAIR`).
+    Crosshair
+    /// Arrows both ways over what a drag moves (`UI_CURSOR_MOVE`).
+    Move
+    /// Resize toward the north-east or south-west (`UI_CURSOR_RESIZE_NESW`).
+    ResizeNESW
+    /// Resize toward the north-west or south-east (`UI_CURSOR_RESIZE_NWSE`).
+    ResizeNWSE
+    /// Arrow with a plus while a drag copies (`UI_CURSOR_COPY`).
+    Copy
+    /// Arrow of a link (`UI_CURSOR_ALIAS`).
+    Alias
+    /// No cursor, where the window draws its own (`UI_CURSOR_HIDDEN`).
+    Hidden
 }
 
 /// Base surface kind discriminants in `WindowHost.open` (`UI_WINDOW_*`, bits 0..6).
@@ -362,6 +376,13 @@ pub fn PointerCursor.raw(c: ui.PointerCursor) -> u32 {
         ui.PointerCursor.ResizeNS => 4u32
         ui.PointerCursor.Grab => 5u32
         ui.PointerCursor.Grabbing => 6u32
+        ui.PointerCursor.Crosshair => 7u32
+        ui.PointerCursor.Move => 8u32
+        ui.PointerCursor.ResizeNESW => 9u32
+        ui.PointerCursor.ResizeNWSE => 10u32
+        ui.PointerCursor.Copy => 11u32
+        ui.PointerCursor.Alias => 12u32
+        ui.PointerCursor.Hidden => 13u32
     }
 }
 
@@ -376,6 +397,13 @@ pub fn PointerCursor.from_raw(raw: u32) -> Option<ui.PointerCursor> {
         4u32 => Option.Some(ui.PointerCursor.ResizeNS)
         5u32 => Option.Some(ui.PointerCursor.Grab)
         6u32 => Option.Some(ui.PointerCursor.Grabbing)
+        7u32 => Option.Some(ui.PointerCursor.Crosshair)
+        8u32 => Option.Some(ui.PointerCursor.Move)
+        9u32 => Option.Some(ui.PointerCursor.ResizeNESW)
+        10u32 => Option.Some(ui.PointerCursor.ResizeNWSE)
+        11u32 => Option.Some(ui.PointerCursor.Copy)
+        12u32 => Option.Some(ui.PointerCursor.Alias)
+        13u32 => Option.Some(ui.PointerCursor.Hidden)
         _ => Option.None
     }
 }

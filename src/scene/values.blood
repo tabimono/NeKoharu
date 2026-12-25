@@ -172,6 +172,37 @@ pub fn Projection.inverse(p: Projection) -> Option<Projection> {
         [minor[2] / det, (m[0][1] * m[2][0] - m[0][0] * m[2][1]) / det, (m[0][0] * m[1][1] - m[0][1] * m[1][0]) / det]
     ]))
 }
+/// The map that takes `rect`'s corners, clockwise from its top left, onto `quad`'s, with the whole of `rect` in front of the
+/// horizon; `None` for a quad that isn't convex, or one too thin to solve.
+pub fn Projection.rect_onto(rect: geom.Rect, quad: [geom.Point; 4]) -> Option<Projection> {
+    if rect.is_empty() || !convex(quad) { return .None }
+    // Solved from the unit square, so a rect far from its own origin solves as well as one at it.
+    let (a, b, c, d) = (quad[0], quad[1], quad[2], quad[3])
+    let (p, q, r) = (c.to(b), c.to(d), a.plus(c).plus(b.plus(d).times(-1.0)))
+    let det = p.cross(q)
+    if det == 0.0 { return .None }
+    let (g, h) = (r.cross(q) / det, p.cross(r) / det)
+    let onto = Projection { m: [
+        [b.x - a.x + g * b.x, d.x - a.x + h * d.x, a.x]
+        [b.y - a.y + g * b.y, d.y - a.y + h * d.y, a.y]
+        [g, h, 1.0]
+    ] }
+    let square = geom.Affine.scale(1.0 / rect.width(), 1.0 / rect.height()).after(geom.Affine.translate(0.0 - rect.x0, 0.0 - rect.y0))
+    let out = onto.after(Projection.of(square))
+    let _ = out.map_rect(rect)?
+    .Some(out)
+}
+/// Whether `quad` turns the same way at every corner.
+priv fn convex(quad: [geom.Point; 4]) -> bool {
+    let (right, left) = (true, true)
+    for i in 0..4 {
+        let (a, b, c) = (quad[i], quad[(i + 1) % 4], quad[(i + 2) % 4])
+        let turn = a.to(b).cross(b.to(c))
+        right = right && turn > 0.0
+        left = left && turn < 0.0
+    }
+    right || left
+}
 /// `p` after `q`.
 pub fn Projection.after(p: Projection, q: Projection) -> Projection {
     let out: [[f64; 3]; 3] = p.m

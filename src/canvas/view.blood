@@ -5,6 +5,8 @@ const CLOSEST: f64 = 16.0
 const FARTHEST: f64 = 0.02
 /// How much of the page stays in view, in points.
 const OVERLAP: f64 = 100.0
+/// The rulers' breadth along the canvas's top and left, in points.
+const RULER: f64 = 16.0
 /// How much a wheel's point zooms, as a power of e.
 const WHEEL: f64 = 0.0015
 
@@ -19,18 +21,30 @@ const WHEEL: f64 = 0.0015
     pub zoom: f64 = 1.0
     pub x: f64 = 0.0
     pub y: f64 = 0.0
+    /// How far the view turns the page clockwise about the middle of what shows it, in radians.
+    pub turn: f64 = 0.0
+    /// Whether the rulers take the canvas's top and left, which the page then shows beside.
+    pub rulers: bool = false
     /// It keeps the whole page in view, until the user moves it.
     pub fitted: bool = true
 }
 
 pub fn View.is_empty(v: View) -> bool { v.width <= 0.0 || v.height <= 0.0 || v.page.width == 0 || v.page.height == 0 }
 
-/// Takes the canvas's new size.
-pub fn View.resize(mut v: View, width: f64, height: f64, scale: f64) {
-    if v.width == width && v.height == height && v.scale == scale { return }
+/// The rulers' breadth in output pixels; 0 while they're hidden.
+pub fn View.ruler(v: View) -> f64 { if v.rulers { (RULER * v.scale).round() } else { 0.0 } }
+pub fn View.on_ruler(v: View, at: geom.Point) -> bool { at.x < v.ruler() || at.y < v.ruler() }
+/// What of the canvas shows the page, in output pixels: all of it but the rulers.
+pub fn View.area(v: View) -> geom.Rect { geom.Rect { x0: v.ruler().min(v.width), y0: v.ruler().min(v.height), x1: v.width, y1: v.height } }
+/// What the view turns about.
+pub fn View.middle(v: View) -> geom.Point { v.area().center() }
+
+/// Takes the canvas's new size, and whether the rulers show.
+pub fn View.resize(mut v: View, width: f64, height: f64, scale: f64, rulers: bool) {
+    if v.width == width && v.height == height && v.scale == scale && v.rulers == rulers { return }
     // The page keeps its size on screen when the window moves to a sharper display.
     let k = scale / v.scale
-    v = View { width, height, scale, zoom: v.zoom * k, x: v.x * k, y: v.y * k, ..v }
+    v = View { width, height, scale, rulers, zoom: v.zoom * k, x: v.x * k, y: v.y * k, ..v }
     if v.fitted { v.fit() }
 }
 
@@ -44,35 +58,43 @@ pub fn View.fit(mut v: View) {
     v.fitted = true
     if v.is_empty() { return }
     let (w, h) = (v.page.width.to_f64(), v.page.height.to_f64())
-    v.zoom = (v.width / w).min(v.height / h)
-    v.x = ((v.width - w * v.zoom) * 0.5).round()
-    v.y = ((v.height - h * v.zoom) * 0.5).round()
+    let area = v.area()
+    v.zoom = (area.width() / w).min(area.height() / h)
+    v.x = (area.x0 + (area.width() - w * v.zoom) * 0.5).round()
+    v.y = (area.y0 + (area.height() - h * v.zoom) * 0.5).round()
 }
 
 /// Whole output pixels, so a pan draws the glyphs it already has.
-priv fn kept(offset: f64, room: f64, page: f64, overlap: f64) -> f64 {
-    let (least, most) = (overlap - page, room - overlap)
-    (if least <= most { offset.max(least).min(most) } else { (room - page) * 0.5 }).round()
+priv fn kept(offset: f64, from: f64, to: f64, page: f64, overlap: f64) -> f64 {
+    let (least, most) = (from + overlap - page, to - overlap)
+    (if least <= most { offset.max(least).min(most) } else { from + (to - from - page) * 0.5 }).round()
 }
 
 priv fn View.settle(mut v: View) {
     let overlap = OVERLAP * v.scale
-    v.x = kept(v.x, v.width, v.page.width.to_f64() * v.zoom, overlap)
-    v.y = kept(v.y, v.height, v.page.height.to_f64() * v.zoom, overlap)
+    let area = v.area()
+    v.x = kept(v.x, area.x0, area.x1, v.page.width.to_f64() * v.zoom, overlap)
+    v.y = kept(v.y, area.y0, area.y1, v.page.height.to_f64() * v.zoom, overlap)
     v.fitted = false
 }
 
-/// Moves the page by output pixels.
-pub fn View.pan(mut v: View, dx: f64, dy: f64) {
+/// Puts the page's corner, before the view's turn, at `to` in output pixels, as near as some of the page stays in view.
+pub fn View.place(mut v: View, to: geom.Point) {
     if v.is_empty() { return }
-    v.x += dx
-    v.y += dy
+    v.x = to.x
+    v.y = to.y
     v.settle()
 }
+/// Moves the page by output pixels.
+pub fn View.pan(mut v: View, dx: f64, dy: f64) {
+    let by = geom.Affine.rotate(0.0 - v.turn).map(geom.Point { x: dx, y: dy })
+    v.place(geom.Point { x: v.x + by.x, y: v.y + by.y })
+}
 
-/// Zooms by `factor` about `at`, in output pixels, which stays where it is.
-pub fn View.zoom_by(mut v: View, at: geom.Point, factor: f64) {
+/// Zooms by `factor` about `on`, in output pixels, which stays where it is.
+pub fn View.zoom_by(mut v: View, on: geom.Point, factor: f64) {
     if v.is_empty() { return }
+    let at = v.unturned(on)
     let zoom = (v.zoom * factor).max(FARTHEST).min(CLOSEST)
     let k = zoom / v.zoom
     v.x = at.x + (v.x - at.x) * k
@@ -82,7 +104,7 @@ pub fn View.zoom_by(mut v: View, at: geom.Point, factor: f64) {
 }
 
 /// Zooms about the middle to `zoom` points a page pixel.
-pub fn View.zoom_to(mut v: View, zoom: f64) { v.zoom_by(geom.Point { x: v.width * 0.5, y: v.height * 0.5 }, zoom * v.scale / v.zoom) }
+pub fn View.zoom_to(mut v: View, zoom: f64) { v.zoom_by(v.middle(), zoom * v.scale / v.zoom) }
 
 /// A wheel's turn by points, zooming about `at`.
 pub fn View.wheel_zoom(mut v: View, at: geom.Point, dy: f64) { v.zoom_by(at, (0.0 - dy * WHEEL).exp()) }
@@ -92,9 +114,9 @@ pub fn View.shown_zoom(v: View) -> f64 { v.zoom / v.scale }
 
 /// Moves the page so `box`, on it, sits in the middle, unless all of it shows already.
 pub fn View.reveal(mut v: View, box: geom.Rect) {
-    let on = v.to_output().map_rect(box)
-    if on.x0 >= 0.0 && on.y0 >= 0.0 && on.x1 <= v.width && on.y1 <= v.height { return }
-    v.pan(v.width * 0.5 - on.center().x, v.height * 0.5 - on.center().y)
+    if v.is_empty() || v.area().holds(v.to_output().map_rect(box)) { return }
+    let (to, at) = (v.middle(), v.camera().map(box.center()))
+    v.place(geom.Point { x: v.x + to.x - at.x, y: v.y + to.y - at.y })
 }
 
 /// The next preset zoom above or below this one.
@@ -105,12 +127,21 @@ pub fn View.step(mut v: View, closer: bool) {
     ]
     let now = v.shown_zoom()
     let to = now
-    if closer { for s in steps { if s > now * 1.001 && to == now { to = s } } } else { for s in steps { if s < now * 0.999 { to = s } } }
+    if closer { for s in steps { if s > now * 1.000000001 && to == now { to = s } } } else { for s in steps { if s < now * 0.999999999 { to = s } } }
     v.zoom_to(to)
 }
 
+/// From page points to output pixels, before the view's turn.
+pub fn View.camera(v: View) -> geom.Affine { geom.Affine { a: v.zoom, d: v.zoom, e: v.x, f: v.y } }
+/// The view's turn, about its middle.
+pub fn View.turning(v: View) -> geom.Affine { if v.turn == 0.0 { geom.Affine {} } else { geom.Affine.rotate_about(v.turn, v.middle()) } }
 /// From page points to output pixels.
-pub fn View.to_output(v: View) -> geom.Affine { geom.Affine { a: v.zoom, d: v.zoom, e: v.x, f: v.y } }
-pub fn View.to_page(v: View, at: geom.Point) -> geom.Point { geom.Point { x: (at.x - v.x) / v.zoom, y: (at.y - v.y) / v.zoom } }
+pub fn View.to_output(v: View) -> geom.Affine { v.turning().after(v.camera()) }
+/// An output pixel as it lay before the view's turn, where a pan and a zoom work.
+pub fn View.unturned(v: View, at: geom.Point) -> geom.Point { v.turning().inverse().map(at) }
+pub fn View.to_page(v: View, at: geom.Point) -> geom.Point {
+    let own = v.unturned(at)
+    geom.Point { x: (own.x - v.x) / v.zoom, y: (own.y - v.y) / v.zoom }
+}
 /// Points on screen as page pixels.
 pub fn View.length(v: View, points: f64) -> f64 { points * v.scale / v.zoom }
