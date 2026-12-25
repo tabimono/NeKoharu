@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unicode/udat.h>
 #include <unicode/ubidi.h>
 #include <unicode/ubrk.h>
 #include <unicode/uchar.h>
@@ -703,6 +704,19 @@ int64_t kh_text_number(const uint8_t *s, size_t n, const uint8_t *skeleton, size
   put_wide(r, out, len, e);
   unumf_closeResult(made);
   unumf_close(f);
+  return kh_done(r);
+}
+/* The day and time of a moment, short, in the user's time zone. */
+int64_t kh_text_date(const uint8_t *s, size_t n, int64_t seconds) {
+  kh_result *r = kh_result_new();
+  UErrorCode e = U_ZERO_ERROR;
+  char id[64];
+  UChar out[128];
+  locale_of(s, n, id);
+  UDateFormat *f = udat_open(UDAT_SHORT, UDAT_MEDIUM, id, nullptr, 0, nullptr, 0, &e);
+  int32_t len = udat_format(f, (UDate)seconds * 1000.0, out, 128, nullptr, &e);
+  put_wide(r, out, len, e);
+  udat_close(f);
   return kh_done(r);
 }
 /* Two measures side by side, as hours and minutes are. */

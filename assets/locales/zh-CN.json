@@ -195,6 +195,7 @@
       "recognize": "OCR",
       "replace_text": "替换文字",
       "resize": "调整大小",
+      "restore_version": "恢复版本",
       "rotate": "旋转",
       "set_locked": "锁定或解锁",
       "set_source_text": "编辑原文",
@@ -375,6 +376,7 @@
     "undo": "撤销",
     "unloadModels": "卸载模型",
     "useDefaultStyles": "使用默认书体",
+    "versions": "项目版本",
     "view": "视图",
     "zoomIn": "放大",
     "zoomOut": "缩小"
@@ -809,6 +811,23 @@
     "noNotes": "未提供发行说明。",
     "retry": "重试",
     "update": "更新"
+  },
+  "versions": {
+    "about": "即使重启后也能让项目回到之前的状态。恢复操作可以撤销。",
+    "close": "关闭",
+    "delete": "删除版本",
+    "deleteDescription": "将无法再回到“{{name}}”。项目本身不变。",
+    "deleteTitle": "删除版本？",
+    "kinds": {
+      "opened": "打开时",
+      "restore": "恢复之前",
+      "run": "处理之前"
+    },
+    "name": "版本名称",
+    "none": "还没有版本。",
+    "restore": "恢复",
+    "save": "保存",
+    "title": "项目版本"
   },
   "window": {
     "close": "关闭",

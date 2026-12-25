@@ -78,6 +78,7 @@ pub fn Session.edit(mut s: Session, label: str, move ops: Vec<Op>) -> Vec<Create
     let d = Draft { order: s.project.order.clone(), chapters: s.project.chapters.clone(), meta: s.project.meta.clone() }
     let patch = try {
         begin(s.db, s.project)?
+        if s.revision == 1 { remember(s.db, s.project, "opened", "")? }
         for op in move ops {
             run_op(s, mut d, move op)?
             d.at += 1
@@ -90,7 +91,7 @@ pub fn Session.edit(mut s: Session, label: str, move ops: Vec<Op>) -> Vec<Create
         let _ = try script(s.db, "ROLLBACK")
         fail e
     } }
-    if patch.pages.len() > 0 || patch.tiles.len() > 0 || patch.order is .Some(_) || patch.chapters is .Some(_) || patch.meta is .Some(_) { step(mut s, label, move patch) }
+    if !patch.empty() { step(mut s, label, move patch) }
     d.created
 }
 /// The page `id` as `ops` would leave it, without making it: nothing is written and no step added, for a value to show while it's

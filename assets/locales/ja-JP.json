@@ -195,6 +195,7 @@
       "recognize": "OCR",
       "replace_text": "テキストを置換",
       "resize": "サイズ変更",
+      "restore_version": "バージョンを復元",
       "rotate": "回転",
       "set_locked": "ロック/ロック解除",
       "set_source_text": "原文を編集",
@@ -375,6 +376,7 @@
     "undo": "元に戻す",
     "unloadModels": "モデルをアンロード",
     "useDefaultStyles": "既定の書体を使用",
+    "versions": "プロジェクトのバージョン",
     "view": "表示",
     "zoomIn": "ズームイン",
     "zoomOut": "ズームアウト"
@@ -809,6 +811,23 @@
     "noNotes": "リリースノートはありません。",
     "retry": "再試行",
     "update": "更新"
+  },
+  "versions": {
+    "about": "再起動後でもプロジェクトを以前の状態に戻せます。復元は取り消せます。",
+    "close": "閉じる",
+    "delete": "バージョンを削除",
+    "deleteDescription": "「{{name}}」には戻せなくなります。プロジェクト自体は変わりません。",
+    "deleteTitle": "バージョンを削除しますか？",
+    "kinds": {
+      "opened": "開いたとき",
+      "restore": "復元の前",
+      "run": "処理の前"
+    },
+    "name": "バージョン名",
+    "none": "バージョンはまだありません。",
+    "restore": "復元",
+    "save": "保存",
+    "title": "プロジェクトのバージョン"
   },
   "window": {
     "close": "閉じる",

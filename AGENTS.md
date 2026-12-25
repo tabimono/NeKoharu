@@ -101,6 +101,7 @@ Tsurugi, NeKoharu before it, is a local-first manga translator: a native desktop
 - The interface's own right-to-left text is put in order by ICU on Linux and by DirectWrite's levels on Windows, both inside `vendor/ui`; a page's text goes through `src/canvas`.
 - PDFium's library exports a FreeType of its own without color fonts: `freetype` stands before it among the libraries `src/native` links, or the whole app, HarfBuzz too, gets that one.
 - Chapter marks live in the project file's own `chapters` table, made on the first mark: released Koharu ignores it, so the format stays 1.7.0.
+- Versions of a project live in the file's own `versions` and `states` tables, the same way (`src/scene/versions.blood`). A page two versions share is held once, and opening a project drops the versions another reader took tiles from.
 - What the canvas shows without an edit, such as a value being tried, has to clear `Project.drawn`, or it isn't drawn until something else changes.
 - The look is Blood's own site's: near-black, blood red `#dc1f3a`, square corners, one monospaced face. Colours are in `src/app/theme.blood`; give no style a `radius`, except a marker over a picture.
 - The interface's fonts are `assets/fonts`, built into the program and written to the store for the window to open. A letter is 0.6 of its size wide, more than a system face's: measure a label or leave it room, and look at Russian, French and Spanish.

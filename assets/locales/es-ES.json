@@ -195,6 +195,7 @@
       "recognize": "OCR",
       "replace_text": "Reemplazar texto",
       "resize": "Cambiar tamaño",
+      "restore_version": "Restaurar versión",
       "rotate": "Rotar",
       "set_locked": "Bloquear o desbloquear",
       "set_source_text": "Editar texto original",
@@ -375,6 +376,7 @@
     "undo": "Deshacer",
     "unloadModels": "Liberar los modelos",
     "useDefaultStyles": "Usar estilos predeterminados",
+    "versions": "Versiones del proyecto",
     "view": "Ver",
     "zoomIn": "Acercar",
     "zoomOut": "Alejar"
@@ -809,6 +811,23 @@
     "noNotes": "No se proporcionaron notas de versión.",
     "retry": "Reintentar",
     "update": "Actualizar"
+  },
+  "versions": {
+    "about": "Devuelve el proyecto a un estado anterior, incluso tras reiniciar. La restauración se puede deshacer.",
+    "close": "Cerrar",
+    "delete": "Eliminar versión",
+    "deleteDescription": "No podrás volver a «{{name}}». El proyecto en sí no cambia.",
+    "deleteTitle": "¿Eliminar versión?",
+    "kinds": {
+      "opened": "Como se abrió",
+      "restore": "Antes de restaurar",
+      "run": "Antes de procesar"
+    },
+    "name": "Nombre de la versión",
+    "none": "Aún no hay versiones.",
+    "restore": "Restaurar",
+    "save": "Guardar",
+    "title": "Versiones del proyecto"
   },
   "window": {
     "close": "Cerrar",

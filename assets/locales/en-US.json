@@ -195,6 +195,7 @@
       "recognize": "OCR",
       "replace_text": "Replace text",
       "resize": "Resize",
+      "restore_version": "Restore version",
       "rotate": "Rotate",
       "set_locked": "Lock or unlock",
       "set_source_text": "Edit source text",
@@ -375,6 +376,7 @@
     "undo": "Undo",
     "unloadModels": "Unload Models",
     "useDefaultStyles": "Use Default Styles",
+    "versions": "Project Versions",
     "view": "View",
     "zoomIn": "Zoom In",
     "zoomOut": "Zoom Out"
@@ -809,6 +811,23 @@
     "noNotes": "No release notes provided.",
     "retry": "Retry",
     "update": "Update"
+  },
+  "versions": {
+    "about": "Take the project back to how it was, even after a restart. Restoring can be undone.",
+    "close": "Close",
+    "delete": "Delete version",
+    "deleteDescription": "You won’t be able to go back to “{{name}}”. The project itself stays as it is.",
+    "deleteTitle": "Delete version?",
+    "kinds": {
+      "opened": "As opened",
+      "restore": "Before restoring",
+      "run": "Before processing"
+    },
+    "name": "Version name",
+    "none": "No versions yet.",
+    "restore": "Restore",
+    "save": "Save",
+    "title": "Project versions"
   },
   "window": {
     "close": "Close",

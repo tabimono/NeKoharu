@@ -34,6 +34,7 @@ fn State.start(mut s: State, lanes: work.Lanes, target: work.Target, stages: Vec
 fn State.start_with(mut s: State, lanes: work.Lanes, target: work.Target, stages: Vec<pipeline.Stage>, config: pipeline.PipelineConfig) needs { native.C, std.sys.Clock, std.sys.Random } fails { scene.Error, native.Failed } {
     s.finish()?
     if s.open.len() == 0 { return }
+    if !s.running() { s.open[0].session.keep("run", "")? }
     try { let _ = s.runs.start(s.open[0].session.project, target, stages, config)? } catch { work.Refused { message } => s.fail(message) }
     s.feed(lanes)?
 }

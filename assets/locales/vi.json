@@ -195,6 +195,7 @@
       "recognize": "Nhận dạng chữ (OCR)",
       "replace_text": "Thay thế văn bản",
       "resize": "Đổi kích thước",
+      "restore_version": "Khôi phục phiên bản",
       "rotate": "Xoay",
       "set_locked": "Khóa hoặc mở khóa",
       "set_source_text": "Sửa văn bản gốc",
@@ -375,6 +376,7 @@
     "undo": "Hoàn tác",
     "unloadModels": "Gỡ mô hình khỏi bộ nhớ",
     "useDefaultStyles": "Dùng kiểu chữ mặc định",
+    "versions": "Các phiên bản dự án",
     "view": "Hiển thị",
     "zoomIn": "Phóng to",
     "zoomOut": "Thu nhỏ"
@@ -809,6 +811,23 @@
     "noNotes": "Không có ghi chú phát hành.",
     "retry": "Thử lại",
     "update": "Cập nhật"
+  },
+  "versions": {
+    "about": "Đưa dự án về trạng thái trước đó, kể cả sau khi khởi động lại. Có thể hoàn tác việc khôi phục.",
+    "close": "Đóng",
+    "delete": "Xóa phiên bản",
+    "deleteDescription": "Bạn sẽ không thể quay lại “{{name}}”. Bản thân dự án không thay đổi.",
+    "deleteTitle": "Xóa phiên bản?",
+    "kinds": {
+      "opened": "Khi mở",
+      "restore": "Trước khi khôi phục",
+      "run": "Trước khi xử lý"
+    },
+    "name": "Tên phiên bản",
+    "none": "Chưa có phiên bản nào.",
+    "restore": "Khôi phục",
+    "save": "Lưu",
+    "title": "Các phiên bản dự án"
   },
   "window": {
     "close": "Đóng",

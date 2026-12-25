@@ -40,6 +40,7 @@ pub shareable extern service C {
     fn text_compatible(text: [u8]) -> i64 = "kh_text_compatible";
     fn text_order(locale: [u8], a: [u8], b: [u8]) -> i32 = "kh_text_order";
     fn text_number(locale: [u8], skeleton: [u8], value: f64) -> i64 = "kh_text_number";
+    fn text_date(locale: [u8], seconds: i64) -> i64 = "kh_text_date";
     fn text_measures(locale: [u8], a: [u8], b: [u8]) -> i64 = "kh_text_measures";
     fn text_plural(locale: [u8], count: f64) -> i64 = "kh_text_plural";
     fn fonts_installed() -> i64 = "kh_fonts_installed";

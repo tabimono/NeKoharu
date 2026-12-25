@@ -15,6 +15,7 @@ const STEPS: u64 = 20
     /// By picture; an empty map removes its tiles.
     pub tiles: Vec<(Id, Map<(i32, i32), Hash>)> = []
 }
+fn Patch.empty(p: Patch) -> bool { p.pages.len() == 0 && p.tiles.len() == 0 && p.order is .None && p.chapters is .None && p.meta is .None }
 
 /// A step of history: its label, and the patch that takes it back, or makes it again.
 priv struct Step { label: str, patch: Patch }
@@ -49,6 +50,8 @@ pub fn Session.leave(move s: Session) needs { native.C } { s.db.leave() }
 priv fn persist(s: Session, patch: Patch) needs { native.C } fails { Error } {
     try {
         begin(s.db, s.project)?
+        // The first change of a session leaves a version of what it opened.
+        if s.revision == 1 { remember(s.db, s.project, "opened", "")? }
         write(s.db, s.project, patch)?
         script(s.db, "COMMIT")?
     } catch { e => {

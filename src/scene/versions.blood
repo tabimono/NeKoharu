@@ -1,0 +1,142 @@
+/// Versions of a project, kept in its file: as it was opened, before each run, and those the user names. A version lists its
+/// pages by hash, so one page that two versions share is held once. The tables are ours: other readers of the format pass
+/// over them, and may drop the tiles only a version names, which drops that version here.
+namespace scene
+
+/// How many of the versions nobody named are kept.
+const KEPT: i64 = 10
+
+/// A version: when it was made, in seconds since 1970, what for, and the name the user gave it, or none.
+pub struct Version { pub id: i64, pub made: i64, pub kind: str, pub name: str }
+
+@derive(std.Json) priv struct Listed { order: Vec<Id>, chapters: Vec<Id>, meta: Meta, pages: Vec<Hash> }
+
+priv const VERSIONS: str = """
+    CREATE TABLE IF NOT EXISTS versions(id INTEGER PRIMARY KEY, made INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, listed TEXT NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS states(hash TEXT PRIMARY KEY, page TEXT NOT NULL, tiles TEXT NOT NULL, blobs TEXT NOT NULL) STRICT;
+    """
+priv const UNLISTED: str = "DELETE FROM states WHERE hash NOT IN (SELECT value FROM versions, json_each(versions.listed, '$.pages'))"
+
+priv fn versioned(db: native.Db) -> bool needs { native.C } fails { Error } { run(db, "SELECT 1 FROM sqlite_schema WHERE name = 'versions'", [])?.rows.len() > 0 }
+
+/// Every picture of `layers`, the parts of blocks among them.
+priv fn pictures(layers: Vec<Layer>, mut out: Vec<Id>) {
+    for layer in layers {
+        out.push(layer.head.id)
+        if layer.content is .Block(b) {
+            out.push(b.view().mask.head.id)
+            out.push(b.view().cleanup.head.id)
+        }
+        pictures(layer.children, mut out)
+    }
+}
+
+/// Writes the project as it is as a version, in the write under way. One without a name that would repeat the last isn't made.
+priv fn remember(db: native.Db, project: Project, kind: str, name: str) needs { native.C } fails { Error } {
+    if project.order.len() == 0 { return }
+    script(db, VERSIONS)?
+    let listed = Listed { order: project.order.clone(), chapters: project.chapters.clone(), meta: project.meta.clone(), pages: [] }
+    for id in project.order {
+        let .Some(page) = project.pages.get_view(id) else { continue }
+        let own: Vec<Id> = []
+        pictures(page.layers, mut own)
+        let (lines, names): (Vec<str>, Set<Hash>) = ([], Set.new())
+        for picture in own {
+            let .Some(tiles) = project.tiles.get_view(picture) else { continue }
+            for (at, hash) in tiles.entries() {
+                lines.push("$picture ${at.0} ${at.1} $hash")
+                let _ = names.insert(hash)
+            }
+        }
+        lines.sort()
+        if page.background is .Some(b) { let _ = names.insert(b.file) }
+        name_files(page.layers, mut names)
+        let (json, tiles) = (std.json.encode(page), std.text.join(lines, "\n"))
+        let hash = Hash.of(std.bytes.of_str("$json\n$tiles"))
+        let blobs: Vec<str> = []
+        for n in names.items_view() { blobs.push(n.text()) }
+        let _ = run(db, "INSERT OR IGNORE INTO states VALUES (?1, ?2, ?3, ?4)", [.Text(hash.text()), .Text(json), .Text(tiles), .Text(std.text.join(blobs, " "))])?
+        listed.pages.push(hash)
+    }
+    let text = std.json.encode(listed)
+    if name == "" {
+        let last = run(db, "SELECT listed FROM versions ORDER BY id DESC LIMIT 1", [])?
+        if last.rows.len() > 0 && last.rows[0][0].text() == text { return }
+    }
+    let _ = run(db, "INSERT INTO versions(made, kind, name, listed) VALUES (unixepoch(), ?1, ?2, ?3)", [.Text(kind.clone()), .Text(name.clone()), .Text(text)])?
+    let _ = run(db, "DELETE FROM versions WHERE name = '' AND id NOT IN (SELECT id FROM versions WHERE name = '' ORDER BY id DESC LIMIT ?1)", [.Int(KEPT)])?
+    script(db, UNLISTED)?
+}
+
+/// The blobs that versions name. A version some of whose blobs are gone goes too.
+priv fn versions_name(db: native.Db, held: Set<str>, mut names: Set<str>) needs { native.C } fails { Error } {
+    if !versioned(db)? { return }
+    let whole = true
+    for row in run(db, "SELECT hash, blobs FROM states", [])?.rows {
+        let own = [n.clone() for n in row[1].text().split(" ") if n != ""]
+        let gone = false
+        for n in own { if !held.contains(n) { gone = true } }
+        if gone {
+            whole = false
+            let _ = run(db, "DELETE FROM versions WHERE EXISTS (SELECT 1 FROM json_each(versions.listed, '$.pages') WHERE value = ?1)", [row[0].clone()])?
+        } else { for n in own { let _ = names.insert(n.clone()) } }
+    }
+    if !whole { script(db, UNLISTED)? }
+}
+
+/// The project's versions, newest first.
+pub fn Session.versions(s: Session) -> Vec<Version> needs { native.C } fails { Error } {
+    if !versioned(s.db)? { return [] }
+    [Version { id: r[0].int(), made: r[1].int(), kind: r[2].text(), name: r[3].text() } for r in run(s.db, "SELECT id, made, kind, name FROM versions ORDER BY id DESC", [])?.rows]
+}
+/// Keeps the project as it is as a version: one the user names, or one made for `kind`, unless the last is the same.
+pub fn Session.keep(s: Session, kind: str, name: str) needs { native.C } fails { Error } {
+    try {
+        begin(s.db, s.project)?
+        remember(s.db, s.project, kind, name)?
+        script(s.db, "COMMIT")?
+    } catch { e => {
+        let _ = try script(s.db, "ROLLBACK")
+        fail e
+    } }
+}
+/// Drops a version. What only it names goes once the project opens again.
+pub fn Session.drop_version(s: Session, id: i64) needs { native.C } fails { Error } {
+    let _ = run(s.db, "DELETE FROM versions WHERE id = ?1", [.Int(id)])?
+    script(s.db, UNLISTED)?
+}
+
+/// Makes the project what it was in a version, as one step, after keeping it as it is.
+pub fn Session.restore(mut s: Session, id: i64) needs { native.C } fails { Error } {
+    let held = run(s.db, "SELECT listed FROM versions WHERE id = ?1", [.Int(id)])?
+    if held.rows.len() == 0 { fail Error.NotFound("version $id") }
+    let listed = read_json<Listed>(held.rows[0][0].text(), "version $id")?
+    let patch = Patch {}
+    let tiles: Map<Id, Map<(i32, i32), Hash>> = Map.new()
+    for hash in listed.pages {
+        let rows = run(s.db, "SELECT page, tiles FROM states WHERE hash = ?1", [.Text(hash.text())])?.rows
+        if rows.len() == 0 { fail Error.NotFound("page $hash") }
+        let page = read_json<Page>(rows[0][0].text(), "page $hash")?
+        for line in rows[0][1].text().split("\n") {
+            let parts = line.split(" ")
+            if parts.len() != 4 { continue }
+            let (picture, own) = (read_id(parts[0])?, read_hash(parts[3])?)
+            let at = ((try parts[1].parse_i64()).ok() ?? 0, (try parts[2].parse_i64()).ok() ?? 0)
+            if !tiles.contains(picture) { tiles.insert(picture, Map.new()) }
+            tiles.modify(picture) { mut m => m.insert((at.0.to_i32(), at.1.to_i32()), own) }
+        }
+        if s.project.pages.get_cloned(page.id) != .Some(page.clone()) { patch.pages.push((page.id, .Some(page))) }
+    }
+    for own in s.project.order { if !listed.order.contains(own) { patch.pages.push((own, .None)) } }
+    for own in s.project.tiles.keys() { if !tiles.contains(own) { patch.tiles.push((own, Map.new())) } }
+    for own in tiles.keys() {
+        let now = tiles.get_cloned(own) ?? Map.new()
+        if s.project.tiles.get_cloned(own) != .Some(now.clone()) { patch.tiles.push((own, now)) }
+    }
+    if s.project.order != listed.order { patch.order = .Some(listed.order.clone()) }
+    if s.project.chapters != listed.chapters { patch.chapters = .Some(listed.chapters.clone()) }
+    if s.project.meta != listed.meta { patch.meta = .Some(listed.meta.clone()) }
+    if patch.empty() { return }
+    s.keep("restore", "")?
+    s.apply("restore_version", move patch)?
+}

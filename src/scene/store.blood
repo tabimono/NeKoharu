@@ -163,7 +163,7 @@ priv fn name_files(layers: Vec<Layer>, mut names: Set<Hash>) {
     }
 }
 
-/// Fails if a blob the project names is missing, then removes the ones it doesn't name. Undo steps
+/// Fails if a blob the project names is missing, then removes the ones neither it nor a version names. Undo steps
 /// name blobs too, but none survive closing, so this only runs on open.
 priv fn sweep(db: native.Db, project: Project) needs { native.C } fails { Error } {
     let names: Set<Hash> = Set.new()
@@ -172,13 +172,17 @@ priv fn sweep(db: native.Db, project: Project) needs { native.C } fails { Error 
         if page.background is .Some(b) { let _ = names.insert(b.file) }
         name_files(page.layers, mut names)
     }
-    let unnamed: Vec<str> = []
+    let (unnamed, held): (Vec<str>, Set<str>) = ([], Set.new())
     let found: u64 = 0
     for row in run(db, "SELECT hash FROM blobs", [])?.rows {
         let text = row[0].text()
+        let _ = held.insert(text.clone())
         if names.contains(read_hash(text)?) { found += 1 } else { unnamed.push(text) }
     }
     if found != names.len() { fail Error.Corrupt("${names.len() - found} of its blobs are missing") }
+    let kept: Set<str> = Set.new()
+    versions_name(db, held, mut kept)?
+    unnamed.retain { h => !kept.contains(h) }
     if unnamed.len() == 0 { return }
     script(db, "BEGIN")?
     for hash in unnamed { let _ = run(db, "DELETE FROM blobs WHERE hash = ?1", [.Text(hash.clone())])? }

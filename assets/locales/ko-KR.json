@@ -195,6 +195,7 @@
       "recognize": "OCR",
       "replace_text": "텍스트 바꾸기",
       "resize": "크기 조정",
+      "restore_version": "버전 복원",
       "rotate": "회전",
       "set_locked": "잠금/잠금 해제",
       "set_source_text": "원문 편집",
@@ -375,6 +376,7 @@
     "undo": "실행 취소",
     "unloadModels": "모델 언로드",
     "useDefaultStyles": "기본 서체 사용",
+    "versions": "프로젝트 버전",
     "view": "보기",
     "zoomIn": "확대",
     "zoomOut": "축소"
@@ -809,6 +811,23 @@
     "noNotes": "릴리스 노트가 제공되지 않았습니다.",
     "retry": "다시 시도",
     "update": "업데이트"
+  },
+  "versions": {
+    "about": "다시 시작한 뒤에도 프로젝트를 이전 상태로 되돌립니다. 복원은 실행 취소할 수 있습니다.",
+    "close": "닫기",
+    "delete": "버전 삭제",
+    "deleteDescription": "“{{name}}”(으)로 돌아갈 수 없게 됩니다. 프로젝트 자체는 그대로입니다.",
+    "deleteTitle": "버전을 삭제할까요?",
+    "kinds": {
+      "opened": "열었을 때",
+      "restore": "복원 전",
+      "run": "처리 전"
+    },
+    "name": "버전 이름",
+    "none": "아직 버전이 없습니다.",
+    "restore": "복원",
+    "save": "저장",
+    "title": "프로젝트 버전"
   },
   "window": {
     "close": "닫기",

@@ -1,0 +1,90 @@
+/// The versions of the project: what it was when it was opened, before each run, and whenever the user kept one.
+namespace app
+
+enum VersionMsg { Open, Close, Name(str), Save, Restore(i64), Doom(Option<(i64, str)>), Drop(i64) }
+
+priv const WIDE_CARD: f32 = 480.0
+
+fn State.on_versions(mut s: State, msg: VersionMsg, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error } {
+    if s.open.len() == 0 { return }
+    s.finish()?
+    match msg {
+        .Close => {
+            s.versions = .None
+            c.focus(canvas_id())
+            return
+        }
+        .Name(text) => return s.version_name = text.clone()
+        .Open => s.version_name = ""
+        .Save => {
+            if s.version_name.trim() == "" { return }
+            s.open[0].session.keep("", s.version_name.trim())?
+            s.version_name = ""
+        }
+        .Restore(id) => {
+            // A run goes on writing what it works on.
+            if s.running() { return }
+            s.open[0].session.restore(id)?
+            s.touched(mut c)
+            for own in s.open[0].session.project.order.clone() { s.stale(own) }
+            s.versions = .None
+            c.focus(canvas_id())
+            return
+        }
+        // Asked about first.
+        .Doom(which) => return s.doomed_version = which.clone()
+        .Drop(id) => {
+            s.doomed_version = .None
+            s.open[0].session.drop_version(id)?
+        }
+    }
+    s.versions = .Some([(own.clone(), native.date(s.words.locale, own.made)) for own in s.open[0].session.versions()?])
+}
+
+fn State.versions_card(s: State, mut v: ui.View<Msg>, all: Vec<(scene.Version, str)>) {
+    let t = s.theme
+    v.stack("versions", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, fade_enter: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Versions(.Close))
+        v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0, 0.4)) }) })
+        v.on_click(.Versions(.Close))
+        v.decorative()
+        v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: WIDE_CARD }, gap: 14.0, style: floating(mut v, t, 20.0) }) { mut v =>
+                v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                    v.text_box("title", s.words.t("versions.title"), .Fill, .Hug, ink(mut v, t.fg, semibold(14.0)))
+                    icon_button(mut v, t, "close", .X, s.words.t("versions.close"), 28.0, false, t.muted, .Versions(.Close))
+                }
+                paragraph(mut v, "about", s.words.t("versions.about"), 11.0, t.muted, WIDE_CARD - 48.0, .Start)
+                s.version_line(mut v)
+                rule(mut v, t, "rule", false)
+                if all.len() == 0 { v.text("none", s.words.t("versions.none"), ink(mut v, t.muted, font(11.0))) } else { s.versions_list(mut v, all) }
+            }
+        }
+    }
+}
+priv fn State.version_line(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    v.row("new", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+        let field = v.style(ui.Style { bg: .Some(t.canvas), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), color: .Some(t.fg), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(12.0), pad: ui.Insets.xy(10.0, 8.0) })
+        v.field("name", s.words.t("versions.name"), s.version_name, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: field }) { move text => .Versions(.Name(text)) }
+        v.on_key(.Enter, ui.Mods {}, .Versions(.Save))
+        button(mut v, t, "save", s.words.t("versions.save"), s.version_name.trim() != "", false, .Hug, .Versions(.Save))
+    }
+}
+priv fn State.versions_list(s: State, mut v: ui.View<Msg>, all: Vec<(scene.Version, str)>) {
+    let t = s.theme
+    v.scroll("all", ui.Box { w: .Fill, h: .Fixed { pt: (all.len().to_f32() * 44.0).min(308.0) } }) { mut v =>
+        for i in 0..all.len() {
+            let (own, day): (view scene.Version, str) = (all[i].0, all[i].1.clone())
+            let name = if own.name == "" { s.words.t("versions.kinds.${own.kind}") } else { own.name.clone() }
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+                v.col("about", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text_box("name", name, .Fill, .Fixed { pt: 16.0 }, ink(mut v, t.fg, if own.name == "" { font(12.0) } else { medium(12.0) }))
+                    v.text("day", day, ink(mut v, t.muted, font(10.0)))
+                }
+                icon_button(mut v, t, "delete", .Trash2, s.words.t("versions.delete"), 28.0, false, t.muted, .Versions(.Doom(.Some((own.id, name.clone())))))
+                if !s.running() { plain_button(mut v, t, "restore", s.words.t("versions.restore"), .Versions(.Restore(own.id))) }
+            }
+        }
+    }
+}

@@ -195,6 +195,7 @@
       "recognize": "OCR",
       "replace_text": "取代文字",
       "resize": "調整大小",
+      "restore_version": "還原版本",
       "rotate": "旋轉",
       "set_locked": "鎖定或解鎖",
       "set_source_text": "編輯原文",
@@ -375,6 +376,7 @@
     "undo": "復原",
     "unloadModels": "卸載模型",
     "useDefaultStyles": "使用預設書體",
+    "versions": "專案版本",
     "view": "檢視",
     "zoomIn": "放大",
     "zoomOut": "縮小"
@@ -809,6 +811,23 @@
     "noNotes": "未提供發行說明。",
     "retry": "重試",
     "update": "更新"
+  },
+  "versions": {
+    "about": "即使重新啟動後也能讓專案回到先前的狀態。還原可以復原。",
+    "close": "關閉",
+    "delete": "刪除版本",
+    "deleteDescription": "將無法再回到「{{name}}」。專案本身不變。",
+    "deleteTitle": "刪除版本？",
+    "kinds": {
+      "opened": "開啟時",
+      "restore": "還原之前",
+      "run": "處理之前"
+    },
+    "name": "版本名稱",
+    "none": "尚無版本。",
+    "restore": "還原",
+    "save": "儲存",
+    "title": "專案版本"
   },
   "window": {
     "close": "關閉",

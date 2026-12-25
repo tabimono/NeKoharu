@@ -195,6 +195,7 @@
       "recognize": "OCR",
       "replace_text": "Metni değiştir",
       "resize": "Yeniden boyutlandır",
+      "restore_version": "Sürümü geri yükle",
       "rotate": "Döndür",
       "set_locked": "Kilitle veya kilidi aç",
       "set_source_text": "Kaynak metni düzenle",
@@ -375,6 +376,7 @@
     "undo": "Geri Al",
     "unloadModels": "Modelleri bellekten kaldır",
     "useDefaultStyles": "Varsayılan Stilleri Kullan",
+    "versions": "Proje sürümleri",
     "view": "Görünüm",
     "zoomIn": "Yakınlaştır",
     "zoomOut": "Uzaklaştır"
@@ -809,6 +811,23 @@
     "noNotes": "Sürüm notu sağlanmadı.",
     "retry": "Tekrar dene",
     "update": "Güncelle"
+  },
+  "versions": {
+    "about": "Yeniden başlattıktan sonra bile projeyi önceki hâline döndürün. Geri yükleme geri alınabilir.",
+    "close": "Kapat",
+    "delete": "Sürümü sil",
+    "deleteDescription": "“{{name}}” sürümüne artık dönülemez. Projenin kendisi değişmez.",
+    "deleteTitle": "Sürüm silinsin mi?",
+    "kinds": {
+      "opened": "Açıldığında",
+      "restore": "Geri yüklemeden önce",
+      "run": "İşlemden önce"
+    },
+    "name": "Sürüm adı",
+    "none": "Henüz sürüm yok.",
+    "restore": "Geri yükle",
+    "save": "Kaydet",
+    "title": "Proje sürümleri"
   },
   "window": {
     "close": "Kapat",

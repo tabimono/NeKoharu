@@ -159,3 +159,45 @@ test "neighbouring pages join right to left with their layers as they were, chap
         s.close()
     }
 }
+
+test "a version brings back the pages and pixels it was made with, after the project closed too" {
+    provide { std.sys.Host, native.C } {
+        let dir = std.test.TempDir.with_prefix("scene")?
+        let path = "${dir.path()}/a.khr"
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = Session.create(path, Meta {})?
+        let one = Rect { x: 1, y: 2, width: 1, height: 1 }
+        let made = s.edit("add", [
+            .AddPage { id: "$$a", index: 0, size: .Some(Size { width: 100, height: 80 }), background: .None, within: .None, name: .Some("one") }
+            .AddLayer { id: "$$r", page: "$$a", parent: "", index: 0, layer: Layer.of(.Raster(Raster { offset: Offset { x: 0, y: 0 } })) }
+            .WritePixels { layer: "$$r", rect: one, pixels: [9, 8, 7, 255] }
+        ])?
+        let (page, raster) = (made[0].id, made[1].id)
+        assert s.versions()?.len() == 0
+        s.keep("", "clean")?
+        // Nothing changed since.
+        s.keep("run", "")?
+        assert s.versions()?.len() == 1
+        let _ = s.edit("paint", [.WritePixels { layer: raster.text(), rect: one, pixels: [1, 1, 1, 255] }])?
+        s.close()
+        s = Session.open(path, Meta {})?
+        let _ = s.edit("delete", [.RemovePage { page: page.text() }])?
+        // As it was opened, before that edit.
+        assert s.versions()?.len() == 2 && s.versions()?[0].kind == "opened"
+        s.close()
+        s = Session.open(path, Meta {})?
+        let clean = s.versions()?[1].id
+        s.restore(clean)?
+        assert s.project.order == [page] && s.pixels(raster, .Rgba8, one)? == [9, 8, 7, 255]
+        s.undo()?
+        assert s.project.order.len() == 0
+        s.close()
+        // Another reader of the format drops the tiles only versions name, which drops those versions and no more.
+        let db = connect(path, false)?
+        script(db, "DELETE FROM blobs")?
+        db.close()
+        s = Session.open(path, Meta {})?
+        assert s.versions()?.len() == 0 && s.project.order.len() == 0
+        s.close()
+    }
+}

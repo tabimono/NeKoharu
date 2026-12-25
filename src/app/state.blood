@@ -6,7 +6,7 @@ namespace app
 fn Menu.top(m: Menu) -> Menu { if m is .Import || m is .Export || m is .ExportSelected { .File } else { m } }
 
 /// What a menu's entry, or its keys, does.
-@derive(Copy, Eq) enum Act { CloseProject, Copy, Paste, PasteLayers, Duplicate, PreviousPage, NextPage, Undo, Redo, Unload, UseStyles, SaveStyles, SelectAll, Find, Palette, Delete, ZoomIn, ZoomOut, Fit, ActualSize, Original, Rulers, Grid, Snap, Deselect, History }
+@derive(Copy, Eq) enum Act { CloseProject, Versions, Copy, Paste, PasteLayers, Duplicate, PreviousPage, NextPage, Undo, Redo, Unload, UseStyles, SaveStyles, SelectAll, Find, Palette, Delete, ZoomIn, ZoomOut, Fit, ActualSize, Original, Rulers, Grid, Snap, Deselect, History }
 
 enum Msg {
     Named(str)
@@ -145,6 +145,7 @@ enum Msg {
     /// The history's window dragged this far from its corner, from this far, or closed; and the step gone to.
     Shift(Option<(Spot, Spot)>)
     GoTo(u64)
+    Versions(VersionMsg)
     Zoom(f32)
     /// On the canvas, in points from its corner.
     Down { x: f32, y: f32, hand: bool, clicks: u32, keys: canvas.Keys }
@@ -310,6 +311,10 @@ struct State {
     edging: Option<Edge> = .None
     /// How far the history's window is from its corner, while it shows, and was before the last drag.
     history: Option<(Spot, Spot)> = .None
+    /// The project's versions, each with its day and time, while they show, and the name typed for a new one.
+    versions: Option<Vec<(scene.Version, str)>> = .None
+    version_name: str = ""
+    doomed_version: Option<(i64, str)> = .None
     /// What the type bar shows, one while there's a text for it, and a colour its wells were given.
     typo: Vec<Typo> = []
     dyed: Option<(Well, Option<scene.Rgba>)> = .None
@@ -639,6 +644,7 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
             s.finish()?
             if s.open.len() > 0 && s.open[0].session.go_to(step)? { s.touched(mut c) }
         }
+        .Versions(msg) => s.on_versions(msg, mut c)?
         .Zoom(percent) => if s.open.len() > 0 { s.open[0].canvas.view.zoom_to(percent.to_f64() / 100.0) }
         .Blink(beat) => {
             if beat != s.beat || s.area() is .None && (s.open.len() == 0 || s.open[0].canvas.typing.len() == 0) { return }
@@ -777,6 +783,7 @@ priv fn State.act(mut s: State, lanes: work.Lanes, act: Act, mut c: ui.Cmds<Msg>
         .PreviousPage => s.turn_page(false)
         .NextPage => s.turn_page(true)
         .Find => s.on_seek(.Open, mut c)?
+        .Versions => s.on_versions(.Open, mut c)?
         .History => s.history = if s.history is .None { .Some((Spot { x: 0.0, y: 0.0 }, Spot { x: 0.0, y: 0.0 })) } else { .None }
         .Snap => if s.chosen.canvas.grid.shown { s.chosen.canvas.grid.snap = !s.chosen.canvas.grid.snap }
     }
