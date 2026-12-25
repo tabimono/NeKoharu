@@ -769,6 +769,8 @@
     "lasso": "套索",
     "magic_wand": "魔棒",
     "marquee": "矩形选框",
+    "ocr": "文字识别",
+    "ocr_clean": "文字识别并清理",
     "pan": "平移",
     "remove": "移除",
     "rotate": "旋转视图",

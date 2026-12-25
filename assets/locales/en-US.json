@@ -769,6 +769,8 @@
     "lasso": "Lasso",
     "magic_wand": "Magic Wand",
     "marquee": "Rectangular Marquee",
+    "ocr": "OCR",
+    "ocr_clean": "OCR and clean",
     "pan": "Pan",
     "remove": "Remove",
     "rotate": "Rotate View",

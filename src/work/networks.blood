@@ -49,12 +49,14 @@ fn Networks.detect(mut n: Networks, l: Lanes, mut store: runtime.Store, job: Job
         let at = n.files(l, mut store, job, ocr.FONTS_REPOSITORY, ocr.FONTS_REVISION, ["kernels.json", "model.safetensors"])?
         n.styles.push(ocr.FontReader.load(std.sys.Fs.read_text("$at/kernels.json")?, "$at/model.safetensors", native.CPU, native.FLOAT)?)
     }
-    let found = pipeline.detected(n.detector[0].run(picture, config.over(n.detector[0].thresholds))?, picture, config)
+    let look = if job.within is .Some(own) { pipeline.Look.into(own, picture) } else { pipeline.Look.whole(picture) }
+    if job.within is .Some(_) { config.onomatopoeia = true }
+    let found = look.detected(n.detector[0].run(look.shown(picture), config.over(n.detector[0].thresholds))?, picture, config)
     let kernels: Vec<Vec<f32>> = if config.style {
         let crops = found.crops(picture)
         found.averaged(crops, n.styles[0].read([c.1.clone() for c in crops])?)
     } else { [] }
-    l.hand(.Networks, job, mut s, { now => if now.project.page(job.page) is .Some(p) { found.ops(p, kernels, config.model.name()) } else { [] } })?
+    l.hand(.Networks, job, mut s, { now => if now.project.page(job.page) is .Some(p) { if job.within is .Some(_) { found.added(p, kernels, config.model.name()) } else { found.ops(p, kernels, config.model.name()) } } else { [] } })?
 }
 
 fn Networks.recognize(mut n: Networks, l: Lanes, mut store: runtime.Store, job: Job, mut s: scene.Session) needs { native.Torch, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError, std.json.Bad, std.Malformed, scene.Error, Stopped } {

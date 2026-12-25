@@ -769,6 +769,8 @@
     "lasso": "올가미",
     "magic_wand": "자동 선택",
     "marquee": "사각형 선택 윤곽",
+    "ocr": "OCR",
+    "ocr_clean": "OCR 및 정리",
     "pan": "이동",
     "remove": "제거",
     "rotate": "회전 보기",

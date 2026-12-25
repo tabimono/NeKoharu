@@ -769,6 +769,8 @@
     "lasso": "Lasso",
     "magic_wand": "Baguette magique",
     "marquee": "Rectangle de sélection",
+    "ocr": "OCR",
+    "ocr_clean": "OCR et nettoyage",
     "pan": "Déplacer",
     "remove": "Retirer",
     "rotate": "Rotation de l’affichage",

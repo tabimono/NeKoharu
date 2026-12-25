@@ -219,9 +219,9 @@ pub fn Canvas.down(mut c: Canvas, mut r: page.Renderer, with: Settings, on: scen
             if !at.keys.alt { return c.stroke(.CloneStamp, with, on, at) }
             c.source = .Some(Source { at: at.page })
         }
-        .Text | .Block => {
+        .Text | .Block | .Ocr | .OcrClean => {
             let start = snapped(c.view, with.grid, at)
-            c.gesture = .Draft(Draft { block: with.tool is .Block, start, current: start })
+            c.gesture = .Draft(Draft { tool: with.tool, start, current: start })
         }
         .DirectSelect => c.reshape(at)
         .Draw | .Eraser | .Remove => return c.stroke(with.tool, with, on, at)
@@ -364,7 +364,7 @@ pub fn Canvas.up(mut c: Canvas, mut r: page.Renderer, with: Settings, held: scen
         .Type => if c.typing.len() > 0 { c.typing[0].release(on) } else { [] }
         // A text drafted with the text tool is typed into at once, with nothing selected.
         .Draft(d) => {
-            if d.block { return d.boxed(c.view, on) }
+            if !(d.tool is .Text) { return d.boxed(c.view, on) }
             c.selection.clear()
             c.typing = [Typing.start(mut r.library, held.project.meta, .None, d.text(c.view))?]
             []
@@ -423,7 +423,7 @@ pub fn Canvas.cursor(c: Canvas, with: Settings, hand: bool) -> Cursor {
         .None => ()
         .Pan { .. } | .Turn { .. } => return .Grabbing
         .Type => if c.pointer is .Some(at) && c.typing.len() > 0 { return c.typing[0].cursor(c.view, at) ?? .Text }
-        .Draft(d) => return if d.block { .Crosshair } else { .Text }
+        .Draft(d) => return d.tool.cursor()
         .Reshape(_) | .Gather(_) => return .Arrow
         .Marquee { .. } => return .Arrow
         .Transform(t) => return t.cursor()

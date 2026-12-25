@@ -2,11 +2,11 @@
 namespace app
 
 /// What a key can be given to.
-@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") enum Shortcut { Undo, Redo, Paste, SelectAll, Find, Delete, Copy, Duplicate, PreviousPage, NextPage, ZoomIn, ZoomOut, Fit, ActualSize, Original, Rulers, Grid, Snap, Layers, Bold, Italic, BiggerType, SmallerType, TighterLeading, LooserLeading, TighterTracking, LooserTracking, AlignStart, AlignCenter, AlignEnd, Deselect, Select, DirectSelect, Marquee, Lasso, MagicWand, Text, Block, Draw, Eraser, ColorPicker, Remove, CloneStamp, Pan, Rotate, SmallerBrush, BiggerBrush }
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") enum Shortcut { Undo, Redo, Paste, SelectAll, Find, Delete, Copy, Duplicate, PreviousPage, NextPage, ZoomIn, ZoomOut, Fit, ActualSize, Original, Rulers, Grid, Snap, Layers, Bold, Italic, BiggerType, SmallerType, TighterLeading, LooserLeading, TighterTracking, LooserTracking, AlignStart, AlignCenter, AlignEnd, Deselect, Select, DirectSelect, Marquee, Lasso, MagicWand, Text, Block, Ocr, OcrClean, Draw, Eraser, ColorPicker, Remove, CloneStamp, Pan, Rotate, SmallerBrush, BiggerBrush }
 
 /// The shortcuts as the menus and the bars group them, each with its name and its key: what's held with it, then a letter, what a
 /// US layout types there, or a key's name.
-priv const COMMANDS: [(str, Shortcut, str, str); 47] = [
+priv const COMMANDS: [(str, Shortcut, str, str); 49] = [
     ("menu.edit", Shortcut.Undo, "menu.undo", "Ctrl+z"), ("menu.edit", Shortcut.Redo, "menu.redo", "Ctrl+Shift+z"), ("menu.edit", Shortcut.Copy, "menu.copy", "Ctrl+c"), ("menu.edit", Shortcut.Paste, "menu.paste", "Ctrl+v")
     ("menu.edit", Shortcut.SelectAll, "menu.selectAllLayers", "Ctrl+a"), ("menu.edit", Shortcut.Find, "menu.find", "Ctrl+f"), ("menu.edit", Shortcut.Deselect, "fill.deselect", "Ctrl+d"), ("menu.edit", Shortcut.Duplicate, "menu.duplicate", "Ctrl+j"), ("menu.edit", Shortcut.Delete, "menu.delete", "Delete")
     ("settings.keyboard.pages", Shortcut.PreviousPage, "settings.keyboard.previousPage", "a"), ("settings.keyboard.pages", Shortcut.NextPage, "settings.keyboard.nextPage", "d")
@@ -17,7 +17,7 @@ priv const COMMANDS: [(str, Shortcut, str, str); 47] = [
     ("settings.keyboard.text", Shortcut.TighterTracking, "settings.keyboard.tighterTracking", "Alt+ArrowLeft"), ("settings.keyboard.text", Shortcut.LooserTracking, "settings.keyboard.looserTracking", "Alt+ArrowRight"), ("settings.keyboard.text", Shortcut.AlignStart, "inspector.alignLeft", "Ctrl+Shift+l")
     ("settings.keyboard.text", Shortcut.AlignCenter, "inspector.alignCenter", "Ctrl+Shift+c"), ("settings.keyboard.text", Shortcut.AlignEnd, "inspector.alignRight", "Ctrl+Shift+r")
     ("settings.keyboard.tools", Shortcut.Select, "tools.select", "v"), ("settings.keyboard.tools", Shortcut.DirectSelect, "tools.direct_select", "Shift+a"), ("settings.keyboard.tools", Shortcut.Marquee, "tools.marquee", "m"), ("settings.keyboard.tools", Shortcut.Lasso, "tools.lasso", "l"), ("settings.keyboard.tools", Shortcut.MagicWand, "tools.magic_wand", "w")
-    ("settings.keyboard.tools", Shortcut.Text, "tools.text", "t"), ("settings.keyboard.tools", Shortcut.Block, "tools.block", "k"), ("settings.keyboard.tools", Shortcut.Draw, "tools.draw", "b"), ("settings.keyboard.tools", Shortcut.Eraser, "tools.eraser", "e"), ("settings.keyboard.tools", Shortcut.ColorPicker, "tools.color_picker", "i")
+    ("settings.keyboard.tools", Shortcut.Text, "tools.text", "t"), ("settings.keyboard.tools", Shortcut.Block, "tools.block", "k"), ("settings.keyboard.tools", Shortcut.Ocr, "tools.ocr", "o"), ("settings.keyboard.tools", Shortcut.OcrClean, "tools.ocr_clean", "Shift+o"), ("settings.keyboard.tools", Shortcut.Draw, "tools.draw", "b"), ("settings.keyboard.tools", Shortcut.Eraser, "tools.eraser", "e"), ("settings.keyboard.tools", Shortcut.ColorPicker, "tools.color_picker", "i")
     ("settings.keyboard.tools", Shortcut.Remove, "tools.remove", "j"), ("settings.keyboard.tools", Shortcut.CloneStamp, "tools.clone_stamp", "s"), ("settings.keyboard.tools", Shortcut.Pan, "tools.pan", "h"), ("settings.keyboard.tools", Shortcut.Rotate, "tools.rotate", "r")
     ("settings.keyboard.tools", Shortcut.SmallerBrush, "tools.decreaseBrushSize", "["), ("settings.keyboard.tools", Shortcut.BiggerBrush, "tools.increaseBrushSize", "]")
 ]

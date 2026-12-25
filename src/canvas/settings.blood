@@ -15,6 +15,10 @@ pub enum Tool {
     Text
     /// Draws a text block, for a text detection missed.
     Block
+    /// Draws a text block that's read and translated at once.
+    Ocr
+    /// Draws a box whose lettering is found, read, translated and cleaned at once.
+    OcrClean
     Draw
     Eraser
     ColorPicker
@@ -112,7 +116,7 @@ pub fn Tool.cursor(t: Tool) -> Cursor {
         .Select | .DirectSelect => .Arrow
         .Text => .Text
         .Draw | .Eraser | .Remove | .CloneStamp => .Hidden
-        .Marquee | .Lasso | .MagicWand | .Block | .ColorPicker => .Crosshair
+        .Marquee | .Lasso | .MagicWand | .Block | .Ocr | .OcrClean | .ColorPicker => .Crosshair
         .Pan | .Rotate => .Grab
     }
 }
@@ -123,6 +127,10 @@ pub enum Effect {
     Edit { label: str, ops: Vec<scene.Op>, selects: Vec<str> }
     /// The colour picked, opaque.
     Color(scene.Rgba)
+    /// Reads and translates the blocks the edit before it selected.
+    Read
+    /// Finds the lettering in this part of the page, reads, translates and cleans it.
+    Clean(scene.Rect)
     /// An area to run inpainting on, its pixels and their coverage, and the raster or clean-up the result goes onto, or with
     /// none, the layers that show there.
     Inpaint { layer: Option<scene.Id>, rect: scene.Rect, mask: Vec<u8> }

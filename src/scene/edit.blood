@@ -238,6 +238,20 @@ priv fn texts_in(layers: Vec<Layer>, mut out: Vec<(Id, bool)>) {
         texts_in(layer.children, mut out)
     }
 }
+/// Where a block over `at` goes: the balloon under it, else the panel, else the page itself, which is no layer, and how many
+/// layers that has.
+pub fn Page.holder(p: Page, at: geom.Point) -> (Id, u64) { under(p.layers, true, at) ?? under(p.layers, false, at) ?? (Id.none(), p.layers.len()) }
+/// The topmost unlocked balloon, or panel, whose outline holds `at`, and how many layers it has.
+priv fn under(layers: Vec<Layer>, balloon: bool, at: geom.Point) -> Option<(Id, u64)> {
+    for i in 0..layers.len() {
+        let layer: view Layer = layers[layers.len() - 1 - i]
+        if layer.head.locked { continue }
+        if under(layer.children, balloon, at) is .Some(own) { return .Some(own) }
+        let path: Option<geom.Path> = match layer.content { .Balloon(p) => if balloon { .Some(p.outline.path()) } else { .None }, .Panel(p) => if balloon { .None } else { .Some(p.outline.path()) }, _ => .None }
+        if path is .Some(own) && geom.winding(own.flatten(0.1), at) != 0 { return .Some((layer.head.id, layer.children.len())) }
+    }
+    .None
+}
 /// The page's blocks, in reading order.
 pub fn Page.blocks(p: Page) -> Vec<(Id, Block)> {
     let out: Vec<(Id, Block)> = []

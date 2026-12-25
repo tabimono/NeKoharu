@@ -238,3 +238,19 @@ test "an area goes onto the layer it names, or those that show, and opens a clea
         s.close()
     }
 }
+
+priv fn glyph(x: u64, y: u64) -> layout.Detection { layout.Detection { label: .Text, score: 0.9, bbox: layout.Box { x0: x.to_f32(), y0: y.to_f32(), x1: x.to_f32() + 8.0, y1: y.to_f32() + 8.0 }, mask: layout.Mask { x, y, g: pix.Grid.filled<u8>(8, 8, 255) } } }
+
+test "a box takes the lettering whose middle is in it from its crop, or is one text itself, and none a block holds" {
+    let picture = pix.Grid.filled<pix.Rgb>(200, 200, pix.Rgb { r: 255, g: 255, b: 255 })
+    let look = Look.into(at_rect(100, 50, 60, 100), picture)
+    assert look.part == at_rect(90, 40, 80, 120)
+    let found = look.detected([glyph(30, 30), glyph(0, 30)], picture, DetectorConfig {})
+    assert found.layout.lettering.len() == 1 && found.layout.lettering[0].bbox.rect().center().x > 120.0
+    let whole = look.detected([glyph(0, 30)], picture, DetectorConfig {})
+    assert whole.masks[0] == .Some((at_rect(100, 50, 60, 100), Vec.filled<u8>(6000, 255)))
+    let page = scene.Page { id: scene.Id.none(), size: scene.Size { width: 200, height: 200 }, background: .None, name: .None, layers: [] }
+    assert whole.added(page, [], "m").len() == 2
+    page.layers.push(scene.Layer.of(block_of(whole.layout.lettering[0], .None)))
+    assert whole.added(page, [], "m").len() == 0 && blocks_in(page, at_rect(100, 50, 60, 100)).len() == 1
+}

@@ -44,6 +44,41 @@ pub fn detected(move detections: Vec<layout.Detection>, picture: pix.Grid<pix.Rg
     Detected { layout: found, typography, masks }
 }
 
+/// The part of a page the detector is shown, and the box in it the user drew, whose lettering is asked for.
+pub struct Look { part: scene.Rect, within: Option<scene.Rect> }
+/// What's shown around a box, as a share of its longer side, so lettering its edge cuts through still reads as whole.
+priv const BESIDE: f64 = 0.1
+pub fn Look.whole(picture: pix.Grid<pix.Rgb>) -> Look { Look { part: scene.Rect { x: 0, y: 0, width: picture.w.to_u32(), height: picture.h.to_u32() }, within: .None } }
+/// A box is looked into on a crop, where small lettering takes far more of what the detector sees than on the whole page.
+pub fn Look.into(r: scene.Rect, picture: pix.Grid<pix.Rgb>) -> Look {
+    let by = (std.num.max(r.width, r.height).to_f64() * BESIDE).round()
+    let wide = geom.Rect.sized(r.x.to_f64() - by, r.y.to_f64() - by, r.width.to_f64() + 2.0 * by, r.height.to_f64() + 2.0 * by)
+    Look { part: covering(wide, picture.w, picture.h) ?? r, within: .Some(r) }
+}
+pub fn Look.shown(l: Look, picture: pix.Grid<pix.Rgb>) -> pix.Grid<pix.Rgb> { cut(picture, l.part) }
+/// The page's layout by what the detector found in the part shown: of a box, the lettering whose middle is in it, or the box
+/// itself as one text when there's none.
+pub fn Look.detected(l: Look, move detections: Vec<layout.Detection>, picture: pix.Grid<pix.Rgb>, config: DetectorConfig) -> Detected {
+    let .Some(own) = l.within else { return detected(move detections, picture, config) }
+    let (left, top) = (l.part.x.to_u64(), l.part.y.to_u64())
+    let (x, y) = (left.to_f32(), top.to_f32())
+    let found: Vec<layout.Detection> = []
+    for d in detections {
+        let b = layout.Box { x0: d.bbox.x0 + x, y0: d.bbox.y0 + y, x1: d.bbox.x1 + x, y1: d.bbox.y1 + y }
+        if !d.label.is_lettering() || !holds_middle(own, b.rect()) { continue }
+        found.push(layout.Detection { label: d.label, score: d.score, bbox: b, mask: layout.Mask { x: d.mask.x + left, y: d.mask.y + top, g: d.mask.g.clone() } })
+    }
+    if found.len() > 0 { return detected(move found, picture, config) }
+    let (w, h) = (own.width.to_u64(), own.height.to_u64())
+    let mask = pix.Grid.filled<u8>(w, h, 255)
+    let bbox = layout.Box { x0: own.x.to_f32(), y0: own.y.to_f32(), x1: (own.x + own.width.to_i32()).to_f32(), y1: (own.y + own.height.to_i32()).to_f32() }
+    let whole = layout.Lettering { text: true, score: 1.0, bbox, mask: layout.Mask { x: own.x.to_u64(), y: own.y.to_u64(), g: mask.clone() } }
+    Detected { layout: layout.Layout { width: picture.w, height: picture.h, lettering: [whole], bubbles: [], panels: [] }, typography: [.None], masks: [.Some((own, mask.data))] }
+}
+priv fn holds_middle(r: scene.Rect, b: geom.Rect) -> bool { geom.Rect.sized(r.x.to_f64(), r.y.to_f64(), r.width.to_f64(), r.height.to_f64()).contains(b.center()) }
+/// The page's blocks whose source has its middle in `r`.
+pub fn blocks_in(page: scene.Page, r: scene.Rect) -> Vec<scene.Id> { [id for (id, b) in page.blocks() if b.source.bounds() is .Some(own) && holds_middle(r, own)] }
+
 /// The margins a lettering's font is read under, as shares of its box on each side: YuzuMarker's training crops take 7%, and
 /// its reading moves with the margin, so the readings under these are averaged. On Manga109, moving a single crop's 7% to 3%
 /// or 12% changed the style placed for 8% of balloon texts, 17% of free texts, and 18% of sound effects, and for 1%, 4%, and
@@ -145,6 +180,22 @@ pub fn Detected.ops(d: Detected, page: scene.Page, kernels: Vec<Vec<f32>>, model
     let tree = tree_of(d.layout, kept)
     let labels: u64 = 0
     d.add(tree, tree.top, page.id.text(), "", first, kernels, model, mut labels, mut ops)
+    ops
+}
+/// The ops adding the letterings no block of the page holds yet, each in the balloon or the panel under its middle.
+pub fn Detected.added(d: Detected, page: scene.Page, kernels: Vec<Vec<f32>>, model: str) -> Vec<scene.Op> {
+    let ops: Vec<scene.Op> = []
+    let kept: Vec<geom.Rect> = []
+    for (_, block) in page.blocks() { if block.source.bounds() is .Some(r) { kept.push(r) } }
+    let tree = tree_of(d.layout, kept)
+    let labels: u64 = 0
+    // The last first, as each goes before the ones already put after its holder's layers.
+    for i in 0..tree.top.len() {
+        let node = tree.top[tree.top.len() - 1 - i]
+        let .Lettering(at) = tree.nodes[node].part else { continue }
+        let (holder, count) = page.holder(d.layout.lettering[at].bbox.rect().center())
+        d.add(tree, [node], page.id.text(), if holder == scene.Id.none() { "" } else { holder.text() }, count, kernels, model, mut labels, mut ops)
+    }
     ops
 }
 /// Removes the page's panels, balloons, and blocks, each with what's inside it, but a locked one, which the user keeps. One

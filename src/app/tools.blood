@@ -2,9 +2,10 @@
 namespace app
 
 /// The tools, each with its shortcut, its icon and its name.
-const TOOLS: [(Shortcut, canvas.Tool, Icon, str); 14] = [
+const TOOLS: [(Shortcut, canvas.Tool, Icon, str); 16] = [
     (Shortcut.Select, canvas.Tool.Select, Icon.MousePointer2, "tools.select"), (Shortcut.DirectSelect, canvas.Tool.DirectSelect, Icon.SplinePointer, "tools.direct_select"), (Shortcut.Marquee, canvas.Tool.Marquee, Icon.SquareDashed, "tools.marquee")
     (Shortcut.Lasso, canvas.Tool.Lasso, Icon.Lasso, "tools.lasso"), (Shortcut.MagicWand, canvas.Tool.MagicWand, Icon.WandSparkles, "tools.magic_wand"), (Shortcut.Text, canvas.Tool.Text, Icon.Type, "tools.text"), (Shortcut.Block, canvas.Tool.Block, Icon.ScanText, "tools.block")
+    (Shortcut.Ocr, canvas.Tool.Ocr, Icon.ScanSearch, "tools.ocr"), (Shortcut.OcrClean, canvas.Tool.OcrClean, Icon.BrushCleaning, "tools.ocr_clean")
     (Shortcut.Draw, canvas.Tool.Draw, Icon.Brush, "tools.draw"), (Shortcut.Eraser, canvas.Tool.Eraser, Icon.Eraser, "tools.eraser"), (Shortcut.ColorPicker, canvas.Tool.ColorPicker, Icon.Pipette, "tools.color_picker")
     (Shortcut.Remove, canvas.Tool.Remove, Icon.Remove, "tools.remove"), (Shortcut.CloneStamp, canvas.Tool.CloneStamp, Icon.Stamp, "tools.clone_stamp"), (Shortcut.Pan, canvas.Tool.Pan, Icon.Hand, "tools.pan")
     (Shortcut.Rotate, canvas.Tool.Rotate, Icon.RotateCw, "tools.rotate")

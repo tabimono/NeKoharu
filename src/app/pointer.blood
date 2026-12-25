@@ -162,6 +162,8 @@ fn State.carry(mut s: State, lanes: work.Lanes, move asked: Vec<canvas.Effect>, 
             .Color(color) => s.picked(color)
             .Notice(notice) => s.notify(notice, mut c)
             .Tool(tool) => s.chosen.canvas.tool = tool
+            .Read => s.start(lanes, .Blocks(s.open[0].canvas.selection.clone()), [.Recognize, .Translate])?
+            .Clean(rect) => if s.open[0].page is .Some(id) { s.start(lanes, .Box { page: id, rect }, [.Detect, .Recognize, .Translate, .Inpaint])? }
             .Inpaint { layer, rect, mask } => if s.open[0].page is .Some(id) { s.start(lanes, .Area { page: id, area: pipeline.Area.of(rect, mask, "", if layer is .Some(on) { .Layer(on) } else { .Shown }) }, [.Inpaint])? }
         }
     }
