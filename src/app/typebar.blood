@@ -297,12 +297,15 @@ priv fn State.try_type(mut s: State, style: Restyle) needs { native.C, std.sys.R
     if failed is .Some(e) { fail e.clone() }
     if move made.try_pop() is .Some(frame) { s.open[0].canvas.show(s.renderer[0], move frame, next) }
     s.trying = true
+    // At the same revision it would look the same.
+    s.open[0].drawn = .None
 }
 /// Shows the page as it is again.
 priv fn State.untry(mut s: State) needs { native.C } fails { native.Failed } {
     if s.open[0].canvas.typing.len() > 0 { s.open[0].canvas.typing[0].preview(mut s.renderer[0].library, .None)? }
     if !s.trying { return }
     s.trying = false
+    s.open[0].drawn = .None
     s.open[0].canvas.frame.clear()
     s.build()
 }

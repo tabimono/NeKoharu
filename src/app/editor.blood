@@ -338,7 +338,7 @@ priv fn State.canvas(s: State, mut v: ui.View<Msg>) {
             .Mods => .Send(.Held(keys))
             .Leave => .Send(.Leave)
             .Wheel { dx, dy, .. } => .Send(.Wheel { x, y, dx, dy, keys })
-            .Key { key, .. } => if (if typing { typing_takes(key, e.mods) } else { key is .Space || key is .Escape || nudges && (key is .Left || key is .Right || key is .Up || key is .Down) }) { .Send(.Key { key, keys }) } else { .Pass }
+            .Key { key, .. } => if (if typing { typing_takes(key, e.mods) } else { key is .Space || key is .Escape || nudges && !e.mods.opt && !e.mods.cmd && (key is .Left || key is .Right || key is .Up || key is .Down) }) { .Send(.Key { key, keys }) } else { .Pass }
             .KeyUp { key } => if key is .Space || key is .Char { .. } && comparing { .Send(.KeyUp(key)) } else { .Pass }
             .Text { text } => if typing { .Send(.Text(text)) } else { .Pass }
             .Composing { text, caret } => if typing { .Send(.Composing { text, caret }) } else { .Pass }
