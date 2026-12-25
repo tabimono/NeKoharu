@@ -1,0 +1,463 @@
+/// Hears a provider's reply as it streams, as rig 0.48.0-rc.3 reads it.
+namespace hosted
+
+/// What starts the id of a call whose provider gave it none.
+const UNNAMED: str = "tool-"
+
+/// A part of a reply in the making: what it said so far, or a call's arguments, and the item it goes back as.
+priv struct Open { at: i64, kind: Sort, said: str = "", item: Vec<(str, str)> = [], id: str = "", name: str = "", closed: bool = false }
+@derive(Copy, Eq) priv enum Sort { Text, Thought, Call, Other }
+
+priv struct Ear {
+    vendor: str
+    route: Route
+    /// The ids of the calls before, and how many went without one.
+    ids: Vec<str>
+    unnamed: u64
+    /// The bytes of a line that isn't whole yet, and the data of an event that isn't.
+    line: Vec<u8> = []
+    data: str = ""
+    parts: Vec<Open> = []
+    /// The member the reasoning came in, and its details by theirs.
+    field: str = ""
+    details: Vec<(str, Vec<Vec<(str, str)>>)> = []
+    end: Option<Finish> = .None
+    tokens: Option<u64> = .None
+    over: bool = false
+}
+
+
+/// The model's reply to `t`, `told` as it comes, while `goes`. It's sent again only for as long as nothing of the reply came.
+pub fn Line.speak(l: Line, t: llm.Talk, net: native.Net, told: llm.Heard -> (), goes: () -> bool) -> llm.Spoken needs { native.C, std.sys.Clock, std.sys.Random } fails { Missed } {
+    let call = l.talk(t)?
+    let ear = l.ear(t)
+    let lost: Option<Missed> = .None
+    let came = call.stream(net, { r, bytes =>
+        try {
+            l.streams(r)?
+            ear.hear(bytes, told)?
+        } catch { m => lost = .Some(m.clone()) }
+        .Some(lost is .None)
+    }, goes)
+    if lost is .Some(m) { fail m }
+    if !goes() { fail Missed { why: .Failed, message: "stopped" } }
+    l.streams(came)?
+    ear.reply(told)?
+}
+/// The reply to `t` in `c`, which came whole.
+pub fn Line.spoken(l: Line, t: llm.Talk, c: Came, told: llm.Heard -> ()) -> llm.Spoken fails { Missed } {
+    l.streams(c)?
+    let ear = l.ear(t)
+    ear.hear(c.body, told)?
+    ear.reply(told)?
+}
+/// Whether `c` starts a reply that streams.
+priv fn Line.streams(l: Line, c: Came) fails { Missed } {
+    if c.status < 200 || c.status >= 300 { fail l.refused(c).missed }
+    if c.header("content-type") is .Some(kind) && !kind.lower().starts_with("text/event-stream") { fail Missed { why: .Failed, message: "HttpError: Invalid content type was returned: \"$kind\"" } }
+}
+priv fn Line.ear(l: Line, t: llm.Talk) -> Ear {
+    let ids: Vec<str> = []
+    let unnamed: u64 = 0
+    for turn in t.turns { if turn is .Model(parts) { for p in parts { if p.block is .Call(c) {
+        ids.push(c.id.clone())
+        if c.id.starts_with(UNNAMED) { unnamed = std.num.max(unnamed, (std.num.parse_u64(c.id[UNNAMED.len()..]) ?? 0) + 1) }
+    } } } }
+    Ear { ids, vendor: l.model.vendor.clone(), route: l.model.route(), unnamed }
+}
+
+/// Hears `bytes` that came.
+priv fn Ear.hear(mut e: Ear, bytes: [u8], told: llm.Heard -> ()) fails { Missed } {
+    for b in bytes {
+        if b != '\n' {
+            e.line.push(b)
+            continue
+        }
+        let line = std.text.from_utf8_lossy(e.line).trim_end()
+        e.line.clear()
+        if line.starts_with("data:") {
+            if e.data != "" { e.data.push("\n") }
+            e.data.push(line[5..].trim())
+        }
+        if line == "" && e.data != "" {
+            let data = std.mem.replace(mut e.data, "")
+            e.event(data, told)?
+        }
+    }
+}
+
+/// The reply, once it ended.
+priv fn Ear.reply(mut e: Ear, told: llm.Heard -> ()) -> llm.Spoken fails { Missed } {
+    // The last event may end with the reply, without a line of its own after it.
+    let line = std.text.from_utf8_lossy(e.line).trim()
+    if line.starts_with("data:") { e.data.push(line[5..].trim()) }
+    if e.data != "" && (e.data == "[DONE]" || (try std.json.decode<std.json.Value>(e.data)) is .Ok(_)) {
+        let data = std.mem.replace(mut e.data, "")
+        e.event(data, told)?
+    }
+    let (cut, why) = match e.end {
+        .None => fail unfinished(),
+        .Some(.Stop) => (false, ""),
+        .Some(.Length) => (true, ""),
+        .Some(.Blocked) => (false, if e.route == .Messages { "The model refused to complete the request" } else { "Provider finish_reason: content_filter" }),
+        .Some(.Broke(reason)) => (false, "${if e.route == .Responses { "Response incomplete" } else { "Provider finish_reason" }}: $reason"),
+    }
+    let parts: Vec<llm.Part> = []
+    for sort in [Sort.Thought, Sort.Text] {
+        // A chat's reasoning is ahead of its text whenever it came.
+        for own in e.parts { if e.route != .Chat || (own.kind == .Thought) == (sort == .Thought) { if e.route == .Chat || sort == .Text { parts.push(e.part(own, cut)) } } }
+    }
+    let calls = parts.any({ p => p.block is .Call(_) })
+    let answered = calls || parts.any({ p => match p.block { .Text(own) => own.trim() != "", _ => false } })
+    if why != "" && calls { fail failed("the turn failed, so none of its tool calls ran: $why") }
+    if !answered && e.end == .Some(.Blocked) { fail failed("the model produced no answer and stopped with finish_reason=ContentFilter; the provider filtered the response — the content, not the budget, is what it objected to") }
+    if why != "" { fail failed("the provider failed the turn${if answered { "" } else { " without an answer" }}: $why") }
+    llm.Spoken { parts, tokens: e.tokens, long: cut }
+}
+
+priv fn Ear.part(mut e: Ear, own: Open, cut: bool) -> llm.Part {
+    match own.kind {
+        .Text => {
+            let item = match e.route {
+                .Chat => "",
+                .Responses => object(own.item),
+                .Messages => if own.said.trim() == "" { "" } else { object(set(own.item, "text", text(own.said))) },
+                .Gemini => object(set(own.item, "text", text(own.said))),
+            }
+            llm.Part { block: .Text(own.said.clone()), item }
+        }
+        .Thought => {
+            let item = match e.route {
+                .Chat => {
+                    let fields: Vec<(str, str)> = if e.field == "" { [] } else { [(e.field.clone(), if e.field == "content" { "[{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":${text(own.said)}}]}]" } else { text(own.said) })] }
+                    for (key, all) in e.details { fields.push((key.clone(), list([object(d) for d in all]))) }
+                    object(fields)
+                }
+                // Reasoning goes back in the cipher only its provider reads, and without one not at all.
+                .Responses => if e.vendor == "grok" || own.item.any({ f => f.0 == "encrypted_content" && f.1 != "\"\"" && f.1 != "null" }) { object(own.item) } else { "" },
+                .Messages => {
+                    let signed = own.item.any({ f => (f.0 == "signature" || f.0 == "data") && f.1 != "\"\"" })
+                    if own.name == "redacted_thinking" { object(own.item) } else if signed { object(set(own.item, "thinking", text(own.said))) } else if own.said.trim() == "" { "" } else { object([("type", "\"text\""), ("text", text(own.said))]) }
+                }
+                .Gemini => object(set(own.item, "text", text(own.said))),
+            }
+            llm.Part { block: .Thought(own.said.clone()), item }
+        }
+        .Call => {
+            let call = llm.ToolCall.of(own.id, own.name, own.said)
+            if call.id == "" {
+                call.id = "$UNNAMED${e.unnamed}"
+                e.unnamed += 1
+            }
+            // An id some provider gives again would answer for two calls: a counter takes the end of the later one.
+            let (wanted, attempt): (str, u64) = (call.id.clone(), 0)
+            while e.ids.contains(call.id) {
+                attempt += 1
+                call.id = counted(wanted, attempt)
+            }
+            e.ids.push(call.id.clone())
+            call.cut = cut && call.bad is .Some(_) && !own.closed
+            let item = if e.route == .Responses { set(own.item, "call_id", text(call.id)) } else { own.item.clone() }
+            if e.route == .Gemini && attempt > 0 { item = set(item, "functionCall", object(set(members((try std.json.decode<std.json.Value>(field(item, "functionCall"))).ok() ?? .Null), "id", text(call.id)))) }
+            llm.Part { block: .Call(call), item: object(item) }
+        }
+        .Other => llm.Part { block: .Other, item: object(own.item) }
+    }
+}
+priv fn set(fields: Vec<(str, str)>, name: str, value: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let found = false
+    for (key, own) in fields {
+        found = found || key == name
+        out.push((key.clone(), if key == name { value.clone() } else { own.clone() }))
+    }
+    if !found { out.push((name.clone(), value.clone())) }
+    out
+}
+/// `id` with its last characters as a number in base 36.
+priv fn counted(id: str, n: u64) -> str {
+    let (digits, left) = ("", n)
+    while left > 0 {
+        let at = left % 36
+        digits = "${"0123456789abcdefghijklmnopqrstuvwxyz"[at..at + 1]}$digits"
+        left /= 36
+    }
+    let out = ""
+    let all = [c for c in id.chars()]
+    if all.len() > digits.len() { for c in all[..all.len() - digits.len()] { out.push_char(c) } }
+    "$out$digits"
+}
+priv fn members(v: std.json.Value) -> Vec<(str, str)> {
+    let .Object { keys, values } = v else { return [] }
+    [(keys[i].clone(), std.json.encode(values[i])) for i in 0..keys.len()]
+}
+
+priv fn Ear.event(mut e: Ear, data: str, told: llm.Heard -> ()) fails { Missed } {
+    if e.over { return }
+    if data == "[DONE]" {
+        e.over = true
+        return
+    }
+    let v = std.json.decode<std.json.Value>(data) catch { bad => fail Missed { why: .Failed, message: "JsonError: $bad" } }
+    let kind = word(v, "type")
+    let error: Option<std.json.Value> = if e.route == .Messages && kind != "error" { .None } else { member(v, "error") }
+    if error is .Some(_) || kind == "error" || kind == "response.failed" {
+        let of = error ?? v
+        let code = whole(of, "code") ?? 0
+        fail refused(if code >= 400 && code < 600 { code.to_u32() } else { 0 }, if e.route == .Gemini { object([("error", std.json.encode(of))]) } else { data }, "").missed
+    }
+    match e.route {
+        .Chat => e.chat_event(v, told)
+        .Responses => e.responses_event(v, kind, told)?
+        .Messages => e.messages_event(v, kind, told)?
+        .Gemini => e.gemini_event(v, told)?
+    }
+}
+
+/// The last part, if it's of `kind`, else a new one: where it is.
+priv fn Ear.run(mut e: Ear, kind: Sort) -> u64 {
+    if e.parts.len() == 0 || e.parts[e.parts.len() - 1].kind != kind { e.parts.push(Open { at: -1, kind }) }
+    e.parts.len() - 1
+}
+priv fn Ear.at(e: Ear, at: i64) -> Option<u64> {
+    for i in 0..e.parts.len() { if e.parts[i].at == at { return .Some(i) } }
+    .None
+}
+priv fn Ear.count(mut e: Ear, tokens: Option<i64>, prompt: Option<i64>, output: Option<i64>) {
+    if tokens is .Some(n) { e.tokens = .Some(n.to_u64()) } else if prompt is .Some(n) { e.tokens = .Some((n + (output ?? 0)).to_u64()) }
+}
+
+priv fn Ear.chat_event(mut e: Ear, v: std.json.Value, told: llm.Heard -> ()) {
+    let choice: std.json.Value = .Null
+    for c in items(v, "choices") { if choice is .Null && (whole(c, "index") ?? 0) == 0 { choice = c.clone() } }
+    // Moonshot counts in the choice.
+    let usage = if member(v, "usage") is .Some(own) { own } else { member(choice, "usage") ?? .Null }
+    e.count(whole(usage, "total_tokens"), whole(usage, "prompt_tokens"), whole(usage, "completion_tokens"))
+    if choice is .Null { return }
+    let end = chat_end(choice, e.vendor)
+    if end != .Broke("") { e.end = .Some(end) }
+    let delta = if member(choice, "delta") is .Some(own) { own } else { member(choice, "message") ?? .Null }
+    for key in ["reasoning_content", "reasoning", "reasoning_text"] {
+        let own = word(delta, key)
+        if own == "" { continue }
+        if e.field == "" { e.field = key.clone() }
+        e.reason(own)
+        told(.Thought(own))
+        break
+    }
+    for key in ["reasoning_details", "thinking_blocks"] {
+        let all = items(delta, key)
+        if all.len() == 0 { continue }
+        e.reason("")
+        e.detail(key, all)
+    }
+    for p in items(delta, "content") {
+        let own = word(p, "thinking")
+        for t in items(p, "thinking") { own.push(word(t, "text")) }
+        if own != "" {
+            if e.field == "" { e.field = "content" }
+            e.reason(own)
+            told(.Thought(own))
+        }
+    }
+    let said = word(delta, "content")
+    for p in items(delta, "content") { said.push(match word(p, "type") { "text" | "" => word(p, "text"), "refusal" => word(p, "refusal"), _ => "" }) }
+    if said == "" { said = word(delta, "refusal") }
+    if said != "" {
+        let at = e.run(.Text)
+        e.parts[at].said.push(said)
+        told(.Text(said))
+    }
+    for c in items(delta, "tool_calls") { e.chat_call(c) }
+}
+priv fn Ear.reason(mut e: Ear, said: str) {
+    for i in 0..e.parts.len() { if e.parts[i].kind == .Thought {
+        e.parts[i].said.push(said)
+        return
+    } }
+    e.parts.push(Open { at: -1, kind: .Thought, said: said.clone() })
+}
+/// Joins the fragments of a reasoning detail: the text of one goes on in the next of its index.
+priv fn Ear.detail(mut e: Ear, key: str, all: Vec<std.json.Value>) {
+    let at: Option<u64> = .None
+    for i in 0..e.details.len() { if e.details[i].0 == key { at = .Some(i) } }
+    if at is .None { e.details.push((key.clone(), [])) }
+    let own = at ?? e.details.len() - 1
+    for v in all {
+        let fields = members(v)
+        let last = e.details[own].1.len()
+        let goes_on = last > 0 && {
+            let held: view Vec<(str, str)> = e.details[own].1[last - 1]
+            field(held, "type") == field(fields, "type") && match word(v, "type") {
+                "reasoning.text" | "reasoning.summary" => field(held, "index") == field(fields, "index"),
+                "thinking" => "\"\" null".split(" ").contains(field(held, "signature")) || field(held, "signature") == "",
+                _ => false,
+            }
+        }
+        if !goes_on {
+            e.details[own].1.push(fields)
+            continue
+        }
+        for (name, value) in fields {
+            let held = field(e.details[own].1[last - 1], name)
+            let blank = held == "" || held == "null" || held == "\"\""
+            let joins = name == "text" || name == "summary" || name == "thinking"
+            if !blank && !joins { continue }
+            let now = if blank { value.clone() } else if value.starts_with("\"") { "${held[..held.len() - 1]}${value[1..]}" } else { held }
+            e.details[own].1[last - 1] = set(e.details[own].1[last - 1], name, now)
+        }
+    }
+}
+priv fn field(fields: Vec<(str, str)>, name: str) -> str {
+    for (key, value) in fields { if key == name { return value.clone() } }
+    ""
+}
+priv fn Ear.chat_call(mut e: Ear, c: std.json.Value) {
+    let f = member(c, "function") ?? .Null
+    let id = word(c, "id")
+    if id == "null" { id = "" }
+    if member(c, "id") is .Some(.Number { .. }) { id = "${whole(c, "id") ?? 0}" }
+    let arguments = match member(f, "arguments") { .Some(.Str { value }) => value.clone(), .Some(own) => std.json.encode(own), .None => "" }
+    let at: Option<u64> = .None
+    if whole(c, "index") is .Some(own) { at = e.at(own) } else {
+        for i in 0..e.parts.len() {
+            if e.parts[i].kind != .Call { continue }
+            // One that says neither its place nor its id goes on with the last until that one is whole.
+            if if id != "" { e.parts[i].id == id } else { (try std.json.decode<std.json.Value>(e.parts[i].said)) is .Err(_) || (word(f, "name") == "" && arguments == "") } { at = .Some(i) }
+        }
+    }
+    if at is .None {
+        e.parts.push(Open { at: whole(c, "index") ?? -1, kind: .Call })
+        at = .Some(e.parts.len() - 1)
+    }
+    let i = at ?? 0
+    if id != "" { e.parts[i].id = id }
+    if word(f, "name") != "" { e.parts[i].name = word(f, "name") }
+    e.parts[i].said.push(arguments)
+    for (name, value) in members(c) { if name != "index" && name != "function" && value != "null" { e.parts[i].item = set(e.parts[i].item, name, value) } }
+}
+
+priv fn Ear.responses_event(mut e: Ear, v: std.json.Value, kind: str, told: llm.Heard -> ()) fails { Missed } {
+    match kind {
+        "response.output_text.delta" | "response.refusal.delta" => told(.Text(word(v, "delta")))
+        "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => told(.Thought(word(v, "delta")))
+        // A summary's later parts are paragraphs of their own.
+        "response.reasoning_summary_part.added" => if (whole(v, "summary_index") ?? 0) > 0 { told(.Thought("\n\n")) }
+        "response.output_item.done" => if member(v, "item") is .Some(item) { e.output(item) }
+        "response.completed" | "response.incomplete" => {
+            let r = member(v, "response") ?? .Null
+            if e.parts.len() == 0 { for item in items(r, "output") {
+                e.output(item)
+                if e.parts.len() > 0 && e.parts[e.parts.len() - 1].kind == .Text { told(.Text(e.parts[e.parts.len() - 1].said.clone())) }
+            } }
+            let usage = member(r, "usage") ?? .Null
+            e.count(whole(usage, "total_tokens"), whole(usage, "input_tokens"), whole(usage, "output_tokens"))
+            let why = word(member(r, "incomplete_details") ?? .Null, "reason")
+            e.end = .Some(if kind == "response.completed" { .Stop } else { match why { "max_output_tokens" => Finish.Length, "content_filter" => Finish.Blocked, _ => Finish.Broke(why) } })
+        }
+        _ => {}
+    }
+}
+/// A whole item of a reply.
+priv fn Ear.output(mut e: Ear, item: std.json.Value) {
+    let (kind, said) = (match word(item, "type") { "message" => Sort.Text, "reasoning" => Sort.Thought, "function_call" => Sort.Call, _ => Sort.Other }, "")
+    match kind {
+        .Text => for p in items(item, "content") { said.push(match word(p, "type") { "output_text" => word(p, "text"), "refusal" => word(p, "refusal"), _ => "" }) }
+        .Thought => said = std.text.join([word(p, "text") for p in items(item, "summary")], "\n\n")
+        .Call => said = word(item, "arguments")
+        .Other => {}
+    }
+    e.parts.push(Open { at: -1, kind, said, item: members(item), id: word(item, "call_id"), name: word(item, "name"), closed: true })
+}
+
+priv fn Ear.messages_event(mut e: Ear, v: std.json.Value, kind: str, told: llm.Heard -> ()) fails { Missed } {
+    let index = whole(v, "index") ?? 0
+    match kind {
+        "message_start" => e.usage(member(member(v, "message") ?? .Null, "usage") ?? .Null, true)
+        "content_block_start" => {
+            let block = member(v, "content_block") ?? .Null
+            let name = word(block, "type")
+            let sort = match name { "text" => Sort.Text, "thinking" | "redacted_thinking" => Sort.Thought, "tool_use" => Sort.Call, _ => Sort.Other }
+            let said = match name { "text" => word(block, "text"), "thinking" => word(block, "thinking"), _ => "" }
+            e.parts.push(Open { at: index, kind: sort, said, item: members(block), id: word(block, "id"), name: if sort == .Call { word(block, "name") } else { name } })
+        }
+        "content_block_delta" => {
+            let .Some(at) = e.at(index) else { return }
+            let delta = member(v, "delta") ?? .Null
+            match word(delta, "type") {
+                "text_delta" => {
+                    e.parts[at].said.push(word(delta, "text"))
+                    if word(delta, "text") != "" { told(.Text(word(delta, "text"))) }
+                }
+                "thinking_delta" => {
+                    e.parts[at].said.push(word(delta, "thinking"))
+                    if word(delta, "thinking") != "" { told(.Thought(word(delta, "thinking"))) }
+                }
+                "input_json_delta" => e.parts[at].said.push(word(delta, "partial_json"))
+                "signature_delta" => {
+                    let held = e.parts[at].item
+                    e.parts[at].item = set(held, "signature", text(word(delta, "signature")))
+                }
+                _ => {}
+            }
+        }
+        "content_block_stop" => if e.at(index) is .Some(at) { e.parts[at].closed = true }
+        "message_delta" => {
+            e.usage(member(v, "usage") ?? .Null, false)
+            match word(member(v, "delta") ?? .Null, "stop_reason") {
+                "" => {}
+                "end_turn" | "stop_sequence" | "pause_turn" | "tool_use" => e.end = .Some(.Stop)
+                "max_tokens" | "model_context_window_exceeded" => e.end = .Some(.Length)
+                "refusal" => e.end = .Some(.Blocked)
+                reason => e.end = .Some(.Broke(reason))
+            }
+        }
+        _ => {}
+    }
+}
+/// What a message counted: its start has the request's tokens, and its end the answer's.
+priv fn Ear.usage(mut e: Ear, usage: std.json.Value, start: bool) {
+    let asked: i64 = 0
+    for key in ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"] { asked += whole(usage, key) ?? 0 }
+    if start { e.tokens = if whole(usage, "input_tokens") is .Some(_) { .Some(asked.to_u64()) } else { .None } } else if whole(usage, "output_tokens") is .Some(out) {
+        if asked > 0 { e.tokens = .Some((asked + out).to_u64()) } else if e.tokens is .Some(held) { e.tokens = .Some(held + out.to_u64()) }
+    }
+}
+
+priv fn Ear.gemini_event(mut e: Ear, v: std.json.Value, told: llm.Heard -> ()) fails { Missed } {
+    let usage = member(v, "usageMetadata") ?? .Null
+    e.count(whole(usage, "totalTokenCount"), whole(usage, "promptTokenCount"), whole(usage, "candidatesTokenCount"))
+    if member(v, "promptFeedback") is .Some(_) && items(v, "candidates").len() == 0 { let _ = gemini_read(v)? }
+    let all = items(v, "candidates")
+    if all.len() == 0 { return }
+    match word(all[0], "finishReason") {
+        "" => {}
+        "STOP" => e.end = .Some(.Stop)
+        "MAX_TOKENS" => e.end = .Some(.Length)
+        "SAFETY" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII" | "IMAGE_SAFETY" | "IMAGE_PROHIBITED_CONTENT" | "MODEL_ARMOR" => e.end = .Some(.Blocked)
+        reason => e.end = .Some(.Broke(reason))
+    }
+    for p in items(member(all[0], "content") ?? .Null, "parts") {
+        let signature = word(p, "thoughtSignature")
+        if member(p, "functionCall") is .Some(f) {
+            e.parts.push(Open { at: -1, kind: .Call, said: if member(f, "args") is .Some(own) { std.json.encode(own) } else { "" }, item: members(p), id: word(f, "id"), name: word(f, "name"), closed: true })
+            continue
+        }
+        if member(p, "text") is .None && signature == "" {
+            e.parts.push(Open { at: -1, kind: .Other, item: members(p) })
+            continue
+        }
+        let said = word(p, "text")
+        if said == "" && signature == "" { continue }
+        let kind = if member(p, "thought") is .Some(.Bool { value }) && value { Sort.Thought } else { Sort.Text }
+        // A signature alone belongs to the part before it.
+        if member(p, "text") is .None && e.parts.len() > 0 { kind = e.parts[e.parts.len() - 1].kind }
+        let last = e.parts.len()
+        let signed = last > 0 && field(e.parts[last - 1].item, "thoughtSignature") != ""
+        if last == 0 || e.parts[last - 1].kind != kind || (signed && signature != "") { e.parts.push(Open { at: -1, kind }) }
+        let at = e.parts.len() - 1
+        e.parts[at].said.push(said)
+        for (name, value) in members(p) { if name != "text" && !(name == "thoughtSignature" && signature == "") { e.parts[at].item = set(e.parts[at].item, name, value) } }
+        if said != "" { told(if kind == .Thought { .Thought(said) } else { .Text(said) }) }
+    }
+}

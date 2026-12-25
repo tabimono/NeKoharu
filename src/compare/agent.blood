@@ -1,0 +1,198 @@
+/// The agent's requests, what it tells and what it answers over the replies the original's agent had: `compare agent CASES
+/// OUTCOMES KEYS PROJECT`, with OUTCOMES what the reference's `converse` example wrote about the same project. For a model of
+/// Koharu's own there are STORE and PROMPTS after them, the prompts the reference gave it at temperature 0.
+namespace compare
+
+@derive(std.Json) priv struct Talked { name: str, model: str, prompts: Vec<str>, reasoning: Option<llm.Reasoning> = .None, replies: Vec<std.json.Value> }
+@derive(std.Json) priv struct Told { runs: Vec<Ran>, requests: Vec<Sent> }
+@derive(std.Json) priv struct Ran { answer: Option<str> = .None, error: Option<str> = .None, events: Vec<Heard> = [] }
+@derive(std.Json, Eq) priv struct Heard { r#type: str, delta: str = "", tool: str = "", arguments: std.json.Value = .Null, error: Option<str> = .None }
+
+pub fn agent_match(cases: str, wants: str, keys: str, path: str, store: str, prompts: str) needs { native.Llama, native.C, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+    try {
+        let catalog = hosted.Catalog.load()?
+        let held = std.json.decode<std.json.Value>(read(keys)?)?
+        let session = scene.Session.open(path, scene.Meta {})?
+        defer session.close()
+        let tools = agent.tools()?
+        let want_lines = read(wants)?.trim().split("\n")
+        let lines = read(cases)?.trim().split("\n")
+        let same: u64 = 0
+        let own: Vec<llm.Local> = []
+        let asked: Vec<str> = if prompts == "" { [] } else { read(prompts)?.trim().split("\n") }
+        if store != "" {
+            open_llama(store)?
+            let .Some(entry) = llm.entry_of(std.json.decode<Talked>(lines[0])?.model["koharu/".len()..]) else { return }
+            entry.sampling.temperature = .Some(0.0)
+            own.push(llm.load(entry, llm_files(entry, "", true, store, 0)?, 1 << 30)?)
+        }
+        defer own.drain_with { move l => l.close() }
+        let told: u64 = 0
+        for at in 0..lines.len() {
+            let c = std.json.decode<Talked>(lines[at])?
+            let off = talked(c, std.json.decode<Told>(want_lines[at])?, catalog, held, session.project, tools, mut own, asked, mut told)
+            if off == "" { same += 1 } else { std.sys.Stdio.eprintln("${c.name}, ${c.model}: $off") }
+        }
+        std.sys.Stdio.eprintln("$same of ${lines.len()} the same")
+    } catch {
+        native.Failed { message, .. } => std.sys.Stdio.eprintln("$message")
+        std.json.Bad { .. } => std.sys.Stdio.eprintln("a line isn't what it should be")
+        _ => std.sys.Stdio.eprintln("a file can't be read")
+    }
+}
+
+/// What's different, nothing when they're the same.
+priv fn talked(c: Talked, w: Told, catalog: hosted.Catalog, keys: std.json.Value, project: scene.Project, tools: Vec<agent.Tool>, mut locals: Vec<llm.Local>, asked: Vec<str>, mut at: u64) -> str needs { native.Llama, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let .Ok(named) = try c.model.split_once("/") else { return "no vendor" }
+    let line = line_of(catalog, named.before, named.after, keys)
+    let desk = agent.Desk.new()
+    defer desk.release()
+    let own = agent.Conversation {}
+    let (sent, ran): (Vec<Sent>, Vec<Ran>) = ([], [])
+    let replied: u64 = 0
+    let wrong = ""
+    for prompt in c.prompts {
+        let events: std.sync.Mutex<Vec<Heard>> = std.sync.Mutex.new([])
+        let room = if locals.len() > 0 { agent.Room { limit: .Some(locals[0].context.to_u64()), window: .Some(locals[0].context.to_u64()) } } else { agent.Room.of(line.model) }
+        let got = try own.run(prompt, agent.outline(project), c.reasoning, tools, room, { talk =>
+            if locals.len() > 0 {
+                let q = locals[0].request(talk)
+                let shown = (try locals[0].written(q)).ok() ?? ""
+                let want = if at < asked.len() { (try std.json.decode<str>(asked[at])).ok() ?? "" } else { "" }
+                let (shown, want) = (unminted(shown), unminted(want))
+                if wrong == "" && !same_words(shown, want) { wrong = "prompt $at is ${since(std.json.encode(shown), std.json.encode(want))}" }
+                at += 1
+                if wrong != "" { return .Err(llm.Unanswered { long: false, message: "another prompt" }) }
+                return try { .Ok(locals[0].speak(talk, { h => hear(events, piece(h)) }, { => true })?) } catch {
+                    llm.TooLong { message } => .Err(llm.Unanswered { long: true, message: message.clone() })
+                    native.Failed { message, .. } => .Err(llm.Unanswered { long: false, message: message.clone() })
+                }
+            }
+            match try line.talk(talk) {
+                .Err(m) => .Err(llm.Unanswered { long: m.why == .TooLong, message: m.message })
+                .Ok(call) => {
+                    sent.push(Sent { method: call.method.clone(), url: call.url.clone(), headers: [[name.clone(), value.clone()] for (name, value) in call.headers], body: call.body.clone() })
+                    let came = hosted.Came { status: 500, headers: [("content-type", "text/event-stream")], body: "{}" }
+                    if c.replies[std.num.min(replied, c.replies.len() - 1)] is .List { items } {
+                        came.status = (items[0].as_u64() ?? 0).to_u32()
+                        came.body = items[1].as_str() ?? ""
+                    }
+                    replied += 1
+                    match try line.spoken(talk, came, { h => if !talk.brief { hear(events, piece(h)) } }) {
+                        .Ok(s) => .Ok(s)
+                        .Err(m) => .Err(llm.Unanswered { long: m.why == .TooLong, message: m.message })
+                    }
+                }
+            }
+        }, { name, args => if name == "import" || name == "export" { .Text("null") } else { desk.call(tools, name, args, { => while move desk.next() is .Some(a) {
+                let reply = answered(a.call, project)
+                a.answer(move reply)
+            } }) } }, { e =>
+            hear(events, match e {
+                .Started { tool, arguments } => Heard { r#type: "tool_started", tool: tool.clone(), arguments: (try std.json.decode<std.json.Value>(arguments)).ok() ?? .Null }
+                .Finished { tool, error } => Heard { r#type: "tool_finished", tool: tool.clone(), error: if error == "" { .None } else { .Some(error.clone()) } }
+            })
+        }, { => true })
+        let all = events.into_inner()
+        ran.push(match got { .Ok(answer) => Ran { answer: .Some(answer), events: all }, .Err(e) => Ran { error: .Some(e.message), events: all } })
+    }
+    if wrong != "" { return "$wrong\nafter ${std.json.encode([joined(r.events) for r in ran])}" }
+    for i in 0..ran.len() {
+        let (a, b) = (ran[i].clone(), w.runs[i].clone())
+        // The original's own check refuses the summary's options for some models, which leaves it none to go on with.
+        if (b.error ?? "").contains("couldn't summarize the conversation: RequestError: ") && a.answer is .Some(_) { return "" }
+        if a.answer != b.answer || a.error != b.error { return "run $i came to ${a.answer ?? ""}${a.error ?? ""}, not ${b.answer ?? ""}${b.error ?? ""}" }
+        let (x, y) = (joined(a.events), joined(b.events))
+        if x != y { return "run $i told ${since(std.json.encode(x), std.json.encode(y))}" }
+    }
+    for i in 0..std.num.min(sent.len(), w.requests.len()) {
+        let off = apart_sent(sent[i], w.requests[i])
+        if off != "" { return "request $i: $off" }
+    }
+    if sent.len() != w.requests.len() { return "${sent.len()} requests, not ${w.requests.len()}" }
+    ""
+}
+priv fn piece(h: llm.Heard) -> Heard { match h { .Text(t) => Heard { r#type: "text", delta: t.clone() }, .Thought(t) => Heard { r#type: "reasoning", delta: t.clone() } } }
+priv fn hear(all: std.sync.Mutex<Vec<Heard>>, h: Heard) { all.with({ own => own.push(h.clone()) }) }
+/// The pieces of what the model said together, as they come apart where each reads them.
+priv fn joined(all: Vec<Heard>) -> Vec<Heard> {
+    let out: Vec<Heard> = []
+    for h in all {
+        // The original tells a call that doesn't fit as finished a second time, without its error.
+        if h.r#type == "tool_finished" && out.len() > 0 && out[out.len() - 1].r#type == h.r#type { continue }
+        if h.tool == "" && out.len() > 0 && out[out.len() - 1].r#type == h.r#type { out[out.len() - 1].delta.push(h.delta) } else { out.push(h.clone()) }
+    }
+    out
+}
+priv fn answered(call: agent.Call, project: scene.Project) -> agent.Reply {
+    match call {
+        .Outline => .Text(agent.outline(project))
+        .Page(id) => if project.page(id) is .Some(on) { .Text(agent.paged(on)) } else { .Failed("page $id was not found") }
+        .Layer(id) => {
+            for on in project.order { if project.page(on) is .Some(p) && p.layer(id) is .Some(own) { return .Text(agent.layered(own)) } }
+            .Failed("layer $id was not found")
+        }
+        .Told(id) => .Failed("invalid request: there is no run $id")
+        .Stop => .Text("Every run is stopped.")
+        .Unload => .Text("The models unload once the GPU's current work ends.")
+        // What a picture shows isn't compared here.
+        .View { .. } => .Pixels { width: 2, height: 2, pixels: [0u8; 16].to_vec() }
+        _ => .Failed("not here")
+    }
+}
+/// Pictures alike, and what's made up for each recording.
+priv fn plain(body: str) -> std.json.Value {
+    let out = ""
+    let rest = body.clone()
+    for mark in ["/9j/", "\"default\":{\"id\":\"", "\\\"default\\\":{\\\"id\\\":\\\""] {
+        out = ""
+        while (try rest.split_once(mark)) is .Ok(p) {
+            out.push("${p.before}$mark")
+            let end = (try p.after.find(if mark.starts_with("\\") { "\\" } else { "\"" })).ok() ?? 0
+            rest = p.after[end..].clone()
+        }
+        out.push(rest)
+        rest = out.clone()
+    }
+    (try std.json.decode<std.json.Value>(out)).ok() ?? .Null
+}
+priv fn apart_sent(a: Sent, b: Sent) -> str {
+    if a.method != b.method || a.url != b.url { return "${a.method} ${a.url}, not ${b.method} ${b.url}" }
+    let (own, theirs) = (named(a.headers), named(b.headers))
+    if own != theirs { return "headers ${std.json.encode(own)}, not ${std.json.encode(theirs)}" }
+    apart(plain(a.body), plain(b.body), "")
+}
+
+/// The prompt without the id a layer's schema gives as its default, which the original makes anew each time it starts.
+priv fn unminted(prompt: str) -> str {
+    let mark = "\\\"default\\\":{\\\"id\\\":\\\""
+    let out = ""
+    let n: u64 = 0
+    for part in prompt.split(mark) {
+        if n > 0 { out.push(mark) }
+        out.push(if n > 0 && part.len() > 36 { part[36..] } else { part })
+        n += 1
+    }
+    out
+}
+
+/// The same but for a colour's digits, which the original writes longer.
+priv fn same_words(a: str, b: str) -> bool {
+    let (x, y) = (std.bytes.of_str(a), std.bytes.of_str(b))
+    let (i, j): (u64, u64) = (0, 0)
+    while i < x.len() && j < y.len() {
+        if x[i] == y[j] { i += 1; j += 1; continue }
+        // The number both are in, from where it starts.
+        let from = i
+        while from > 0 && numeral(x[from - 1]) { from -= 1 }
+        let start = j - (i - from)
+        while i < x.len() && numeral(x[i]) { i += 1 }
+        while j < y.len() && numeral(y[j]) { j += 1 }
+        let one = (try std.json.decode<f64>(a[from..i])).ok() ?? return false
+        let other = (try std.json.decode<f64>(b[start..j])).ok() ?? return false
+        if one - other > 0.0000001 || other - one > 0.0000001 { return false }
+    }
+    i == x.len() && j == y.len()
+}
+
+priv fn numeral(b: u8) -> bool { (b >= '0' && b <= '9') || b == '.' }

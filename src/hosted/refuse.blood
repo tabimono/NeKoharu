@@ -60,7 +60,7 @@ fn refused(status: u32, body: str, id: str) -> Refused {
     }
     let passing = if refusal || kind == .Final || kind == .Overflow { false } else if status >= 200 && status < 300 { kind == .Passing } else { status == 408 || status == 425 || status == 429 || status >= 500 }
     let why: Why = if refusal { .Blocked } else if kind == .Overflow || (!passing && kind != .Final && (status == 413 || overflows(low))) { .TooLong } else { .Failed }
-    Refused { missed: Missed { why, message: "ProviderResponseError: status $status ${reason(status)}: $body${if id != "" { " (request id: $id)" } else { "" }}" }, passing }
+    Refused { missed: Missed { why, message: "ProviderResponseError: ${if status > 0 { "status $status ${reason(status)}: " } else { "" }}$body${if id != "" { " (request id: $id)" } else { "" }}" }, passing }
 }
 
 /// The name of a status, as the http crate has it.

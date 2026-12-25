@@ -2,8 +2,13 @@
 namespace llm
 
 /// What each side of a conversation said.
-@derive(Copy, Eq, Show) pub enum Role { System, User, Model }
-@derive(Eq, Show) pub struct Message { pub role: Role, pub text: str }
+@derive(Copy, Eq, Show) pub enum Role { System, User, Model, Tool }
+@derive(Eq, Show) pub struct Message {
+    pub role: Role
+    pub text: str
+    /// The other members templates read of it, as JSON, each after a comma.
+    pub more: str = ""
+}
 
 /// Where an image goes in a prompt: `mtmd_default_marker`.
 const MARKER: str = "<__media__>"
@@ -21,6 +26,7 @@ struct Template {
 /// What a prompt is written from.
 struct Asked {
     messages: Vec<Message>
+    tools: Vec<Tool> = []
     thinking: bool = false
     /// What the template gets as `reasoning_effort` and `target_lang`, which only some read.
     effort: Option<str> = .None
@@ -32,13 +38,25 @@ struct Asked {
 /// The template `source`. It's `typed`, as llama.cpp finds it (`caps_get`, common/jinja/caps.cpp), when a message's text
 /// given as a string is missing from the prompt and one given as a part isn't: nothing else says so.
 fn Template.of(source: str, facts: native.GgufFacts) -> Template needs { native.Llama, native.C } {
-    let t = Template { source: source.clone(), bos: facts.bos.clone(), eos: facts.eos.clone(), adds_bos: facts.adds_bos }
+    let t = Template { source: escaping(source), bos: facts.bos.clone(), eos: facts.eos.clone(), adds_bos: facts.adds_bos }
     let asked = Asked { messages: [Message { role: .User, text: "CONTENT" }] }
     if !t.shows(asked) {
         t.typed = true
         t.typed = t.shows(asked)
     }
     t
+}
+/// `source` with its JSON safe inside HTML, as the original's engine writes it: other words in a prompt draw other answers.
+priv fn escaping(source: str) -> str {
+    let out = ""
+    for part in source.split("tojson") {
+        if out != "" {
+            out.push("tojson")
+            if !part.trim_start().starts_with("(") { out.push(" | replace('&', '\\\\u0026') | replace(\"'\", '\\\\u0027') | replace('<', '\\\\u003c') | replace('>', '\\\\u003e')") }
+        }
+        out.push(part)
+    }
+    out
 }
 priv fn Template.shows(t: Template, asked: Asked) -> bool needs { native.Llama, native.C } { match (try t.write(asked)) { .Ok(prompt) => prompt.contains("CONTENT"), .Err(_) => false } }
 
@@ -48,10 +66,10 @@ fn Template.write(t: Template, asked: Asked) -> str needs { native.Llama, native
     let merged: Vec<Message> = []
     for m in asked.messages {
         let n = merged.len()
-        if n > 0 && m.role != .Model && merged[n - 1].role == m.role { merged[n - 1].text = "${merged[n - 1].text}\n\n${m.text}" } else { merged.push(m.clone()) }
+        if n > 0 && (m.role == .System || m.role == .User) && merged[n - 1].role == m.role { merged[n - 1].text = "${merged[n - 1].text}\n\n${m.text}" } else { merged.push(m.clone()) }
     }
     let messages = std.text.join([t.message(m, asked.image != "") for m in merged], ",")
-    let vars = "{\"messages\":[$messages],\"tools\":[],\"bos_token\":${quoted(t.bos)},\"eos_token\":${quoted(t.eos)},\"add_generation_prompt\":true,\"enable_thinking\":${asked.thinking}"
+    let vars = "{\"messages\":[$messages],\"tools\":[${std.text.join(["{\"type\":\"function\",\"function\":{\"name\":${quoted(o.name)},\"description\":${quoted(o.description)},\"parameters\":${o.schema}}}" for o in asked.tools], ",")}],\"bos_token\":${quoted(t.bos)},\"eos_token\":${quoted(t.eos)},\"add_generation_prompt\":true,\"enable_thinking\":${asked.thinking}"
     if asked.effort is .Some(effort) { vars.push(",\"reasoning_effort\":${quoted(effort)}") }
     if asked.target != "" { vars.push(",\"target_lang\":${quoted(asked.target)}") }
     vars.push("}")
@@ -74,8 +92,8 @@ priv fn Template.message(t: Template, m: Message, images: bool) -> str {
         }
         content = "[${std.text.join(parts, ",")}]"
     }
-    let role = match m.role { .System => "system", .User => "user", .Model => "assistant" }
-    "{\"role\":\"$role\",\"content\":$content}"
+    let role = match m.role { .System => "system", .User => "user", .Model => "assistant", .Tool => "tool" }
+    "{\"role\":\"$role\",\"content\":$content${m.more}}"
 }
 /// `text` as a JSON string.
 priv fn quoted(text: str) -> str { std.json.encode(text) }

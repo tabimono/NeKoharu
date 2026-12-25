@@ -48,6 +48,9 @@ pub struct Request {
     pub keys: Vec<str> = []
     /// The language it's asked for, as a translation model's template reads `target_lang`.
     pub target: str = ""
+    pub tools: Vec<Tool> = []
+    /// It may repeat itself, as calls do their markers: the catalog's settings are for translation.
+    pub repeats: bool = false
 }
 
 @derive(Copy, Eq, Show) pub enum End { Done, CutOff, Stopped }
@@ -106,9 +109,9 @@ priv fn Local.prompt(l: Local, q: Request) -> (str, Option<Markers>) needs { nat
     let thinks = if q.reasoning is .Some(r) { r != .Off } else { false }
     if thinks && markup.reasoning() is .None { fail native.Failed { code: 1, message: "this local model doesn't reason" } }
     let held = q.keys.len() > 0
-    let text = l.template.write(Asked { messages: q.messages.clone(), thinking: thinks, effort: markup.effort(if thinks { q.reasoning } else { .None }), target: q.target.clone(), image: markup.image() })?
+    let text = l.template.write(Asked { messages: q.messages.clone(), tools: q.tools.clone(), thinking: thinks, effort: markup.effort(if thinks { q.reasoning } else { .None }), target: q.target.clone(), image: markup.image() })?
     // A form holds no heading, so the prompt says whom the reply is to.
-    if markup.headings() is .Some(headings) { text.push(if thinks && held { headings.0 } else if thinks { "" } else { headings.1 }) }
+    if markup.headings() is .Some(headings) { text.push(if thinks && held { headings.0 } else if thinks || q.tools.len() > 0 { "" } else { headings.1 }) }
     (text, if thinks { markup.reasoning() } else { .None })
 }
 /// The prompt a request makes.
@@ -239,6 +242,7 @@ priv fn Local.replied(mut l: Local, q: Request, prompt: str, after: Option<Marke
     if l.m.drafting() && !images { l.m.draft_begin(history)? }
     let settings = l.entry.sampling.clone()
     if q.temperature is .Some(t) { settings.temperature = .Some(t) }
+    if q.repeats { settings.repeat_penalty = .Some(1.0) }
     let form: Option<Form> = if q.keys.len() > 0 { .Some(Form.of(q.keys)) } else { .None }
     if q.keys.len() > 0 && l.words is .None {
         let (texts, starts, ends) = l.m.pieces()?

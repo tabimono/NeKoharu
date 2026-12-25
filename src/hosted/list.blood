@@ -16,7 +16,7 @@ pub fn Line.models(l: Line, c: Catalog, send: Call -> Came) -> Vec<Model> needs 
         _ => "/models",
     }
     let first = "$base$path"
-    let headers = [h.clone() for h in l.headers([], false) if !"x-initiator originator session-id accept user-agent x-opencode-session x-grok-model-override".split(" ").contains(h.0.clone()) || vendor == "copilot"]
+    let headers = [h.clone() for h in l.headers(false, false, false) if !"x-initiator originator session-id accept user-agent x-opencode-session x-grok-model-override".split(" ").contains(h.0.clone()) || vendor == "copilot"]
     let (out, url): (Vec<Model>, str) = ([], first.clone())
     loop {
         let v = l.listed(url, send(Call { method: "GET", url: url.clone(), headers: headers.clone(), body: "" }))?

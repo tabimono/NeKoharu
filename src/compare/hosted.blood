@@ -20,7 +20,7 @@ namespace compare
     headers: Vec<Vec<str>> = []
     body: str = ""
 }
-@derive(std.Json) priv struct Sent { method: str, url: str, headers: Vec<Vec<str>>, body: str }
+@derive(std.Json) struct Sent { method: str, url: str, headers: Vec<Vec<str>>, body: str }
 @derive(std.Json, Default) priv struct Spec { images: bool = false, limit: Option<i64> = .None }
 @derive(std.Json) priv struct Outcome { spec: Spec = Spec {}, text: Option<str> = .None, input_tokens: Option<i64> = .None, why: str = "", error: str = "", requests: Vec<Sent> = [], models: Vec<Named> = [] }
 @derive(std.Json, Eq) priv struct Named { reference: str, name: str, images: bool }
@@ -47,17 +47,23 @@ pub fn hosted_match(cases: str, wants: str, keys: str) needs { native.C, std.sys
     }
 }
 
+/// The way to a provider's model, with its key among `keys`.
+fn line_of(catalog: hosted.Catalog, vendor: str, id: str, keys: std.json.Value) -> hosted.Line {
+    let secret = (try keys.get(vendor)).ok() ?? .Str("")
+    let line = hosted.Line { model: catalog.model(vendor, id), base: if vendor == "openai-compatible" { "https://example.com/v1" } else { "" }, key: secret.as_str() ?? "" }
+    if "chatgpt grok copilot".split(" ").contains(vendor.clone()) && line.key != "" {
+        let record = (try std.json.decode<std.json.Value>(line.key)).ok() ?? .Null
+        line.key = ((try record.get(if vendor == "copilot" { "token" } else { "access_token" })).ok() ?? .Null).as_str() ?? ""
+        if vendor == "chatgpt" { line.account = "acc" }
+    }
+    line
+}
+
 priv fn outcome(catalog: hosted.Catalog, c: Case, keys: std.json.Value) -> Outcome needs { std.sys.Fs, std.sys.Random, std.sys.Env, std.sys.Process } {
     let .Ok(named) = try (if c.list == "" { c.model.clone() } else { "${c.list}/" }).split_once("/") else { return Outcome { error: "no vendor" } }
     let out = Outcome {}
     let window = named.before == "openai-compatible"
-    let secret = (try keys.get(named.before)).ok() ?? .Str("")
-    let line = hosted.Line { model: catalog.model(named.before, named.after), base: if window { "https://example.com/v1" } else { "" }, key: secret.as_str() ?? "" }
-    if "chatgpt grok copilot".split(" ").contains(named.before.clone()) && line.key != "" {
-        let record = (try std.json.decode<std.json.Value>(line.key)).ok() ?? .Null
-        line.key = ((try record.get(if named.before == "copilot" { "token" } else { "access_token" })).ok() ?? .Null).as_str() ?? ""
-        if named.before == "chatgpt" { line.account = "acc" }
-    }
+    let line = line_of(catalog, named.before, named.after, keys)
     let program = named.before == accounts.ANTIGRAVITY
     if line.key == "" && line.needs_key() && !program {
         out.error = "${named.before} has no API key or sign-in"
@@ -140,13 +146,13 @@ priv fn differs(got: Outcome, want: Outcome) -> str {
 /// Whether it says a reply couldn't be read, whose words are each reader's own.
 priv fn unread(error: str) -> bool { error.starts_with("JsonError") || error.contains("parse_error") || error.contains("the reply ended before") || error.contains("in the list has no") || error.contains("model list has no") }
 /// Headers in one order, those made up for each request without what they hold.
-priv fn named(headers: Vec<Vec<str>>) -> Vec<str> {
+fn named(headers: Vec<Vec<str>>) -> Vec<str> {
     let out = [if "x-request-id session-id x-opencode-session".split(" ").contains(h[0].lower()) { h[0].lower() } else { "${h[0].lower()}: ${h[1]}" } for h in headers]
     out.sort()
     out
 }
 /// Where two values differ, whatever the order of their members.
-priv fn apart(a: std.json.Value, b: std.json.Value, at: str) -> str {
+fn apart(a: std.json.Value, b: std.json.Value, at: str) -> str {
     if a is .Object { keys, values } && b is .Object { .. } {
         for i in 0..keys.len() {
             let .Ok(own) = try b.get(keys[i]) else { return "$at/${keys[i]} is ours alone: ${std.json.encode(values[i])}" }
@@ -165,6 +171,19 @@ priv fn apart(a: std.json.Value, b: std.json.Value, at: str) -> str {
         }
         return ""
     }
-    if a.is_number() && b.is_number() && a.as_f64() == b.as_f64() { return "" }
-    if std.json.encode(a) == std.json.encode(b) { "" } else { "$at is ${std.json.encode(a)}, not ${std.json.encode(b)}" }
+    // A colour's parts have the digits of a double in the original's words, and only their own in ours.
+    if a.is_number() && b.is_number() && ((a.as_f64() ?? 0.0) - (b.as_f64() ?? 0.0)).abs() < 1e-7 { return "" }
+    if a is .Str { value: x } && b is .Str { value: y } && x != y && x.starts_with("{") {
+        let (own, theirs) = (try std.json.decode<std.json.Value>(x), try std.json.decode<std.json.Value>(y))
+        if own is .Ok(p) && theirs is .Ok(q) { return apart(p, q, "$at/") }
+    }
+    if std.json.encode(a) == std.json.encode(b) { "" } else { "$at is ${since(std.json.encode(a), std.json.encode(b))}" }
+}
+/// Two texts from a little before they part.
+fn since(a: str, b: str) -> str {
+    let (x, y) = (std.bytes.of_str(a), std.bytes.of_str(b))
+    let at: u64 = 0
+    while at < x.len() && at < y.len() && x.view_of()[at] == y.view_of()[at] { at += 1 }
+    let from = if at > 40 { at - 40 } else { 0 }
+    "${std.text.from_utf8_lossy(x.view_of()[from..std.num.min(x.len(), at + 300)])}, not ${std.text.from_utf8_lossy(y.view_of()[from..std.num.min(y.len(), at + 300)])}"
 }

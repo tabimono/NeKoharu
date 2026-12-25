@@ -111,12 +111,12 @@ fn said(q: llm.Request, again: Option<Said>) -> (str, Vec<Said>) {
 priv fn hear(mut all: Vec<Said>, pieces: Vec<Piece>) {
     if all.len() > 0 && !all[all.len() - 1].model { for p in pieces { all[all.len() - 1].pieces.push(p.clone()) } } else { all.push(Said { model: false, pieces: pieces.clone() }) }
 }
-priv fn base64(b: Vec<u8>) -> str { std.enc.base64_str(b, .Standard) }
-priv fn mime(image: Vec<u8>) -> str { if image.len() > 0 && image[0] == 0x89 { "image/png" } else { "image/jpeg" } }
+fn base64(b: Vec<u8>) -> str { std.enc.base64_str(b, .Standard) }
+fn mime(image: Vec<u8>) -> str { if image.len() > 0 && image[0] == 0x89 { "image/png" } else { "image/jpeg" } }
 
 /// What the reasoning the request sets adds to it, or why the model refuses it.
-priv fn Model.reasons(m: Model, q: llm.Request) -> Vec<(str, std.json.Value)> fails { Missed } {
-    let .Some(r) = q.reasoning else { return [] }
+fn Model.reasons(m: Model, reasoning: Option<llm.Reasoning>, warm: bool) -> Vec<(str, std.json.Value)> fails { Missed } {
+    let .Some(r) = reasoning else { return [] }
     let refuse = "is not supported by ${filed(m.vendor)} model `${m.id}`:"
     let adds: Vec<(str, std.json.Value)> = []
     match m.levels.lookup(if r == .Off { "off" } else { r.word() }) {
@@ -124,7 +124,7 @@ priv fn Model.reasons(m: Model, q: llm.Request) -> Vec<(str, std.json.Value)> fa
         .Some(.Object { keys, values }) => { for i in 0..keys.len() { adds.push((keys[i].clone(), values[i].clone())) } }
         _ => {}
     }
-    if q.temperature is .Some(_) {
+    if warm {
         if m.row.warm == "never" { fail Missed { why: .Failed, message: "RequestError: `temperature` $refuse the model takes no `temperature`" } }
         if m.row.warm != "" && m.row.warm != "never" && r != .Off {
             let rest = if m.row.warm == "off" { "; remove `temperature` or set `reasoning` to `Off`" } else { "" }
@@ -134,12 +134,12 @@ priv fn Model.reasons(m: Model, q: llm.Request) -> Vec<(str, std.json.Value)> fa
     adds
 }
 /// Whether the model thinks, bound to its conversation, with what the reasoning adds.
-priv fn Model.binds(m: Model, adds: Vec<(str, std.json.Value)>) -> bool {
+fn Model.binds(m: Model, adds: Vec<(str, std.json.Value)>) -> bool {
     for (name, value) in adds { if name == "thinking" && !std.json.encode(value).contains("adaptive") { return false } }
     m.row.binds
 }
 /// The members of `key`'s object among them.
-priv fn within(adds: Vec<(str, std.json.Value)>, key: str) -> Vec<(str, str)> {
+fn within(adds: Vec<(str, std.json.Value)>, key: str) -> Vec<(str, str)> {
     for (name, value) in adds { if name == key && value is .Object { keys, values } { return [(keys[i].clone(), std.json.encode(values[i])) for i in 0..keys.len()] } }
     []
 }
@@ -152,10 +152,12 @@ fn Line.call(l: Line, q: llm.Request, again: Option<Said>) -> Call needs { std.s
     let (system, turns) = said(q, again)
     if held && prompted(m.vendor) { system.push("\n\n${told(q.keys)}") }
     let form = held && !prompted(m.vendor)
-    let adds = m.reasons(q)?
+    let adds = m.reasons(q.reasoning, q.temperature is .Some(_))?
     let (own, before) = place(m.vendor, route)
     let base = if l.base == "" { own } else { l.base.clone() }
-    let headers = l.headers(turns, m.binds(adds))
+    let sees = false
+    for t in turns { for p in t.pieces { if p is .Image(_) && m.images { sees = true } } }
+    let headers = l.headers(turns.any({ t => t.model }), sees, m.binds(adds))
     let (path, body) = match route {
         .Chat => ("/chat/completions", l.chat(q, system, turns, form, adds)),
         .Responses => ("/responses", m.responses(q, system, turns, form, adds)),
@@ -165,8 +167,9 @@ fn Line.call(l: Line, q: llm.Request, again: Option<Said>) -> Call needs { std.s
     Call { method: "POST", url: "$base$before$path", headers, body }
 }
 
-/// What tells the provider who asks.
-fn Line.headers(l: Line, turns: Vec<Said>, binds: bool) -> Vec<(str, str)> needs { std.sys.Random } {
+/// What tells the provider who asks: whether it answered before, and sees an image, and whether its thinking is bound to the
+/// conversation.
+fn Line.headers(l: Line, goes_on: bool, sees: bool, binds: bool) -> Vec<(str, str)> needs { std.sys.Random } {
     let m = l.model
     let h: Vec<(str, str)> = [("content-type", "application/json")]
     match m.route() {
@@ -178,8 +181,6 @@ fn Line.headers(l: Line, turns: Vec<Said>, binds: bool) -> Vec<(str, str)> needs
         }
         _ => if l.key != "" || m.vendor != "ollama" { h.push(("authorization", "Bearer ${l.key}")) },
     }
-    let sees = false
-    for t in turns { for p in t.pieces { if p is .Image(_) && m.images { sees = true } } }
     match m.vendor {
         "opencode-go" => h.push(("x-opencode-session", chance())),
         "chatgpt" => {
@@ -188,7 +189,7 @@ fn Line.headers(l: Line, turns: Vec<Said>, binds: bool) -> Vec<(str, str)> needs
         }
         "copilot" => {
             for pair in editor() { h.push(pair.clone()) }
-            h.push(("x-initiator", if turns.any({ t => t.model }) { "agent" } else { "user" }))
+            h.push(("x-initiator", if goes_on { "agent" } else { "user" }))
             if sees { h.push(("copilot-vision-request", "true")) }
         }
         "grok" => for pair in [("x-xai-token-auth", "xai-grok-cli"), ("x-grok-client-version", "1.0.13"), ("x-grok-model-override", m.id.clone())] { h.push(pair.clone()) },
@@ -272,7 +273,7 @@ priv fn Model.responses(m: Model, q: llm.Request, system: str, turns: Vec<Said>,
     fields.push(("input", list(items)))
     object(fields)
 }
-priv fn input(part: str) -> str { "{\"type\":\"message\",\"role\":\"user\",\"content\":[$part]}" }
+fn input(part: str) -> str { "{\"type\":\"message\",\"role\":\"user\",\"content\":[$part]}" }
 
 priv fn Model.messages(m: Model, q: llm.Request, system: str, turns: Vec<Said>, form: bool, adds: Vec<(str, std.json.Value)>) -> str fails { Missed } {
     let messages: Vec<str> = []

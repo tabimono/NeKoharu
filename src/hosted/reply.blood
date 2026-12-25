@@ -16,18 +16,18 @@ struct Read { text: str, items: str, end: Finish, prompt: i64, output: i64 }
 /// Why a request got no answer, and whether it may get one when it's sent again.
 struct Refused { missed: Missed, passing: bool }
 
-priv fn failed(message: str) -> Missed { Missed { why: .Failed, message: "ResponseError: $message" } }
-priv fn unfinished() -> Missed { failed("the reply ended before the provider ended it") }
+fn failed(message: str) -> Missed { Missed { why: .Failed, message: "ResponseError: $message" } }
+fn unfinished() -> Missed { failed("the reply ended before the provider ended it") }
 
 /// `v`'s member `key`, unless it's null.
-priv fn member(v: std.json.Value, key: str) -> Option<std.json.Value> {
+fn member(v: std.json.Value, key: str) -> Option<std.json.Value> {
     let .Object { .. } = v else { return .None }
     let .Ok(m) = try v.get(key) else { return .None }
     if m is .Null { .None } else { .Some(m.clone()) }
 }
-priv fn word(v: std.json.Value, key: str) -> str { if member(v, key) is .Some(.Str { value }) { value } else { "" } }
-priv fn whole(v: std.json.Value, key: str) -> Option<i64> { if member(v, key) is .Some(m) { m.as_i64() } else { .None } }
-priv fn items(v: std.json.Value, key: str) -> Vec<std.json.Value> { if member(v, key) is .Some(.List { items }) { [items[i].clone() for i in 0..items.len()] } else { [] } }
+fn word(v: std.json.Value, key: str) -> str { if member(v, key) is .Some(.Str { value }) { value } else { "" } }
+fn whole(v: std.json.Value, key: str) -> Option<i64> { if member(v, key) is .Some(m) { m.as_i64() } else { .None } }
+fn items(v: std.json.Value, key: str) -> Vec<std.json.Value> { if member(v, key) is .Some(.List { items }) { [items[i].clone() for i in 0..items.len()] } else { [] } }
 
 /// Reads the reply to a request for `keys`.
 fn Line.read(l: Line, c: Came) -> Read fails { Missed } {
@@ -51,22 +51,8 @@ fn Line.read(l: Line, c: Came) -> Read fails { Missed } {
     match route { .Chat => chat_read(v, vendor, l.model.row.echoes)?, .Responses => responses(v, vendor)?, .Messages => messages_read(v)?, .Gemini => gemini_read(v)? }
 }
 
-priv fn chat_read(v: std.json.Value, vendor: str, echoes: bool) -> Read fails { Missed } {
-    if member(v, "choices") is .None { fail unfinished() }
-    let choices = items(v, "choices")
-    if choices.len() == 0 { fail failed("Response contained no choices") }
-    let choice = choices[0].clone()
-    for c in choices { if whole(c, "index") == .Some(0) {
-        choice = c.clone()
-        break
-    } }
-    let .Some(m) = member(choice, "message") else { fail failed("Response did not contain a valid message or tool call") }
-    let text = word(m, "content")
-    for part in items(m, "content") { if word(part, "type") == "text" { text.push(word(part, "text")) } }
-    if text == "" { text = word(m, "refusal") }
-    let back: Vec<(str, str)> = [("role", "\"assistant\""), ("content", if items(m, "content").len() > 0 { std.json.encode(items(m, "content")) } else { std.json.encode(text) })]
-    for key in ["reasoning_content", "reasoning", "reasoning_details"] { if member(m, key) is .Some(own) { back.push((key.clone(), std.json.encode(own))) } }
-    if echoes && member(m, "reasoning_content") is .None { back.push(("reasoning_content", "\"\"")) }
+/// How a choice of a chat's reply says it ended; a reason of nothing when it doesn't say.
+fn chat_end(choice: std.json.Value, vendor: str) -> Finish {
     let end = match word(choice, "finish_reason") {
         "stop" | "end" | "eos" | "end_turn" | "stop_sequence" | "tool_calls" | "function_call" => Finish.Stop,
         "length" | "max_tokens" | "model_length" => Finish.Length,
@@ -83,11 +69,31 @@ priv fn chat_read(v: std.json.Value, vendor: str, echoes: bool) -> Read fails { 
             _ => Finish.Broke(reason),
         }
     }
+    end
+}
+
+priv fn chat_read(v: std.json.Value, vendor: str, echoes: bool) -> Read fails { Missed } {
+    if member(v, "choices") is .None { fail unfinished() }
+    let choices = items(v, "choices")
+    if choices.len() == 0 { fail failed("Response contained no choices") }
+    let choice = choices[0].clone()
+    for c in choices { if whole(c, "index") == .Some(0) {
+        choice = c.clone()
+        break
+    } }
+    let .Some(m) = member(choice, "message") else { fail failed("Response did not contain a valid message or tool call") }
+    let text = word(m, "content")
+    for part in items(m, "content") { if word(part, "type") == "text" { text.push(word(part, "text")) } }
+    if text == "" { text = word(m, "refusal") }
+    let back: Vec<(str, str)> = [("role", "\"assistant\""), ("content", if items(m, "content").len() > 0 { std.json.encode(items(m, "content")) } else { std.json.encode(text) })]
+    for key in ["reasoning_content", "reasoning", "reasoning_details"] { if member(m, key) is .Some(own) { back.push((key.clone(), std.json.encode(own))) } }
+    if echoes && member(m, "reasoning_content") is .None { back.push(("reasoning_content", "\"\"")) }
+    let end = chat_end(choice, vendor)
     let usage = member(v, "usage") ?? .Null
     Read { items: if text == "" { "" } else { object(back) }, text, end, prompt: whole(usage, "prompt_tokens") ?? 0, output: whole(usage, "completion_tokens") ?? 0 }
 }
 
-priv fn responses(v: std.json.Value, vendor: str) -> Read fails { Missed } {
+fn responses(v: std.json.Value, vendor: str) -> Read fails { Missed } {
     let .Object { keys, .. } = v else { fail unfinished() }
     if keys.len() == 0 || (member(v, "output") is .None && member(v, "status") is .None) { fail Missed { why: .Failed, message: "JsonError: the payload names no `type`" } }
     let text = ""
@@ -159,7 +165,7 @@ priv fn messages_read(v: std.json.Value) -> Read fails { Missed } {
     Read { text, items: if back.len() > 0 { list(back) } else { "" }, end, prompt, output: whole(usage, "output_tokens") ?? 0 }
 }
 
-priv fn gemini_read(v: std.json.Value) -> Read fails { Missed } {
+fn gemini_read(v: std.json.Value) -> Read fails { Missed } {
     if member(v, "promptFeedback") is .Some(f) {
         let reason = if whole(f, "blockReason") is .Some(n) { "BLOCK_REASON_$n" } else { word(f, "blockReason") }
         if reason != "" && reason != "BLOCK_REASON_UNSPECIFIED" && reason != "BLOCKED_REASON_UNSPECIFIED" {

@@ -1,0 +1,47 @@
+/// A conversation with a model that calls tools, as its agent keeps it.
+namespace llm
+
+/// A tool as a model is told of it, its arguments' schema as JSON.
+pub struct Tool { pub name: str, pub description: str, pub schema: str }
+
+/// A model's call of a tool: `arguments` is a JSON object, and `bad` what the model wrote when that isn't one, `cut` when its
+/// reply came to its longest in the middle of it.
+pub struct ToolCall { pub id: str, pub name: str, pub arguments: str, pub bad: Option<str> = .None, pub cut: bool = false }
+pub fn ToolCall.of(id: str, name: str, wrote: str) -> ToolCall {
+    // A tool that takes nothing may be called with nothing.
+    if wrote == "" { return ToolCall { id: id.clone(), name: name.clone(), arguments: "{}" } }
+    let v = try std.json.decode<std.json.Value>(wrote)
+    if v is .Ok(own) && own is .Object { .. } { ToolCall { id: id.clone(), name: name.clone(), arguments: own.encode() } } else { ToolCall { id: id.clone(), name: name.clone(), arguments: "{}", bad: .Some(wrote.clone()) } }
+}
+/// What a call comes to: a text, which may be JSON, or an image, or why it failed.
+pub struct ToolResult { pub id: str, pub name: str, pub text: str = "", pub json: bool = false, pub image: Vec<u8> = [], pub failed: bool = false }
+
+/// A part of a reply, with the item its provider takes it back as, where that's more than what the part says.
+pub enum Block { Text(str), Thought(str), Call(ToolCall), Other }
+pub struct Part { pub block: Block, pub item: str = "" }
+
+pub enum Turn { User(str), Summary(str), Model(Vec<Part>), Results(Vec<ToolResult>) }
+
+/// A request that goes on with `turns`. `document` goes ahead of them, and isn't one.
+pub struct Talk {
+    pub system: str
+    pub document: str = ""
+    pub turns: Vec<Turn>
+    pub tools: Vec<Tool> = []
+    pub reasoning: Option<Reasoning> = .None
+    /// It asks for a summary of the turns, thought about as little as the model can.
+    pub brief: bool = false
+}
+
+/// A reply, and the tokens the request and it took, where they were counted. A `long` one was cut off at its longest.
+pub struct Spoken { pub parts: Vec<Part>, pub tokens: Option<u64>, pub long: bool }
+pub fn Spoken.text(s: Spoken) -> str {
+    let out = ""
+    for p in s.parts { if p.block is .Text(own) { out.push(own) } }
+    out
+}
+/// Why there's no reply; `long` when the conversation is longer than the model takes.
+@derive(Eq, Show) pub struct Unanswered { pub long: bool, pub message: str }
+
+/// A piece of a reply as it comes.
+pub enum Heard { Text(str), Thought(str) }

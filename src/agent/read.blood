@@ -32,29 +32,38 @@ priv fn sparse(v: std.json.Value) -> std.json.Value {
     match v {
         .List { items } => {
             let all: Vec<std.json.Value> = []
-            for i in 0..items.len() { all.push(sparse(items[i])) }
+            // Four numbers are a colour.
+            for i in 0..items.len() { all.push(if items.len() == 4 { widened(items[i]) } else { sparse(items[i]) }) }
             listed(all)
         }
         .Object { keys, values } => {
+            let fields: Vec<(str, std.json.Value)> = [(keys[i].clone(), values[i].clone()) for i in 0..keys.len()]
+            // The last member takes the path's place and the bounds go last, the order the original's come in.
+            for i in 0..fields.len() {
+                if (fields[i].0 == "outline" || fields[i].0 == "path") && fields[i].1 is .Str { value: data } && (try geom.Path.from_svg(data)) is .Ok(path) {
+                    let b = path.bounds()
+                    let (x, y) = (b.x0.floor(), b.y0.floor())
+                    fields[i] = fields[fields.len() - 1].clone()
+                    fields[fields.len() - 1] = ("bounds", scene.value_of(std.json.encode(Bounds { x, y, width: b.x1.ceil() - x, height: b.y1.ceil() - y })))
+                }
+            }
             // A span's attributes are its marks, so only a layer's go.
             let layer = v.get_view("kind") is .Some(_)
             let out = std.json.object()
-            for i in 0..keys.len() {
-                let (key, value) = (keys[i].clone(), values[i].clone())
+            for (key, value) in fields {
                 if value is .Null || layer && (key == "attributes" || key == "mask" || key == "cleanup") { continue }
                 if key == "transform" && value.encode() == std.json.encode(scene.Projection {}) { continue }
-                if (key == "outline" || key == "path") && value is .Str { value: data } && (try geom.Path.from_svg(data)) is .Ok(path) {
-                    let b = path.bounds()
-                    let (x, y) = (b.x0.floor(), b.y0.floor())
-                    out.push("bounds", scene.value_of(std.json.encode(Bounds { x, y, width: b.x1.ceil() - x, height: b.y1.ceil() - y })))
-                    continue
-                }
-                out.push(key, sparse(value))
+                out.push(key, if key == "opacity" { widened(value) } else { sparse(value) })
             }
             out.finish()
         }
         _ => v.clone()
     }
+}
+/// A colour's part or an opacity, held in 32 bits, with the digits it has in 64, which the original gives.
+priv fn widened(v: std.json.Value) -> std.json.Value {
+    let .Ok(own) = try std.json.decode<f32>(v.encode()) else { return sparse(v) }
+    scene.value_of(std.json.encode(own.to_f64()))
 }
 /// A rectangle in page pixels.
 @derive(Copy, Eq, std.Json) @std.Json(deny_unknown_fields) pub struct Bounds { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }

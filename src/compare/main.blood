@@ -15,6 +15,10 @@ pub fn main() needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Stdio, s
         hosted_match(args[1], args[2], args[3])
         return
     }
+    if args[0] == "agent" {
+        agent_match(args[1], args[2], args[3], args[4], if args.len() > 5 { args[5].clone() } else { "" }, if args.len() > 6 { args[6].clone() } else { "" })
+        return
+    }
     if args[0] == "secret" {
         secret(args[1], args[2], if args.len() > 3 { args[3].clone() } else { "" })
         return

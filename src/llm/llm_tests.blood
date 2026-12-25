@@ -32,3 +32,36 @@ test "sizes name their files" {
     assert q.name == "IQ1 M" && q.files[1] == "UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-00002-of-00002.gguf"
     assert models().len() == 42
 }
+
+priv fn read_all(markup: Markup, prompt: str, reply: str, step: u64) -> (Vec<Part>, bool, str) {
+    let tools: Vec<Tool> = [Tool { name: "edit", description: "", schema: "{\"properties\":{\"label\":{\"type\":\"string\"},\"ops\":{\"type\":\"array\"}}}" }]
+    let r = Reader.of(markup, tools, prompt, 3)
+    let at: u64 = 0
+    while at < reply.len() {
+        let to = std.num.min(at + step, reply.len())
+        r.feed(reply[at..to], { _ => () })
+        at = to
+    }
+    let wrong = r.finish({ _ => () })
+    (r.parts.clone(), r.open, wrong)
+}
+/// What each part of it says, one after another.
+priv fn told(parts: Vec<Part>) -> str {
+    std.text.join([match p.block { .Text(own) => "T:$own", .Thought(own) => "R:$own", .Call(c) => "C:${c.id} ${c.name} ${if c.bad is .Some(b) { "bad $b" } else { c.arguments }}", .Other => "" } for p in parts], "|")
+}
+test "a reply's thoughts, words and calls are told apart in each markup, however it comes" {
+    for step in [1u64, 3, 1000] {
+        let (qwen, _, a) = read_all(.Tags, "<think>\n", "hm < \n</think>\n\nI'll look.\n<tool_call>\n<function=edit>\n<parameter=label>\n12\n</parameter>\n<parameter=ops>\n[1, {\"a\": null}]\n</parameter>\n</function>\n</tool_call>", step)
+        assert a == "" && told(qwen) == "R:hm < \n|T:I'll look.\n|C:tool-3 edit {\"label\":\"12\",\"ops\":[1,{\"a\":null}]}"
+        let (gemma, _, b) = read_all(.Gemma4, "<|turn>model\n", "<|channel>thought\nhm<channel|>Ok<|tool_call>call:edit{label:<|\"|>a, {b}<|\"|>,ops:[{n:1.5,on:true,no:null},[]]}<tool_call|><|tool_call>call:x{}<tool_call|>", step)
+        assert b == "" && told(gemma) == "R:hm|T:Ok|C:tool-3 edit {\"label\":\"a, {b}\",\"ops\":[{\"n\":1.5,\"on\":true,\"no\":null},[]]}|C:tool-4 x {}"
+        let (inkling, _, c) = read_all(.Inkling, "<|end_message|>", "<|message_model|><|content_thinking|>hm<|end_message|><|message_model|><|content_text|>Ok<|end_message|><|message_model|>edit<|content_invoke_tool_json|>{\"name\":\"edit\",\"args\":{\"label\":\"x\"}}<|end_message|>", step)
+        assert c == "" && told(inkling) == "R:hm|T:Ok|C:tool-3 edit {\"label\":\"x\"}"
+        let (muse, _, d) = read_all(.Muse, "<|start|>assistant", " to=self<|message|>hm<|eom|><|start|>assistant to=edit<|message|><atem:function_calls>\n<atem:invoke name=\"edit\">\n<atem:parameter name=\"label\">x</atem:parameter>\n</atem:invoke>\n</atem:function_calls>", step)
+        assert d == "" && told(muse) == "R:hm|C:tool-3 edit {\"label\":\"x\"}"
+        let (cut, open, e) = read_all(.Tags, "", "<tool_call><function=edit><parameter=label>a", step)
+        assert e == "" && open && told(cut) == "C:tool-3 edit bad <parameter=label>a"
+        let (_, _, f) = read_all(.Tags, "", "<tool_call>edit</tool_call>", step)
+        assert f == "a tool call names no tool: edit"
+    }
+}

@@ -1,0 +1,335 @@
+/// Reads a local model's reply as it comes: its thoughts, its words, and its calls of tools, in the family's own markup, as the
+/// reference's parser does.
+namespace llm
+
+/// What opens and closes a call, in the markup of a model that calls tools.
+fn Markup.calls(m: Markup) -> Option<Markers> {
+    match m {
+        .Gemma4 => .Some(Markers { open: "<|tool_call>", close: "<tool_call|>" }),
+        .Tags => .Some(Markers { open: "<tool_call>", close: "</tool_call>" }),
+        // It ends the heading that names the tool.
+        .Inkling => .Some(Markers { open: "<|content_invoke_tool_json|>", close: "<|end_message|>" }),
+        .Muse => .Some(Markers { open: "<atem:function_calls>", close: "</atem:function_calls>" }),
+        _ => .None,
+    }
+}
+/// Of a template whose replies are a run of messages: what a prompt ends in for the model to write the heading, what ends a
+/// message another follows, and what ends the heading of one that isn't to itself.
+priv fn Markup.run(m: Markup) -> Option<(str, str, str)> {
+    match m {
+        .Inkling => .Some(("<|end_message|>", "<|end_message|>", "<|content_text|>")),
+        .Muse => .Some(("<|start|>assistant", "<|eom|><|start|>assistant", "<|message|>")),
+        _ => .None,
+    }
+}
+
+/// What the reply is in the middle of: text, thoughts up to what closes them, a message's heading up to its content, or a call.
+@derive(Eq) priv enum In { Text, Thought(str), Heading, Call }
+
+/// Whether it calls tools: one made for a single task, as translation, doesn't, whatever its template writes.
+pub fn Entry.calls(e: Entry) -> bool { e.kind == .General && e.markup.calls() is .Some(_) }
+
+struct Reader {
+    markup: Markup
+    tools: Vec<Tool>
+    at: In
+    /// What text can stop at, and what can end a heading, with what each opens.
+    marks: Vec<(str, In)> = []
+    headings: Vec<(str, In)> = []
+    /// What could be the start of a marker.
+    held: str = ""
+    /// White space right after a marker belongs to nothing.
+    skips: bool = false
+    ended: bool = false
+    /// A call the reply ended in the middle of.
+    open: bool = false
+    parts: Vec<Part> = []
+    unnamed: u64
+    wrong: str = ""
+}
+/// The reader of the reply to `prompt`, which starts in what its end left open.
+fn Reader.of(markup: Markup, tools: Vec<Tool>, prompt: str, unnamed: u64) -> Reader {
+    let r = Reader { markup, tools: tools.clone(), at: .Text, unnamed }
+    if markup.run() is .Some((start, next, content)) {
+        r.marks.push((next.clone(), .Heading))
+        if opened(start, prompt) { r.at = .Heading }
+        if markup.headings() is .Some(own) { r.headings.push((own.0.clone(), .Thought(next.clone()))) }
+        r.headings.push((content.clone(), .Text))
+    } else if markup.reasoning() is .Some(own) {
+        r.marks.push((own.open.clone(), .Thought(own.close.clone())))
+        if opened(own.open, prompt) { r.at = .Thought(own.close.clone()) }
+    }
+    if tools.len() > 0 && markup.calls() is .Some(own) {
+        r.marks.push((own.open.clone(), .Call))
+        r.headings.push((own.open.clone(), .Call))
+    }
+    r.skips = r.at is .Thought(_)
+    r
+}
+
+fn Reader.feed(mut r: Reader, text: str, told: Heard -> ()) {
+    r.held.push(text)
+    while r.step(told) {}
+}
+/// The end of the reply; why it can't be read, or nothing.
+fn Reader.finish(mut r: Reader, told: Heard -> ()) -> str {
+    r.ended = true
+    while r.step(told) {}
+    r.wrong.clone()
+}
+
+/// Reads on; whether that led to something else, or it takes more of the reply.
+priv fn Reader.step(mut r: Reader, told: Heard -> ()) -> bool {
+    match r.at.clone() {
+        .Text => {
+            if first(r.held, r.marks) is .Some((at, length, next)) {
+                r.send(at, false, told)
+                return r.enter(next, length)
+            }
+            r.send(r.settled([own.0.clone() for own in r.marks]), false, told)
+            false
+        }
+        .Thought(close) => {
+            if (try r.held.find(close)) is .Ok(at) {
+                r.send(at, true, told)
+                return r.enter(r.after(close), close.len())
+            }
+            r.send(r.settled([close]), true, told)
+            false
+        }
+        .Heading => {
+            if first(r.held, r.headings) is .Some((at, length, next)) { return r.enter(next, at + length) }
+            if r.ended && r.held.trim() != "" { r.fail_with("the reply doesn't say whom it's to: ${r.held.trim()}") }
+            false
+        }
+        .Call => {
+            let close = if r.markup.calls() is .Some(own) { own.close } else { "" }
+            if (try r.held.find(close)) is .Ok(at) {
+                r.call(r.held[..at].clone())
+                return r.enter(r.after(close), at + close.len())
+            }
+            if r.ended && r.held.trim() != "" {
+                r.open = true
+                r.call(r.held.clone())
+            }
+            false
+        }
+    }
+}
+priv fn Reader.fail_with(mut r: Reader, why: str) { if r.wrong == "" { r.wrong = why.clone() } }
+/// What `close` leads to: text, unless it opens something too, as what ends a message opens the next one's heading.
+priv fn Reader.after(r: Reader, close: str) -> In {
+    for (mark, next) in r.marks { if mark == close { return next.clone() } }
+    .Text
+}
+priv fn Reader.enter(mut r: Reader, next: In, length: u64) -> bool {
+    r.held = r.held[length..].clone()
+    r.at = next.clone()
+    r.skips = true
+    true
+}
+/// Sends the next `length` bytes, without the white space a marker left.
+priv fn Reader.send(mut r: Reader, length: u64, thought: bool, told: Heard -> ()) {
+    let text = if r.skips { r.held[..length].trim_start().clone() } else { r.held[..length].clone() }
+    r.held = r.held[length..].clone()
+    if text == "" { return }
+    r.skips = false
+    let last = r.parts.len()
+    let goes_on = last > 0 && match r.parts[last - 1].block { .Text(_) => !thought, .Thought(_) => thought, _ => false }
+    if !goes_on { r.parts.push(Part { block: if thought { .Thought("") } else { .Text("") } }) }
+    let at = r.parts.len() - 1
+    let own = match r.parts[at].block { .Text(held) | .Thought(held) => "$held$text", _ => text.clone() }
+    r.parts[at].block = if thought { .Thought(own) } else { .Text(own) }
+    told(if thought { .Thought(text) } else { .Text(text) })
+}
+/// How many of the held bytes can't be the start of one of `marks`.
+priv fn Reader.settled(r: Reader, marks: Vec<str>) -> u64 {
+    let most: u64 = 0
+    if !r.ended { for mark in marks {
+        let n = mark.len() - 1
+        while n > most { if r.held.ends_with(mark[..n]) { most = n } else { n -= 1 } }
+    } }
+    r.held.len() - most
+}
+/// The first of `marks` in `text`: where it is, its length, and what it opens.
+priv fn first(text: str, marks: Vec<(str, In)>) -> Option<(u64, u64, In)> {
+    let best: Option<(u64, u64, In)> = .None
+    for (mark, next) in marks {
+        if (try text.find(mark)) is .Ok(at) && (if best is .Some(own) { at < own.0 } else { true }) { best = .Some((at, mark.len(), next.clone())) }
+    }
+    best
+}
+
+priv fn Reader.call(mut r: Reader, body: str) {
+    let read = match r.markup { .Gemma4 => gemma_call(body.trim()), .Inkling => json_call(body.trim()), .Muse => r.tagged(body.trim(), "atem:invoke name=\"", "atem:invoke", "atem:parameter name=\"", "atem:parameter", "\">"), _ => r.tagged(body.trim(), "function=", "function", "parameter=", "parameter", ">") }
+    let .Some((name, arguments)) = read else {
+        r.fail_with("a tool call names no tool: ${body.trim()}")
+        return
+    }
+    r.parts.push(Part { block: .Call(ToolCall.of("tool-${r.unnamed}", name, arguments)) })
+    r.unnamed += 1
+}
+
+/// `{"name":"name","args":{...}}`, with no space between its parts. The last brace closes the call, which one cut short doesn't have.
+priv fn json_call(body: str) -> Option<(str, str)> {
+    let start = "{\"name\":\""
+    if !body.starts_with(start) { return .None }
+    let .Ok(own) = try body[start.len()..].split_once("\",\"args\":") else { return .None }
+    .Some((own.before.clone(), if own.after.ends_with("}") { own.after[..own.after.len() - 1].clone() } else { own.after.clone() }))
+}
+
+/// A function's tag around its parameters' tags, each value a string as it is, and anything else as JSON. Qwen's are on lines of
+/// their own.
+priv fn Reader.tagged(r: Reader, body: str, function: str, function_end: str, parameter: str, parameter_end: str, named: str) -> Option<(str, str)> {
+    if !body.starts_with("<$function") { return .None }
+    let .Ok(own) = try body[function.len() + 1..].split_once(named) else { return .None }
+    let name = own.before.trim().clone()
+    if name == "" { return .None }
+    let properties: std.json.Value = .Null
+    for t in r.tools { if t.name == name && ((try std.json.decode<std.json.Value>(t.schema)).ok() ?? .Null).get_view("properties") is .Some(own) { properties = own.to_owned() } }
+    let rest = own.after.clone()
+    let out = std.json.object()
+    let keys: Vec<str> = []
+    while (try rest.split_once("<$parameter")) is .Ok(p) {
+        let .Ok(k) = try p.after.split_once(named) else { return .Some((name, own.after.trim().clone())) }
+        let .Ok(v) = try k.after.split_once("</$parameter_end>") else { return .Some((name, own.after.trim().clone())) }
+        let value = v.before.clone()
+        if r.markup == .Tags {
+            if value.starts_with("\n") { value = value[1..].clone() }
+            if value.ends_with("\n") { value = value[..value.len() - 1].clone() }
+        }
+        let key = k.before.trim().clone()
+        let of: std.json.Value = if properties.get_view(k.before) is .Some(s) { s.to_owned() } else { .Null }
+        if !keys.contains(key) { out.push(key, if texts(of) { .Str(value) } else { (try std.json.decode<std.json.Value>(value)).ok() ?? .Str(value) }) }
+        keys.push(key)
+        rest = v.after.clone()
+    }
+    // A function that never closes was cut short.
+    .Some((name, if rest.contains("</$function_end>") { out.finish().encode() } else { own.after.trim().clone() }))
+}
+/// Whether a schema takes a string.
+priv fn texts(schema: std.json.Value) -> bool {
+    let .Some(kind) = schema.get_view("type") else { return false }
+    match kind {
+        .Str { value } => value == "string",
+        .List { items } => {
+            for i in 0..items.len() { if items[i].as_str() == .Some("string") { return true } }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// `call:name{key:value,...}`, as Gemma 4's template writes it: strings between `<|"|>`, bare keys, and bare numbers, booleans,
+/// and nulls.
+priv const QUOTE: str = "<|\"|>"
+priv fn gemma_call(body: str) -> Option<(str, str)> {
+    if !body.starts_with("call:") { return .None }
+    let .Ok(own) = try body["call:".len()..].split_once("{") else { return .None }
+    if own.before.trim() == "" { return .None }
+    let left = own.after.clone()
+    let read = braced(mut left)
+    .Some((own.before.trim().clone(), if read is .Some(all) && left.trim() == "" { all } else { "{${own.after}" }))
+}
+/// Takes `text`, past white space, when it comes next.
+priv fn eat(mut left: str, text: str) -> bool {
+    if !left.trim_start().starts_with(text) { return false }
+    left = left.trim_start()[text.len()..].clone()
+    true
+}
+/// The rest of an object whose brace is open, as JSON.
+priv fn braced(mut left: str) -> Option<str> {
+    let fields: Vec<str> = []
+    while !eat(mut left, "}") {
+        let key = ""
+        if eat(mut left, QUOTE) {
+            let .Ok(own) = try left.split_once(QUOTE) else { return .None }
+            if !own.after.starts_with(":") { return .None }
+            key = own.before.clone()
+            left = own.after[1..].clone()
+        } else {
+            let .Ok(own) = try left.split_once(":") else { return .None }
+            key = own.before.trim().clone()
+            left = own.after.clone()
+        }
+        let .Some(value) = gemma_value(mut left) else { return .None }
+        fields.push("${std.json.encode(key)}:$value")
+        if !eat(mut left, ",") && !left.trim_start().starts_with("}") { return .None }
+    }
+    .Some("{${std.text.join(fields, ",")}}")
+}
+priv fn gemma_value(mut left: str) -> Option<str> {
+    if eat(mut left, QUOTE) {
+        let .Ok(own) = try left.split_once(QUOTE) else { return .None }
+        let text = std.json.encode(own.before)
+        left = own.after.clone()
+        return .Some(text)
+    }
+    if eat(mut left, "{") { return braced(mut left) }
+    if eat(mut left, "[") {
+        let all: Vec<str> = []
+        while !eat(mut left, "]") {
+            let .Some(value) = gemma_value(mut left) else { return .None }
+            all.push(value)
+            if !eat(mut left, ",") && !left.trim_start().starts_with("]") { return .None }
+        }
+        return .Some("[${std.text.join(all, ",")}]")
+    }
+    let end: u64 = 0
+    while end < left.len() && !(left.byte(end) == ',' || left.byte(end) == '}' || left.byte(end) == ']') { end += 1 }
+    let bare = left[..end].trim().clone()
+    left = left[end..].clone()
+    match try std.json.decode<std.json.Value>(bare) { .Ok(.Str { .. }) | .Err(_) => .None, .Ok(own) => .Some(own.encode()) }
+}
+
+/// `t` as the model is asked it.
+pub fn Local.request(l: Local, t: Talk) -> Request {
+    let messages: Vec<Message> = [Message { role: .System, text: t.system.clone() }]
+    if t.document != "" { messages.push(Message { role: .User, text: t.document.clone() }) }
+    for turn in t.turns {
+        match turn {
+            .User(own) | .Summary(own) => messages.push(Message { role: .User, text: own.clone() })
+            .Model(parts) => {
+                let (said, thought, calls): (str, str, Vec<str>) = ("", "", [])
+                for p in parts { match p.block {
+                    .Text(own) => said.push(own)
+                    .Thought(own) => thought.push(own)
+                    .Call(c) => {
+                        calls.push("{\"id\":${std.json.encode(c.id)},\"type\":\"function\",\"function\":{\"name\":${std.json.encode(c.name)},\"arguments\":${c.arguments}}}")
+                    }
+                    .Other => {}
+                } }
+                messages.push(Message { role: .Model, text: said, more: "${if thought == "" { "" } else { ",\"reasoning_content\":${std.json.encode(thought)}" }}${if calls.len() == 0 { "" } else { ",\"tool_calls\":[${std.text.join(calls, ",")}]" }}" })
+            }
+            .Results(all) => for r in all {
+                messages.push(Message { role: .Tool, text: if r.image.len() > 0 { "(tool image omitted: model does not support images)" } else { r.text.clone() }, more: ",\"tool_call_id\":${std.json.encode(r.id)},\"name\":${std.json.encode(r.name)}" })
+            }
+        }
+    }
+    Request { messages, reasoning: t.reasoning, tools: t.tools.clone(), repeats: !t.brief }
+}
+
+/// The model's reply to `t`, `told` as it comes, while `goes`.
+pub fn Local.speak(mut l: Local, t: Talk, told: Heard -> (), goes: () -> bool) -> Spoken needs { native.Llama, native.C } fails { native.Failed, TooLong } {
+    if t.tools.len() > 0 && !l.entry.calls() { fail native.Failed { code: 1, message: "RequestError: this local model takes no tools" } }
+    let q = l.request(t)
+    let calls: u64 = 0
+    for turn in t.turns { if turn is .Model(parts) { for p in parts { if p.block is .Call(_) { calls += 1 } } } }
+    let reader = Reader.of(l.entry.markup, t.tools, l.written(q)?, calls)
+    let a = l.ask(q, { piece =>
+        if piece != "" { reader.feed(piece, told) }
+        reader.wrong == "" && goes()
+    })?
+    let wrong = reader.finish(told)
+    if wrong != "" { fail native.Failed { code: 1, message: "ProviderError: $wrong" } }
+    let long = a.end is .CutOff
+    let last = reader.parts.len()
+    if long && reader.open && last > 0 && reader.parts[last - 1].block is .Call(own) {
+        // A call that was cut off isn't run; one the model left unclosed itself is as it meant it.
+        let cut = own.clone()
+        cut.cut = true
+        cut.bad = .Some(cut.bad ?? cut.arguments)
+        reader.parts[last - 1].block = .Call(cut)
+    }
+    Spoken { parts: reader.parts.clone(), tokens: .Some((a.prompt_tokens + a.output_tokens).to_u64()), long }
+}

@@ -1,0 +1,216 @@
+/// A conversation kept inside a model's context window, as the reference's `context.rs` keeps it with rig-memory
+/// 0.48.0-rc.3's compaction: what's older is summarized by the model, or dropped for one that can't.
+namespace agent
+
+/// What a model holds, in tokens: the most a request can, and that with its answer, where they're known.
+pub struct Room {
+    pub limit: Option<u64>
+    pub window: Option<u64>
+    /// It only translates, so it can't summarize.
+    pub translates: bool = false
+}
+pub fn Room.of(m: hosted.Model) -> Room { Room { limit: if m.limit is .Some(n) { .Some(n.to_u64()) } else { .None }, window: if m.window() is .Some(n) { .Some(n.to_u64()) } else { .None } } }
+priv fn Room.whole(r: Room) -> Option<u64> { if r.window is .Some(_) { r.window } else { r.limit } }
+
+/// The agent's conversation about one project, on one model.
+pub struct Conversation {
+    pub turns: Vec<llm.Turn> = []
+    /// The tokens a provider last counted, and how many of the turns they cover. Four bytes a token, the estimate of the rest,
+    /// makes too few of Japanese and Chinese.
+    count: Option<(u64, u64)> = .None
+}
+
+/// Free of what's asked, and kept of the newest, where the window is a large one; a quarter of a small one's.
+priv const FREE: u64 = 16_384
+priv const KEEP: u64 = 20_000
+/// The smallest window a summary is asked for in: its request leaves 4,096 tokens for the answer and as many for an estimate that
+/// falls short.
+priv const SMALLEST: u64 = 12_288
+priv const ASIDE: u64 = 8_192
+
+priv const OPENS: str = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n"
+priv const CLOSES: str = "\n</summary>"
+priv const SUMMARIZER: str = "You are a context summarization assistant. Produce a concise, structured summary so another assistant can continue seamlessly. Do NOT continue the conversation or answer questions. ONLY output the summary."
+priv const CHECKPOINT: str = "Create a structured checkpoint (under 2,000 tokens) prioritizing active user goals, constraints, and corrections over old detail. Keep exact file paths, symbols, commands, and errors needed to resume.\n\n## Goal\n## Constraints & Decisions\n## Progress (Done / In Progress)\n## Next Steps\n## Critical Context"
+priv const UPDATE: str = "Update <previous-summary> with the NEW messages into one replacement checkpoint. Carry forward open obligations, apply user corrections, and drop superseded plans."
+
+priv fn tokens_of(bytes: u64) -> u64 { (bytes + 3) / 4 }
+fn estimate(turn: llm.Turn) -> u64 {
+    let n: u64 = 0
+    match turn {
+        .User(text) | .Summary(text) => n = tokens_of(text.len())
+        .Model(parts) => for p in parts { n += match p.block {
+            .Text(text) | .Thought(text) => tokens_of(text.len()),
+            .Call(c) => tokens_of(c.name.len() + c.arguments.len()),
+            .Other => tokens_of(p.item.len()),
+        } }
+        .Results(all) => for r in all { n += if r.image.len() > 0 { 1200 } else { tokens_of(r.text.len()) } }
+    }
+    n
+}
+priv fn estimates(turns: [llm.Turn]) -> u64 {
+    let n: u64 = 0
+    for t in turns { n += estimate(t) }
+    n
+}
+
+/// Adds turns that end in a reply, with what its provider counted.
+fn Conversation.record(mut c: Conversation, turns: Vec<llm.Turn>, tokens: Option<u64>) {
+    for t in turns { c.turns.push(t.clone()) }
+    c.count = if tokens is .Some(n) { .Some((n, c.turns.len())) } else { .None }
+}
+/// About how many tokens the turns take.
+priv fn Conversation.tokens(c: Conversation) -> u64 {
+    if c.count is .Some((n, through)) { n + estimates(c.turns[through..]) } else { estimates(c.turns) }
+}
+
+/// Makes room for `next` where it wouldn't leave enough free. A summary that fails leaves the conversation as it was.
+fn Conversation.fit(mut c: Conversation, room: Room, next: llm.Turn, ask: llm.Talk -> Result<llm.Spoken, llm.Unanswered>) {
+    let .Some(limit) = room.limit else { return }
+    if c.tokens() + estimate(next) > limit - std.num.min(FREE, limit / 4) { let _ = try c.shorten(room, false, ask) }
+}
+/// Makes the conversation shorter; `refused` when the model wouldn't take it, as then it has to be, though it may all fit in what's
+/// kept.
+fn Conversation.shorten(mut c: Conversation, room: Room, refused: bool, ask: llm.Talk -> Result<llm.Spoken, llm.Unanswered>) fails { Broken } {
+    let own = estimates(c.turns)
+    let most = if room.limit is .Some(limit) { std.num.min(KEEP, limit / 4) } else { KEEP }
+    let keep = std.num.max(std.num.min(most * own / std.num.max(c.tokens(), 1), most), most / 4)
+    if refused { keep = std.num.min(keep, own / 2) }
+    let end = c.turns.len()
+    let window = room.whole()
+    if room.translates || window is .Some(w) && w < SMALLEST {
+        // A reply stays with what it answers, and its calls' results too.
+        let at = c.cut(0, keep)
+        while at > 0 && !(at < end && (c.turns[at] is .User(_) || c.turns[at] is .Summary(_))) { at -= 1 }
+        if at > 0 {
+            c.turns = c.turns[at..].to_vec()
+            c.count = .None
+        }
+        return
+    }
+    let from: u64 = 0
+    while from < end && c.turns[from] is .Summary(_) { from += 1 }
+    let cut = c.cut(from, keep)
+    // A last turn that fills what's kept would be refused again.
+    if refused && cut + 1 == end { cut = end }
+    if cut <= from || cut < end && c.turns[cut] is .Results(_) { return }
+    let previous = ""
+    if from > 0 && c.turns[from - 1] is .Summary(own) { previous = own[OPENS.len()..own.len() - CLOSES.len()].trim().clone() }
+    let asked = llm.Talk { system: SUMMARIZER, turns: [.User(brief(c.turns[from..cut], previous, room))], brief: true }
+    let summary = match ask(asked) {
+        .Err(e) => fail Broken { message: "couldn't summarize the conversation: ${e.message}" }
+        .Ok(s) => {
+            let why = if s.long { "summary hit the output token limit" } else if s.parts.any({ p => p.block is .Call(_) }) { "summary attempted a tool call" } else if s.text().trim() == "" { "summary was empty" } else { "" }
+            if why != "" { fail Broken { message: "couldn't summarize the conversation: $why" } }
+            let said: Vec<str> = []
+            for p in s.parts { if p.block is .Text(own) { said.push(own.clone()) } }
+            std.text.join(said, "\n")
+        }
+    }
+    let left: Vec<llm.Turn> = [.Summary("$OPENS$summary$CLOSES")]
+    for i in cut..end { left.push(c.turns[i].clone()) }
+    c.turns = left
+    c.count = .None
+}
+/// The first turn after `from` to keep about `keep` tokens of the newest: never a call's results without the call.
+priv fn Conversation.cut(c: Conversation, from: u64, keep: u64) -> u64 {
+    let (cut, kept): (u64, u64) = (c.turns.len(), 0)
+    while cut > from {
+        cut -= 1
+        kept += estimate(c.turns[cut])
+        if kept >= keep { break }
+    }
+    while cut > from && cut < c.turns.len() && c.turns[cut] is .Results(_) { cut -= 1 }
+    cut
+}
+
+/// The request for a summary of `turns`, as much of them as the model holds.
+priv fn brief(turns: [llm.Turn], previous: str, room: Room) -> str {
+    let budget: u64 = 1 << 60
+    if room.whole() is .Some(window) {
+        let input = if window > ASIDE { window - ASIDE } else { 0 }
+        if room.limit is .Some(limit) { input = std.num.min(input, limit) }
+        budget = input * 3
+    }
+    let before = clipped(previous, std.num.max(budget / 3, 256))
+    if before != "" {
+        let taken = before.len() + UPDATE.len() + 64
+        budget = if budget > taken { budget - taken } else { 0 }
+    }
+    let out = "<conversation>\n${transcript(turns, budget)}\n</conversation>\n\n"
+    if before != "" { out.push("<previous-summary>\n$before\n</previous-summary>\n\n$UPDATE\n\n") }
+    "$out$CHECKPOINT"
+}
+/// `turns` within `budget` bytes: the user's words come first, then what's recent, and what tools answered last.
+priv fn transcript(turns: [llm.Turn], budget: u64) -> str {
+    let len = turns.len()
+    if len == 0 || budget == 0 { return "" }
+    let newest = std.num.max(len / 4, 16)
+    let recent = if len > newest { len - newest } else { 0 }
+    let shown: Vec<str> = []
+    let bytes: u64 = 0
+    for i in 0..len {
+        let plain = turns[i] is .User(_) || turns[i] is .Summary(_)
+        let most = if plain || i == 0 { budget / 3 } else if i >= recent { 2000 } else { 600 }
+        shown.push(rendered(turns[i], if i >= recent { 800 } else { 180 }, std.num.max(most, 120)))
+        if shown[i] != "" { bytes += shown[i].len() + 2 }
+    }
+    let target = if budget > 256 { budget - 256 } else { 0 }
+    for tier in 0..4 { for i in 1..len {
+        if bytes <= target { break }
+        if turns[i] is .User(_) || turns[i] is .Summary(_) || shown[i] == "" { continue }
+        let answers = turns[i] is .Results(_)
+        if if tier < 2 { i < recent && (answers || tier == 1) } else { i >= recent && (answers || tier == 3) } {
+            bytes -= shown[i].len() + 2
+            shown[i] = ""
+        }
+    } }
+    let out: Vec<str> = []
+    let skipped: u64 = 0
+    for one in shown {
+        if one == "" {
+            skipped += 1
+            continue
+        }
+        if skipped > 0 { out.push("[... $skipped older messages omitted ...]") }
+        skipped = 0
+        out.push(one.clone())
+    }
+    if skipped > 0 { out.push("[... $skipped older messages omitted ...]") }
+    clipped(std.text.join(out, "\n\n"), budget)
+}
+priv fn rendered(turn: llm.Turn, answers: u64, texts: u64) -> str {
+    let lines: Vec<str> = []
+    match turn {
+        .User(own) | .Summary(own) => if own != "" { lines.push("[User]: ${clipped(own, texts)}") }
+        .Results(all) => for r in all {
+            let own = if r.image.len() > 0 { "[image]" } else { r.text }
+            if own != "" { lines.push("[Tool `${r.name}`]: ${clipped(own, answers)}") }
+        }
+        .Model(parts) => {
+            let (said, calls): (Vec<str>, Vec<str>) = ([], [])
+            for p in parts { match p.block {
+                .Text(own) => said.push(own.clone())
+                .Call(c) => calls.push(c.name.clone())
+                _ => {}
+            } }
+            if said.len() > 0 { lines.push("[Assistant]: ${clipped(std.text.join(said, "\n"), texts)}") }
+            if calls.len() > 0 { lines.push("[Tool calls]: ${std.text.join(calls, ", ")}") }
+        }
+    }
+    std.text.join(lines, "\n")
+}
+/// `text` in at most `most` bytes, without its middle.
+priv fn clipped(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let marker = if most < 48 { "" } else { "\n[... ${text.len() - most} bytes omitted ...]\n" }
+    let keep = most - std.num.min(marker.len(), most)
+    let head = if marker == "" { most } else { keep / 2 }
+    while head > 0 && inside(text, head) { head -= 1 }
+    if marker == "" { return text[..head].clone() }
+    let tail = text.len() - (keep - keep / 2)
+    while tail < text.len() && inside(text, tail) { tail += 1 }
+    "${text[..head]}$marker${text[tail..]}"
+}
+/// Whether byte `at` is in the middle of a character.
+priv fn inside(text: str, at: u64) -> bool { (text.byte(at) & 0xc0) == 0x80 }

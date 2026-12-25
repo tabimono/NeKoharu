@@ -1,0 +1,121 @@
+/// The agent: a model that works on the project with the tools until it answers without them, as the reference's `agent.rs` and
+/// rig-agent 0.48.0-rc.3 have it.
+namespace agent
+
+/// What the model is told it is. It isn't a setting, as it describes the tools and the project's document.
+priv const PROMPT: str = "You are Koharu Agent, operating a manga translation project inside Koharu.\nThe project's state when the request began is the JSON file with id project; tool results report changes since.\nUse the provided tools whenever the user asks to inspect or change the project. Never claim a change succeeded unless its tool result says it succeeded.\nAll project changes are revisioned and reversible. Do not ask for permission. Continue using tools until the request is complete or cannot be completed.\nDo not invent identifiers. Preserve artwork and existing authored content unless the user asks to change them."
+/// How often the model may call a tool that isn't there in a run, and with arguments that aren't an object in a row.
+priv const RETRIES: u64 = 2
+
+/// What a run tells as it goes, beside what the model says.
+pub enum Event { Started { tool: str, arguments: str }, Finished { tool: str, error: str } }
+pub struct Broken { pub message: str }
+
+/// Runs `prompt` until the model answers without tools: its last words. `ask` has the model answer, `call` runs a tool, and `goes`
+/// says whether to go on. A run that fails leaves the conversation as it was.
+pub fn Conversation.run(mut c: Conversation, prompt: str, document: str, reasoning: Option<llm.Reasoning>, tools: Vec<Tool>, room: Room, ask: llm.Talk -> Result<llm.Spoken, llm.Unanswered>, call: (str, std.json.Value) -> Output, tell: Event -> (), goes: () -> bool) -> str fails { Broken } {
+    let base = llm.Talk {
+        system: PROMPT
+        // Ahead of the conversation with each request, and no part of it, so the model sees only the project's latest state.
+        document: "<file id: project>\n$document\n</file>\n"
+        turns: []
+        tools: [llm.Tool { name: t.name.clone(), description: t.description.clone(), schema: t.parameters.encode() } for t in tools]
+        reasoning
+    }
+    let again = false
+    loop {
+        let own = Conversation { turns: c.turns.clone(), count: c.count }
+        let acted = false
+        match own.attempt(base, prompt, tools, room, mut acted, ask, call, tell, goes) {
+            .Ok(answer) => {
+                c = own
+                return answer
+            }
+            .Err(e) => {
+                // The model refused the request before a tool did anything, so the run can start over, shorter.
+                if !e.long || acted || again { fail Broken { message: e.message.clone() } }
+                again = true
+                c.shorten(room, true, ask)?
+            }
+        }
+    }
+}
+
+priv fn Conversation.attempt(mut c: Conversation, base: llm.Talk, prompt: str, tools: Vec<Tool>, room: Room, mut acted: bool, ask: llm.Talk -> Result<llm.Spoken, llm.Unanswered>, call: (str, std.json.Value) -> Output, tell: Event -> (), goes: () -> bool) -> Result<str, llm.Unanswered> {
+    let next: llm.Turn = .User(prompt.clone())
+    let (unknown, malformed): (u64, u64) = (0, 0)
+    loop {
+        c.fit(room, next, ask)
+        let talk = base.clone()
+        talk.turns = c.turns.clone()
+        talk.turns.push(next.clone())
+        let said = match ask(talk) {
+            .Ok(own) => own
+            .Err(e) => return .Err(e.clone())
+        }
+        let parts: Vec<llm.Part> = []
+        let calls: Vec<llm.ToolCall> = []
+        let stray = false
+        for p in said.parts {
+            parts.push(p.clone())
+            if p.block is .Call(own) {
+                calls.push(own.clone())
+                stray = !own.cut && !tools.any({ t => t.name == own.name })
+                if stray { break }
+            }
+        }
+        if said.long && calls.len() == 0 && said.text().trim() == "" { return .Err(llm.Unanswered { long: false, message: "ResponseError: the model produced no answer and stopped with finish_reason=Length; the turn ran out of output budget before producing one — raise max_tokens for this request" }) }
+        c.record([next.clone(), .Model(parts)], said.tokens)
+        if calls.len() == 0 { return .Ok(said.text()) }
+        let results: Vec<llm.ToolResult> = []
+        if stray {
+            let last = calls[calls.len() - 1].clone()
+            let names = [t.name.clone() for t in tools]
+            names.sort()
+            unknown += 1
+            if unknown > RETRIES {
+                let all = std.json.encode(names).replace(",", ", ")
+                return .Err(llm.Unanswered { long: false, message: "model attempted to call unknown or disallowed tool `${last.name}`. Available tools: $all. Allowed tools for this turn: $all" })
+            }
+            for own in calls[..calls.len() - 1] { results.push(failed(own, "Tool not executed because another tool call in the same assistant turn was invalid.")) }
+            results.push(failed(last, "no tool is named ${last.name}; the tools are ${std.text.join(names, ", ")}"))
+            next = .Results(results)
+            continue
+        }
+        let bad = [own.clone() for own in calls if own.bad is .Some(_) && !own.cut]
+        malformed = if bad.len() > 0 { malformed + 1 } else { 0 }
+        if malformed > RETRIES {
+            let why = if (try std.json.decode<std.json.Value>(bad[0].bad ?? "")) is .Err(e) { e.format() } else { "another kind of value" }
+            return .Err(llm.Unanswered { long: false, message: "ResponseError: tool `${bad[0].name}` was called with arguments that are not a JSON object on $malformed consecutive turns, more than the $RETRIES retries allowed: $why" })
+        }
+        for own in calls {
+            if !goes() { return .Err(llm.Unanswered { long: false, message: "stopped" }) }
+            if own.bad is .Some(wrote) {
+                results.push(failed(own, if own.cut { "Not run: your reply reached the output limit before `${own.name}`'s arguments ended. Send less in one call: split the work into smaller calls, such as writing part of a file and adding the rest with edits. The arguments began: ${started(wrote)}" } else {
+                    "The arguments for tool `${own.name}` are not a JSON object: ${started(wrote)}. Call the tool again with a JSON object as its arguments."
+                }))
+                continue
+            }
+            tell(.Started { tool: own.name.clone(), arguments: own.arguments.clone() })
+            let args = (try std.json.decode<std.json.Value>(own.arguments)).ok() ?? .Null
+            for t in tools { if t.name == own.name && refusal(t.parameters, args) is .None { acted = true } }
+            let r = match call(own.name, args) {
+                .Text(text) => llm.ToolResult { id: own.id.clone(), name: own.name.clone(), text: text.clone(), json: (try std.json.decode<std.json.Value>(text)) is .Ok(_) }
+                .Picture(jpeg) => llm.ToolResult { id: own.id.clone(), name: own.name.clone(), image: jpeg.clone() }
+                .Failed(why) => failed(own, why)
+            }
+            tell(.Finished { tool: own.name.clone(), error: if r.failed { r.text.clone() } else { "" } })
+            results.push(r)
+        }
+        next = .Results(results)
+    }
+}
+priv fn failed(call: llm.ToolCall, why: str) -> llm.ToolResult { llm.ToolResult { id: call.id.clone(), name: call.name.clone(), text: why.clone(), failed: true } }
+/// The start of what a model wrote.
+priv fn started(wrote: str) -> str {
+    let all = [c for c in wrote.chars()]
+    if all.len() <= 200 { return wrote.clone() }
+    let out = ""
+    for c in all[..200] { out.push_char(c) }
+    "$out… (${all.len() - 200} more characters)"
+}

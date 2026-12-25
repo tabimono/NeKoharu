@@ -6,11 +6,13 @@ namespace hosted
 const LONGEST: f64 = 120.0
 
 /// The reply to `call`, a request for a list at most four times and for an answer ten, while `goes`.
-pub fn Call.send(call: Call, net: native.Net, goes: () -> bool) -> Came needs { native.C, std.sys.Clock } {
+pub fn Call.send(call: Call, net: native.Net, goes: () -> bool) -> Came needs { native.C, std.sys.Clock } { call.stream(net, { _, _ => .None }, goes) }
+/// What `hear` says of the bytes of an answer that came: nothing when they're kept for the reply's body, else whether to go on.
+fn Call.stream(call: Call, net: native.Net, hear: (Came, [u8]) -> Option<bool>, goes: () -> bool) -> Came needs { native.C, std.sys.Clock } {
     let (tries, most): (u64, f64) = if call.method == "GET" { (3, 60.0) } else { (9, 30.0) }
     let backoff = 1.0
     for at in 0..tries + 1 {
-        let (came, lost) = call.sent(net, goes)
+        let (came, lost) = call.sent(net, hear, goes)
         let passing = if came.status == 0 { lost } else if came.status >= 200 && came.status < 300 { false } else { refused(came.status, came.body, "").passing }
         if !passing || at == tries { return came }
         let .Some(wait) = came.wait(std.sys.Clock.wall().ns.to_f64() / 1e9, backoff) else { return came }
@@ -24,19 +26,34 @@ pub fn Call.send(call: Call, net: native.Net, goes: () -> bool) -> Came needs { 
     Came { status: 0, headers: [], body: "" }
 }
 /// The reply to `call` sent once.
-pub fn Call.once(call: Call, net: native.Net, goes: () -> bool) -> Came needs { native.C } { call.sent(net, goes).0 }
+pub fn Call.once(call: Call, net: native.Net, goes: () -> bool) -> Came needs { native.C } { call.sent(net, { _, _ => .None }, goes).0 }
 /// What came of sending it once, and whether the connection was lost after the server was reached. A server that couldn't be,
 /// such as a local one that isn't running, isn't tried again.
-priv fn Call.sent(call: Call, net: native.Net, goes: () -> bool) -> (Came, bool) needs { native.C } {
+priv fn Call.sent(call: Call, net: native.Net, hear: (Came, [u8]) -> Option<bool>, goes: () -> bool) -> (Came, bool) needs { native.C } {
     // It may take as long as it does: a server can load a model, read a long prompt or think before it says anything.
     let r = net.send(call.method, call.url, call.headers, call.body, 0)
     defer r.end()
-    while r.progress() == .Running {
+    let body: Vec<u8> = []
+    let heard = false
+    loop {
+        let over = r.progress() != .Running
+        let bytes = if r.received() > 0 && r.status() >= 200 && r.status() < 300 { r.take() } else { [] }
+        if bytes.len() > 0 {
+            match hear(Came { status: r.status(), headers: r.headers(), body: "" }, bytes) {
+                .None => body.push_bytes(bytes)
+                .Some(on) => {
+                    heard = true
+                    if !on { return (Came { status: 0, headers: [], body: "stopped" }, false) }
+                }
+            }
+        }
+        if over { break }
         if !goes() { return (Came { status: 0, headers: [], body: "stopped" }, false) }
         net.wait(100)
     }
-    if r.progress() == .Broken { return (Came { status: 0, headers: [], body: "error sending request for url (${call.url}): ${r.error()}" }, !r.unreached()) }
-    (Came { status: r.status(), headers: r.headers(), body: std.text.from_utf8_lossy(r.take()) }, false)
+    if r.progress() == .Broken { return (Came { status: 0, headers: [], body: "error sending request for url (${call.url}): ${r.error()}" }, !heard && !r.unreached()) }
+    body.push_bytes(r.take())
+    (Came { status: r.status(), headers: r.headers(), body: std.text.from_utf8_lossy(body) }, false)
 }
 
 /// How many seconds after `now` to send a request again that got this reply: what it asks for, else until a spent allowance

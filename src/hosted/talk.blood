@@ -1,0 +1,278 @@
+/// How a conversation with tools is written in each format, as rig 0.48.0-rc.3 writes it for Koharu's agent, whose replies stream.
+namespace hosted
+
+priv const SEEN: str = "Attached image(s) from tool result:"
+/// What stands for a tool's image where the model sees none.
+priv const UNSEEN: str = "(tool image omitted: model does not support images)"
+/// How a result that's an image alone reads where results are text.
+priv const ATTACHED: str = "(see attached image)"
+
+/// The request that goes on with `t`.
+pub fn Line.talk(l: Line, t: llm.Talk) -> Call needs { std.sys.Random } fails { Missed } {
+    let m = l.model
+    let route = m.route()
+    let adds = if t.brief { fields_of(m.brief) } else { m.reasons(t.reasoning, false)? }
+    let (own, before) = place(m.vendor, route)
+    let base = if l.base == "" { own } else { l.base.clone() }
+    let answered = t.turns.any({ x => x is .Model(_) || x is .Results(_) })
+    // Copilot is told of images where they're the user's, as a chat's are.
+    let sees = route == .Chat && m.images && t.turns.any({ x => match x { .Results(all) => all.any({ r => r.image.len() > 0 }), _ => false } })
+    let headers = l.headers(answered, sees, m.binds(adds))
+    if m.vendor != "chatgpt" { headers.push(("accept", "text/event-stream")) }
+    let (path, body) = match route {
+        .Chat => ("/chat/completions", l.chat_talk(t, adds)),
+        .Responses => ("/responses", m.responses_talk(t, adds)),
+        .Messages => ("/messages", m.messages_talk(t, adds)?),
+        .Gemini => ("/models/${m.id}:streamGenerateContent?alt=sse", m.gemini_talk(t, adds)),
+    }
+    Call { method: "POST", url: "$base$before$path", headers, body }
+}
+
+priv fn fields_of(v: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let .Object { keys, values } = v else { return [] }
+    [(keys[i].clone(), values[i].clone()) for i in 0..keys.len()]
+}
+/// `item` without what a provider doesn't take back: its members, with `more` after them.
+priv fn joined(item: str, more: Vec<(str, str)>) -> Vec<(str, str)> {
+    let v = (try std.json.decode<std.json.Value>(item)).ok() ?? .Null
+    let out = [(name.clone(), std.json.encode(value)) for (name, value) in fields_of(v)]
+    for (name, value) in more {
+        out.retain { f => f.0 != name }
+        out.push((name.clone(), value.clone()))
+    }
+    out
+}
+
+/// A message of the user's in the making, in the format's parts.
+priv fn close(mut parts: Vec<str>, mut messages: Vec<str>, message: Vec<str> -> str) {
+    if parts.len() == 0 { return }
+    messages.push(message(parts))
+    parts.clear()
+}
+
+priv fn Line.chat_talk(l: Line, t: llm.Talk, adds: Vec<(str, std.json.Value)>) -> str {
+    let m = l.model
+    let echoes = m.row.echoes || l.base.lower().contains("deepseek.com")
+    let messages: Vec<str> = []
+    messages.push("{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":${text(t.system)}}]}")
+    // The user's texts and images in a row are one message, and a lone text is no list.
+    let (mine, plain): (Vec<str>, str) = ([], "")
+    if t.document != "" {
+        mine.push(chat_text(t.document))
+        plain = t.document.clone()
+    }
+    for turn in t.turns {
+        match turn {
+            .User(own) | .Summary(own) => {
+                mine.push(chat_text(own))
+                plain = own.clone()
+            }
+            .Model(parts) => {
+                let said = chat_said(parts, echoes)
+                if said == "" { continue }
+                close(mut mine, mut messages, { all => user(all, plain) })
+                messages.push(said)
+            }
+            .Results(all) => {
+                close(mut mine, mut messages, { all => user(all, plain) })
+                for r in all { messages.push("{\"role\":\"tool\",\"tool_call_id\":${text(r.id)},\"content\":${text(if r.image.len() == 0 { r.text } else if m.images { ATTACHED } else { UNSEEN })}}") }
+                if m.images && all.any({ r => r.image.len() > 0 }) {
+                    mine.push(chat_text(SEEN))
+                    for r in all { if r.image.len() > 0 { mine.push("{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:${mime(r.image)};base64,${base64(r.image)}\",\"detail\":\"auto\"}}") } }
+                }
+            }
+        }
+    }
+    close(mut mine, mut messages, { all => user(all, plain) })
+    let fields: Vec<(str, str)> = [("model", text(m.id)), ("messages", list(messages))]
+    if t.tools.len() > 0 { fields.push(("tools", list(["{\"type\":\"function\",\"function\":{\"name\":${text(o.name)},\"description\":${text(o.description)},\"parameters\":${o.schema}}}" for o in t.tools]))) }
+    if !"mistral openrouter".split(" ").contains(m.vendor.clone()) { fields.push(("stream_options", "{\"include_usage\":true}")) }
+    fields.push(("stream", "true"))
+    for (name, value) in adds { fields.push((name.clone(), std.json.encode(value))) }
+    object(fields)
+}
+priv fn chat_text(s: str) -> str { "{\"type\":\"text\",\"text\":${text(s)}}" }
+priv fn user(parts: Vec<str>, plain: str) -> str { "{\"role\":\"user\",\"content\":${if parts.len() == 1 { text(plain) } else { list(parts) }}}" }
+/// The model's message; empty when it holds neither a text nor a call.
+priv fn chat_said(parts: Vec<llm.Part>, echoes: bool) -> str {
+    let (said, calls, fields): (str, Vec<str>, Vec<(str, str)>) = ("", [], [("role", "\"assistant\"")])
+    for p in parts {
+        match p.block {
+            .Text(own) => said.push(own)
+            .Thought(_) => for f in joined(p.item, []) { fields.push(f.clone()) }
+            .Call(c) => calls.push(object(joined(p.item, [("id", text(c.id)), ("type", "\"function\""), ("function", "{\"name\":${text(c.name)},\"arguments\":${text(c.arguments)}}")])))
+            .Other => {}
+        }
+    }
+    if said == "" && calls.len() == 0 { return "" }
+    // Mistral has its thoughts back in the message's content, where they came.
+    let thoughts = fields.any({ f => f.0 == "content" })
+    if said != "" {
+        if thoughts { for i in 0..fields.len() { if fields[i].0 == "content" { fields[i].1 = "${fields[i].1[..fields[i].1.len() - 1]},${chat_text(said)}]" } } } else { fields.push(("content", text(said))) }
+    }
+    if echoes && !fields.any({ f => f.0 == "reasoning_content" }) { fields.push(("reasoning_content", "\"\"")) }
+    if calls.len() > 0 { fields.push(("tool_calls", list(calls))) }
+    object(fields)
+}
+
+priv fn Model.responses_talk(m: Model, t: llm.Talk, adds: Vec<(str, std.json.Value)>) -> str {
+    let fields: Vec<(str, str)> = [("model", text(m.id))]
+    let items: Vec<str> = []
+    if m.vendor != "grok" { fields.push(("store", "false")) }
+    if "xai grok copilot".split(" ").contains(m.vendor.clone()) { items.push("{\"type\":\"message\",\"role\":\"system\",\"content\":[{\"type\":\"input_text\",\"text\":${text(t.system)}}]}") } else {
+        fields.push(("instructions", text(if m.vendor == "chatgpt" { "You are ChatGPT, a helpful AI assistant.\n\n${t.system}" } else { t.system })))
+    }
+    // Copilot's take the schemas in strict mode's narrower form.
+    let strict = m.vendor == "copilot"
+    if t.tools.len() > 0 { fields.push(("tools", list(["{\"type\":\"function\",\"name\":${text(o.name)},\"parameters\":${if strict { narrowed(o.schema) } else { o.schema.clone() }},\"strict\":$strict,\"description\":${text(o.description)}}" for o in t.tools]))) }
+    for (name, value) in adds { fields.push((name.clone(), std.json.encode(value))) }
+    fields.push(("stream", "true"))
+    if m.vendor != "grok" || adds.len() > 0 { fields.push(("include", "[\"reasoning.encrypted_content\"]")) }
+    if t.document != "" { items.push(input("{\"type\":\"input_text\",\"text\":${text(t.document)}}")) }
+    for turn in t.turns {
+        match turn {
+            .User(own) | .Summary(own) => items.push(input("{\"type\":\"input_text\",\"text\":${text(own)}}"))
+            .Model(parts) => for i in 0..parts.len() {
+                // Reasoning goes back only with what it led to.
+                if parts[i].item == "" || parts[i].block is .Thought(_) && !parts[i..].to_vec().any({ p => !(p.block is .Thought(_)) }) { continue }
+                items.push(parts[i].item.clone())
+            }
+            .Results(all) => for r in all {
+                let output = if r.image.len() == 0 { text(r.text) } else if m.images { "[{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":\"data:${mime(r.image)};base64,${base64(r.image)}\"}]" } else { text(UNSEEN) }
+                items.push("{\"type\":\"function_call_output\",\"call_id\":${text(r.id)},\"output\":$output,\"status\":\"completed\"}")
+            }
+        }
+    }
+    fields.push(("input", list(items)))
+    object(fields)
+}
+
+priv fn messages_user(parts: Vec<str>) -> str { "{\"role\":\"user\",\"content\":${list(parts)}}" }
+priv fn Model.messages_talk(m: Model, t: llm.Talk, adds: Vec<(str, std.json.Value)>) -> str fails { Missed } {
+    let messages: Vec<str> = []
+    let mine: Vec<str> = []
+    if t.document != "" { mine.push("{\"type\":\"document\",\"source\":{\"type\":\"text\",\"media_type\":\"text/plain\",\"data\":${text(t.document)}}}") }
+    for turn in t.turns {
+        match turn {
+            .User(own) | .Summary(own) => mine.push(chat_text(own))
+            .Model(parts) => {
+                let said = [match p.block {
+                    .Call(c) => object(joined(p.item, [("id", text(c.id)), ("input", c.arguments.clone())])),
+                    _ => p.item.clone(),
+                } for p in parts if p.item != ""]
+                if said.len() == 0 { continue }
+                close(mut mine, mut messages, { all => messages_user(all) })
+                messages.push("{\"role\":\"assistant\",\"content\":${list(said)}}")
+            }
+            .Results(all) => for r in all {
+                let content = if r.image.len() == 0 { chat_text(r.text) } else if m.images { "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"${mime(r.image)}\",\"data\":\"${base64(r.image)}\"}}" } else { chat_text(UNSEEN) }
+                mine.push("{\"type\":\"tool_result\",\"tool_use_id\":${text(r.id)},\"content\":[$content]${if r.failed { ",\"is_error\":true" } else { "" }}}")
+            }
+        }
+    }
+    close(mut mine, mut messages, { all => messages_user(all) })
+    let fields: Vec<(str, str)> = [("model", text(m.id)), ("messages", list(messages)), ("system", "[${chat_text(t.system)}]")]
+    if !adds.any({ a => a.0 == "max_tokens" }) {
+        let most = m.row.output ?? if m.vendor == "anthropic" { fail Missed { why: .Failed, message: "RequestError: `max_tokens` must be set for Anthropic" } } else { 4096 }
+        fields.push(("max_tokens", "$most"))
+    }
+    if t.tools.len() > 0 {
+        fields.push(("tools", list(["{\"name\":${text(o.name)},\"description\":${text(o.description)},\"input_schema\":${o.schema},\"eager_input_streaming\":true}" for o in t.tools])))
+        fields.push(("tool_choice", "{\"type\":\"auto\"}"))
+    }
+    for (name, value) in adds { if name != "thinking" || !m.binds(adds) { fields.push((name.clone(), std.json.encode(value))) } }
+    if m.binds(adds) { fields.push(("thinking", "{\"type\":\"adaptive\",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}}")) }
+    fields.push(("stream", "true"))
+    object(fields)
+}
+
+/// Which Gemini it is; none for another maker's model.
+priv fn major(id: str) -> Option<u64> {
+    let rest = id.clone()
+    for start in ["models/", "gemini-", "live-"] { if rest.starts_with(start) { rest = rest[start.len()..].clone() } else if start == "gemini-" { return .None } }
+    let digits = ""
+    for c in rest.chars() { if c >= '0' && c <= '9' { digits.push_char(c) } else { break } }
+    // A name without one, as `gemini-flash-latest`, is the newest.
+    .Some(std.num.parse_u64(digits) ?? 99)
+}
+priv fn Model.gemini_talk(m: Model, t: llm.Talk, adds: Vec<(str, std.json.Value)>) -> str {
+    // Calls have ids from Gemini 3 on, and results images; before it the images follow as the user's.
+    let of = major(m.id)
+    let shown = (of ?? 99) >= 3
+    let named = of is .Some(_) && shown || m.id.starts_with("claude-") || m.id.starts_with("gpt-oss-")
+    let contents: Vec<str> = []
+    let mine: Vec<str> = []
+    if t.document != "" { mine.push(gemini_text(t.document)) }
+    for turn in t.turns {
+        match turn {
+            .User(own) | .Summary(own) => mine.push(gemini_text(own))
+            .Model(parts) => {
+                let said = [if p.block is .Call(_) && !named { nameless(p.item) } else { p.item.clone() } for p in parts if p.item != ""]
+                if said.len() == 0 { continue }
+                close(mut mine, mut contents, { all => "{\"parts\":${list(all)},\"role\":\"user\"}" })
+                contents.push("{\"parts\":${list(said)},\"role\":\"model\"}")
+            }
+            .Results(all) => {
+                let images: Vec<str> = []
+                for r in all {
+                let fields: Vec<(str, str)> = [("name", text(r.name))]
+                // An id that Gemini didn't give isn't told back.
+                if named && !r.id.starts_with(UNNAMED) { fields.push(("id", text(r.id))) }
+                let sees = r.image.len() > 0 && m.images
+                if sees && !shown { images.push("{\"inlineData\":{\"mimeType\":\"${mime(r.image)}\",\"data\":\"${base64(r.image)}\"},\"thought\":false}") }
+                if sees && shown { fields.push(("parts", "[{\"inlineData\":{\"mimeType\":\"${mime(r.image)}\",\"data\":\"${base64(r.image)}\"}}]")) } else {
+                    let own = if sees { ATTACHED } else if r.image.len() > 0 { UNSEEN } else { r.text }
+                    fields.push(("response", if r.failed { "{\"error\":${text(own)}}" } else { "{\"result\":${if r.json { own } else { text(own) }}}" }))
+                }
+                mine.push("{\"functionResponse\":${object(fields)},\"thought\":false}")
+                }
+                close(mut mine, mut contents, { all => "{\"parts\":${list(all)},\"role\":\"user\"}" })
+                if images.len() > 0 { mine.push(gemini_text(SEEN)) }
+                for own in images { mine.push(own.clone()) }
+            }
+        }
+    }
+    close(mut mine, mut contents, { all => "{\"parts\":${list(all)},\"role\":\"user\"}" })
+    let config: Vec<(str, str)> = within(adds, "generationConfig")
+    let fields: Vec<(str, str)> = [("contents", list(contents)), ("generationConfig", if config.len() == 0 { "null" } else { object(config) }), ("safetySettings", "null"), ("toolConfig", "null")]
+    fields.push(("systemInstruction", "{\"parts\":[${gemini_text(t.system)}],\"role\":\"model\"}"))
+    if t.tools.len() > 0 { fields.push(("tools", "[{\"codeExecution\":null,\"functionDeclarations\":${list(["{\"name\":${text(o.name)},\"description\":${text(o.description)},\"parametersJsonSchema\":${o.schema}}" for o in t.tools])}}]")) }
+    object(fields)
+}
+/// A call without its id.
+priv fn nameless(item: str) -> str {
+    let v = (try std.json.decode<std.json.Value>(item)).ok() ?? .Null
+    object([(name.clone(), if name == "functionCall" { object([(key.clone(), std.json.encode(own)) for (key, own) in fields_of(value) if key != "id"]) } else { std.json.encode(value) }) for (name, value) in fields_of(v)])
+}
+priv fn gemini_text(s: str) -> str { "{\"text\":${text(s)},\"thought\":false}" }
+
+/// A schema as OpenAI's strict mode takes it: every object closed and all its members required, nothing beside a `$$ref`, and
+/// `anyOf` for `oneOf`.
+fn narrowed(schema: str) -> str { std.json.encode(narrow((try std.json.decode<std.json.Value>(schema)).ok() ?? .Null)) }
+priv fn narrow(v: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = v else { return v.clone() }
+    if member(v, "$$ref") is .Some(own) { return parsed(object([("$$ref", std.json.encode(own))])) }
+    let object_like = word(v, "type") == "object" || member(v, "properties") is .Some(_)
+    let fields: Vec<(str, str)> = []
+    let one: Vec<str> = []
+    for i in 0..keys.len() {
+        let (key, value) = (keys[i].clone(), values[i].clone())
+        match key {
+            "$$defs" | "properties" => fields.push((key, object([(name.clone(), std.json.encode(narrow(own))) for (name, own) in fields_of(value)])))
+            "items" => fields.push((key, std.json.encode(narrow(value))))
+            "anyOf" | "allOf" => if value is .List { items } { fields.push((key, list([std.json.encode(narrow(items[j])) for j in 0..items.len()]))) }
+            "oneOf" => if value is .List { items } { one = [std.json.encode(narrow(items[j])) for j in 0..items.len()] }
+            "required" => if member(v, "properties") is .None { fields.push((key, std.json.encode(value))) }
+            _ => fields.push((key, std.json.encode(value)))
+        }
+    }
+    if object_like {
+        if member(v, "properties") is .None { fields.push(("properties", "{}")) }
+        if !fields.any({ f => f.0 == "additionalProperties" }) { fields.push(("additionalProperties", "false")) }
+        let names = [name.clone() for (name, _) in fields_of(member(v, "properties") ?? .Null)]
+        fields.push(("required", std.json.encode(names)))
+    }
+    if one.len() > 0 { fields.push(("anyOf", list(one))) }
+    parsed(object(fields))
+}
+priv fn parsed(s: str) -> std.json.Value { (try std.json.decode<std.json.Value>(s)).ok() ?? .Null }
