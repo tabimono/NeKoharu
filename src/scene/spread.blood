@@ -1,0 +1,93 @@
+/// Neighbouring pages joined into one, right to left as Japanese manga reads: the first page is the rightmost.
+namespace scene
+
+/// `pages` in the project's order when each follows the one before; none when they don't, or are fewer than two.
+pub fn Project.neighbours(p: Project, pages: Vec<Id>) -> Vec<Id> {
+    let own = [id for id in p.order if pages.contains(id)]
+    let first = if own.len() > 1 { p.order.index_of(own[0]) ?? 0 } else { return [] }
+    if p.order[first + own.len() - 1] == own[own.len() - 1] { own } else { [] }
+}
+
+/// How far right each of `pages` goes in the page they make, in their order, and that page's size.
+pub fn Project.spread(p: Project, pages: Vec<Id>) -> (Vec<u32>, Size) {
+    let sizes = [if p.page(id) is .Some(on) { on.size } else { Size { width: 0, height: 0 } } for id in pages]
+    let whole = Size { width: 0, height: 0 }
+    for size in sizes { whole = Size { width: whole.width + size.width, height: std.num.max(whole.height, size.height) } }
+    let left = whole.width
+    let out: Vec<u32> = []
+    for size in sizes {
+        left -= size.width
+        out.push(left)
+    }
+    (out, whole)
+}
+
+/// The page `id` before the first of `pages`, with every layer of theirs, each still itself. They stay without their layers when
+/// `keep` says so.
+fn Draft.join(mut d: Draft, s: Session, id: str, pages: Vec<str>, background: Option<Background>, keep: bool) needs { native.C, std.sys.Random, std.sys.Clock } fails { Error } {
+    if pages.len() < 2 { fail d.wrong("joining takes two pages or more") }
+    let held: Vec<Id> = []
+    for name in pages { held.push(d.page(s, name)?) }
+    let first = d.order.index_of(held[0]) ?? 0
+    for i in 0..held.len() { if first + i >= d.order.len() || d.order[first + i] != held[i] { fail d.wrong("only neighbouring pages, in their order, are joined") } }
+    let now = Project { id: s.project.id, order: d.order.clone(), pages: d.pages.clone(), meta: d.meta.clone() }
+    let (lefts, size) = now.spread(held)
+    if background is .Some(b) && shown_size(s, d, b)? != size { fail d.wrong("file ${b.file} isn't ${size.width}×${size.height}") }
+    let layers: Vec<Layer> = []
+    let name: Option<str> = .None
+    for i in 0..held.len() {
+        let .Some(page) = d.pages.get_cloned(held[i]) else { continue }
+        if i == 0 { name = page.name.clone() }
+        for layer in page.layers { layers.push(d.settled(d.right_by(layer.clone(), lefts[i])?)?) }
+        let _ = d.pages.modify(held[i]) { mut p => p.layers = [] }
+    }
+    let own = d.name(s, id, true)?
+    let _ = try d.order.insert(first, own)
+    d.pages.insert(own, Page { id: own, size, background, name, layers })
+    if d.chapters.contains(held[0]) { d.chapters.push(own) }
+    for page in held {
+        d.chapters.retain { c => c != page }
+        if !keep { d.order.retain { other => other != page } }
+        if !keep { let _ = d.pages.remove(page) }
+    }
+}
+
+/// `layer` with all inside it, `by` pixels further right.
+fn Draft.right_by(d: Draft, move layer: Layer, by: u32) -> Layer fails { Error } {
+    let map = Projection.of(geom.Affine.translate(by.to_f64(), 0.0))
+    let id = layer.head.id
+    layer.content = match layer.content {
+        .Group => .Group
+        .Block(b) => {
+            let block = b.get()
+            block.source.transform = map.after(block.source.transform)
+            if block.translation.get() is .Some(t) {
+                let text = t.clone()
+                text.transform = map.after(text.transform)
+                block.translation = Target.of(text)
+            }
+            block.mask.offset = d.moved(id, block.mask.offset, map)?
+            block.cleanup.offset = d.moved(id, block.cleanup.offset, map)?
+            Content.Block(Box.new(block))
+        }
+        .Text(t) => {
+            let text = t.get()
+            text.transform = map.after(text.transform)
+            Content.Text(Box.new(text))
+        }
+        .Image(i) => Content.Image(Image { file: i.file, transform: Transform { map: d.affine(id, map)?.after(i.transform.map) } })
+        .Shape(shape) => {
+            let own = shape.clone()
+            own.path = d.reshaped(id, own.path, map)?
+            Content.Shape(own)
+        }
+        .Panel(r) => Content.Panel(Region { outline: d.reshaped(id, r.outline, map)? })
+        .Balloon(r) => Content.Balloon(Region { outline: d.reshaped(id, r.outline, map)? })
+        .Raster(r) => Content.Raster(Raster { offset: d.moved(id, r.offset, map)? })
+        .Mask(m) => Content.Mask(Mask { mode: m.mode, offset: d.moved(id, m.offset, map)? })
+    }
+    let children: Vec<Layer> = []
+    for child in layer.children { children.push(d.right_by(child.clone(), by)?) }
+    layer.children = children
+    layer
+}

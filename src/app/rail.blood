@@ -37,6 +37,22 @@ fn pages_id() -> ui.Id { ui.key("root").child("editor").child("middle").child("r
 /// The least and the most a panel is dragged to, short of folding.
 fn bounds(rail: bool) -> (f32, f32) { if rail { (160.0, 320.0) } else { (280.0, 480.0) } }
 
+/// How high the rail's pages show.
+priv fn State.pages_tall(s: State) -> f32 { (s.size.h - s.room.top - s.room.bottom - HEAD - FOOT).max(PAGE) }
+/// Scrolls the rail to the page `id`.
+fn State.reveal_page(mut s: State, id: scene.Id) {
+    let .Ok(i) = (try s.open[0].session.project.order.index_of(id)) else { return }
+    let top = i.to_f32() * PAGE
+    s.reveals.push(Reveal { id: pages_id(), top, bottom: top + PAGE + 2.0 * PAGES_AROUND, room: s.pages_tall() })
+}
+/// Shows the page after the shown one, or the one before it.
+fn State.turn_page(mut s: State, on: bool) {
+    let order = s.open[0].session.project.order.clone()
+    let .Some(id) = s.open[0].page else { return }
+    let at = order.index_of(id) ?? 0
+    if on || at > 0 { s.choose(if on { at + 1 } else { at - 1 }, false, false) }
+}
+
 /// The panels as chosen, or as they're dragged: how wide each is, and what of it shows.
 fn State.panes(s: State) -> ((f32, f32), (f32, f32)) {
     let (rail, side, no_rail, no_side) = (s.chosen.rail, s.chosen.side, s.chosen.rail_shut, s.chosen.side_shut)
@@ -62,7 +78,7 @@ fn State.on_rail(mut s: State, msg: RailMsg, mut c: ui.Cmds<Msg>) needs { native
             let .Some(own) = s.taken else { return }
             if !own.moved && ((x - own.from.0) * (x - own.from.0) + (y - own.from.1) * (y - own.from.1)).sqrt() < SLIP { return }
             own.moved = true
-            let (top, tall, count) = (s.room.top + HEAD, (s.size.h - s.room.top - s.room.bottom - HEAD - FOOT).max(PAGE), s.open[0].session.project.order.len())
+            let (top, tall, count) = (s.room.top + HEAD, s.pages_tall(), s.open[0].session.project.order.len())
             let at = y - top + s.pages_top - PAGES_AROUND
             let inside = y >= top && y < top + tall && x >= PAGES_AROUND && x < s.room.rail - PAGES_AROUND
             own.over = if inside && at >= 0.0 && at % PAGE < PAGE - 2.0 && (at / PAGE).to_u64() < count { .Some((at / PAGE).to_u64()) } else { .None }

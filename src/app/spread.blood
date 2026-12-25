@@ -1,0 +1,124 @@
+/// Layers and pages made of others: texts copied from page to page, layers doubled, and pages joined into a spread.
+namespace app
+
+/// How far a text pasted on the page it's from lands from it.
+priv const ASIDE: f64 = 24.0
+
+/// Copies the selected texts, and their words to the clipboard.
+fn State.hold(mut s: State) {
+    let .Some(id) = s.open[0].page else { return }
+    let .Some(on) = s.open[0].session.project.page(id) else { return }
+    let all: Vec<scene.Id> = []
+    every(on.layers, mut all)
+    let held: Vec<scene.Layer> = []
+    let words: Vec<str> = []
+    let around: Option<geom.Rect> = .None
+    for own in all {
+        if !s.open[0].canvas.selection.contains(own) { continue }
+        let .Some(layer) = on.layer(own) else { continue }
+        let text = match layer.content {
+            .Text(t) => t.view().content.text()
+            .Block(b) => if b.view().translation.get() is .Some(t) { t.content.text() } else { b.view().source.content.text() }
+            _ => continue
+        }
+        held.push(layer.to_owned())
+        if text != "" { words.push(text) }
+        if s.open[0].canvas.control(own) is .Some(at) { around = .Some(if around is .Some(r) { r.union(at.bounds) } else { at.bounds }) }
+    }
+    if held.len() == 0 { return }
+    s.held = held
+    s.held_in = around
+    s.held_words = std.text.join(words, "\n")
+    if s.held_words != "" { s.copied = .Some(s.held_words.clone()) }
+}
+
+/// Puts the copied texts over the shown page, where they were on theirs, or in from the edge they'd be past on a smaller one. What a block cleaned stays there.
+fn State.drop_held(mut s: State, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error } {
+    let .Some(id) = s.open[0].page else { return }
+    let .Some(on) = s.open[0].session.project.page(id) else { return }
+    let ops: Vec<scene.Op> = []
+    let made: Vec<str> = []
+    let by = geom.Point { x: 0.0, y: 0.0 }
+    if s.held_in is .Some(r) {
+        let (w, h) = (on.size.width.to_f64(), on.size.height.to_f64())
+        if (r.x0 + r.x1) / 2.0 > w { by.x = ((w - r.x1).max(0.0 - r.x0)).round() }
+        if (r.y0 + r.y1) / 2.0 > h { by.y = ((h - r.y1).max(0.0 - r.y0)).round() }
+    }
+    for own in s.held {
+        let layer = own.clone()
+        layer.children = []
+        layer.head.locked = false
+        layer.content = match layer.content {
+            .Block(b) => {
+                let block = b.get()
+                block.mask = scene.Part.empty(block.mask.mode)
+                block.cleanup = scene.Part.empty(block.cleanup.mode)
+                scene.Content.Block(Box.new(block))
+            }
+            other => other
+        }
+        let label = "$$pasted${made.len()}"
+        ops.push(.AddLayer { id: label.clone(), page: id.text(), parent: "", index: on.layers.len() + made.len(), layer })
+        let aside = if on.layer(own.head.id) is .Some(_) { ASIDE } else { 0.0 }
+        if by.x + aside != 0.0 || by.y + aside != 0.0 { ops.push(.TransformLayer { layer: label.clone(), by: scene.Projection.of(geom.Affine.translate(by.x + aside, by.y + aside)) }) }
+        made.push(label)
+    }
+    s.edits("paste_layers", ops, made)?
+    s.touched(mut c)
+}
+
+/// Doubles the selected layers, each just above itself, and selects the copies.
+fn State.duplicate(mut s: State, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error } {
+    let .Some(id) = s.open[0].page else { return }
+    let .Some(on) = s.open[0].session.project.page(id) else { return }
+    let own = removable(entries(on.layers), s.open[0].canvas.selection)
+    if own.len() == 0 { return }
+    let made = ["$$copy$i" for i in 0..own.len()]
+    s.edits("duplicate_layers", [scene.Op.DuplicateLayer { layer: own[i].text(), id: made[i].clone(), index: .None } for i in 0..own.len()], made)?
+    s.touched(mut c)
+}
+
+/// Joins neighbouring pages into one, the first on the right, and shows it.
+fn State.join(mut s: State, pages: Vec<scene.Id>, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
+    let ops: Vec<scene.Op> = []
+    let background: Option<scene.Background> = .None
+    if s.open[0].session.joined(pages)? is .Some(png) {
+        background = .Some(scene.Background { file: scene.Hash.of(png.view_of()), visible: true })
+        ops.push(.AddFile { bytes: png })
+    }
+    ops.push(.JoinPages { id: "$$spread", pages: [id.text() for id in pages], background, keep: !s.chosen.drop_joined })
+    let at = s.open[0].session.project.order.index_of(pages[0]) ?? 0
+    let _ = s.open[0].session.edit("join_pages", ops)?
+    s.touched(mut c)
+    s.choose(at, false, false)
+}
+
+/// The backgrounds of `pages` side by side as a PNG, white where one shows none; `None` when none has any.
+priv fn scene.Session.joined(on: scene.Session, pages: Vec<scene.Id>) -> Option<Vec<u8>> needs { native.C } fails { scene.Error, native.Failed } {
+    let (_, size) = on.project.spread(pages)
+    // Each picture with its width, and the part of it the page shows.
+    let shown: Vec<(u64, scene.Rect, Vec<u8>)> = []
+    let any = false
+    for i in 0..pages.len() {
+        // From the left, where the last page goes.
+        let .Some(own) = on.project.page(pages[pages.len() - 1 - i]) else { continue }
+        let all = scene.Rect { x: 0, y: 0, width: own.size.width, height: own.size.height }
+        if own.background is .Some(b) && b.visible {
+            let (w, _, pixels) = page.decoded(on.file(b.file)?)?
+            shown.push((w.to_u64(), b.r#region ?? all, pixels))
+            any = true
+        } else { shown.push((0, all, [])) }
+    }
+    if !any { return .None }
+    let out: Vec<u8> = Vec.with_capacity(size.width.to_u64() * size.height.to_u64() * 4)
+    for y in 0..size.height.to_u64() {
+        for (w, r, pixels) in shown {
+            let wide = r.width.to_u64() * 4
+            if pixels.len() == 0 || y >= r.height.to_u64() { for _ in 0..wide { out.push(255) } } else {
+                let from = ((r.y.to_u64() + y) * w + r.x.to_u64()) * 4
+                out.push_bytes(pixels[from..from + wide])
+            }
+        }
+    }
+    .Some(native.image_encode(.Png, 0, size.width, size.height, out)?)
+}

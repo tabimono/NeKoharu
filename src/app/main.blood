@@ -33,7 +33,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) needs { native.C } {
         if s.doomed is .Some(name) { s.ask(mut v, s.words.t("start.deleteTitle"), s.words.with("start.deleteDescription", "name", name), s.words.t("start.deleteAction"), true, .Doom(.None), .Delete) }
         if !s.maximized { edges(mut v) }
         if s.failure != "" {
-            v.col("failure", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(40.0), style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+            v.col("failure", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(40.0), style: v.style(ui.Style { overlay: true, fade_enter: true, blocks_input: false }) }) { mut v =>
                 let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.danger), radius: 10.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets { left: 14.0, right: 6.0, top: 6.0, bottom: 6.0 } })
                 v.row("card", ui.Box { w: .Hug, max_w: 640.0, align: .Center, gap: 10.0, style: card }) { mut v =>
                     v.text("why", s.failure, ink(mut v, t.fg, font(12.0)))
@@ -94,6 +94,7 @@ priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, talker: Talke
                     state.night = dark
                     state.dress()
                 }
+                w.prefer(if state.chosen.animations { .Full } else { .Instant })
                 state.tell_pet(pet)
                 if lanes.tells() && !state.listening { w.send(.Hear) }
                 if w.focused() != state.focus {

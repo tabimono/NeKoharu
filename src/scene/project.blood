@@ -80,6 +80,8 @@ pub struct Project {
     pub id: Id
     pub order: Vec<Id> = []
     pub pages: Map<Id, Page> = Map.new()
+    /// The pages a chapter starts at, in no order.
+    pub chapters: Vec<Id> = []
     /// Each picture's tiles, under the id of the layer or the block's part that owns it.
     pub tiles: Map<Id, Map<(i32, i32), Hash>> = Map.new()
     pub meta: Meta = Meta {}

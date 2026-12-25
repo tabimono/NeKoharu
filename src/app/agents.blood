@@ -74,7 +74,7 @@ priv fn State.changed(mut s: State, label: str, move ops: Vec<scene.Op>, mut c: 
     .Text(agent.changed(s.open[0].session, before, made))
 }
 /// A page's pixels, or its scan's, once its texts' fonts are here.
-priv fn State.viewed(mut s: State, lanes: work.Lanes, id: scene.Id, original: bool, r#region: Option<agent.Bounds>, mut c: ui.Cmds<Msg>) -> agent.Reply needs { native.C, std.sys.Fs } fails { scene.Error, native.Failed } {
+priv fn State.viewed(mut s: State, lanes: work.Lanes, id: scene.Id, original: bool, r#region: Option<agent.Bounds>, mut c: ui.Cmds<Msg>) -> agent.Reply needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
     if s.renderer.len() == 0 { return .Failed("no GPU can draw the page") }
     let frame = s.renderer[0].frame(s.open[0].session, id)?
     let (x0, y0, x1, y1) = (0.0f64, 0.0f64, frame.size.width.to_f64(), frame.size.height.to_f64())

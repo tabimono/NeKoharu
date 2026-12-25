@@ -99,3 +99,5 @@ Koharu is a local-first manga translator: a native desktop app in Blood for Linu
 - On a Windows machine someone uses, run the app on a desktop of its own (`CreateDesktopW`, from an interactive scheduled task) and read it with `PrintWindow`; a session over ssh has no desktop, and the app exits with 2 there. An antivirus that opens HTTPS, such as Kaspersky's, holds each 64 MB range until it has checked it: a download then stands at 0 for minutes and still finishes.
 - The interface's own right-to-left text is put in order by ICU on Linux and by DirectWrite's levels on Windows, both inside `vendor/ui`; a page's text goes through `src/canvas`.
 - PDFium's library exports a FreeType of its own without color fonts: `freetype` stands before it among the libraries `src/native` links, or the whole app, HarfBuzz too, gets that one.
+- Chapter marks live in the project file's own `chapters` table, made on the first mark: released Koharu ignores it, so the format stays 1.7.0.
+- What the canvas shows without an edit, such as a value being tried, has to clear `Project.drawn`, or it isn't drawn until something else changes.

@@ -6,7 +6,7 @@ namespace app
 fn Menu.top(m: Menu) -> Menu { if m is .Import || m is .Export || m is .ExportSelected { .File } else { m } }
 
 /// What a menu's entry, or its keys, does.
-@derive(Copy, Eq) enum Act { CloseProject, Paste, Undo, Redo, Unload, UseStyles, SaveStyles, SelectAll, Find, Delete, ZoomIn, ZoomOut, Fit, ActualSize, Original, Rulers, Grid, Snap, Deselect, History }
+@derive(Copy, Eq) enum Act { CloseProject, Copy, Paste, PasteLayers, Duplicate, PreviousPage, NextPage, Undo, Redo, Unload, UseStyles, SaveStyles, SelectAll, Find, Delete, ZoomIn, ZoomOut, Fit, ActualSize, Original, Rulers, Grid, Snap, Deselect, History }
 
 enum Msg {
     Named(str)
@@ -51,6 +51,10 @@ enum Msg {
     CloseActions
     DoomPages(Vec<scene.Id>)
     DeletePages
+    /// Neighbouring pages into one, right to left.
+    Join(Vec<scene.Id>)
+    /// Whether a chapter starts at each of the pages.
+    Chapter { pages: Vec<scene.Id>, starts: bool }
     /// The run's menu, and what's picked in it.
     Choose(Option<Choice>)
     Query(str)
@@ -85,6 +89,10 @@ enum Msg {
     Around(Around)
     Pipeline(pipeline.PipelineConfig)
     Advanced
+    /// The window's and this fork's switches.
+    Animations(bool)
+    DropJoined(bool)
+    Cleans(bool)
     Number { which: Number, text: str }
     Step { which: Number, by: f64 }
     /// Writes the settings, unless they changed again since.
@@ -202,6 +210,11 @@ struct State {
     busy: u64 = 0
     copied: Option<str> = .None
     pasting: bool = false
+    /// The texts copied off a page, and their words, which the clipboard has as long as nothing else was copied since.
+    held: Vec<scene.Layer> = []
+    held_words: str = ""
+    /// Where they were on it.
+    held_in: Option<geom.Rect> = .None
     /// The clipboard's image is pasted as a page, or files were dropped, which are read where the window is at hand.
     pasting_page: bool = false
     dropped: bool = false
@@ -527,6 +540,16 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
             let _ = s.open[0].session.edit("delete_pages", [scene.Op.RemovePage { page: id.text() } for id in gone])?
             s.touched(mut c)
         }
+        .Join(pages) => {
+            s.actions = .None
+            s.finish()?
+            s.join(pages, mut c)?
+        }
+        .Chapter { pages, starts } => {
+            s.actions = .None
+            s.finish()?
+            s.alter("mark_chapter", [scene.Op.MarkChapter { page: id.text(), starts } for id in pages], mut c)?
+        }
         .Choose(choice) => {
             if s.choice is .None { s.relist(lanes) }
             s.choice = choice
@@ -536,6 +559,7 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
         .Query(text) => {
             s.query = text
             s.lit = .None
+            if s.open.len() > 0 { s.untry()? }
             s.reveals.push(Reveal { id: list_id(true), top: 0.0, bottom: LIST, room: 0.0 })
         }
         .Model(model) => {
@@ -620,7 +644,7 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
             s.await_of(lanes, .Hardware, 1)
         }
         other => {
-            let own = other is .Settings(_) || other is .Pet(_) || other is .Drop(_) || other is .Light(_) || other is .Look(_) || other is .Script(_) || other is .Style { .. } || other is .Restore(_) || other is .Restored || other is .Favorite(_) || other is .OnlyFavorites || other is .Record(_) || other is .Assign { .. } || other is .MoveKey(_) || other is .ResetKeys || other is .Language(_) || other is .Around(_) || other is .Pipeline(_) || other is .Advanced || other is .Number { .. } || other is .Step { .. } || other is .Keep(_) || other is .Area { .. }
+            let own = other is .Settings(_) || other is .Pet(_) || other is .Drop(_) || other is .Light(_) || other is .Look(_) || other is .Script(_) || other is .Style { .. } || other is .Restore(_) || other is .Restored || other is .Favorite(_) || other is .OnlyFavorites || other is .Record(_) || other is .Assign { .. } || other is .MoveKey(_) || other is .ResetKeys || other is .Language(_) || other is .Around(_) || other is .Pipeline(_) || other is .Advanced || other is .Animations(_) || other is .DropJoined(_) || other is .Cleans(_) || other is .Number { .. } || other is .Step { .. } || other is .Keep(_) || other is .Area { .. }
             let provider = other is .Type(_) || other is .Commit || other is .Forget(_) || other is .SignIn(_) || other is .SignOut(_) || other is .StopSignIn || other is .Browse(_)
             let tool = other is .Tip(_) || other is .Card(_) || other is .Tint { .. } || other is .Hex(_) || other is .Sample || other is .Bare || other is .Slide { .. } || other is .Contiguous || other is .Antialias || other is .Aligned || other is .Resize(_) || other is .Noticed(_)
             if tool { s.on_tools(move other, mut c) } else if own { s.on_settings(lanes, move other, mut c)? } else if provider { s.on_providers(lanes, move other, mut c) } else { s.on_canvas(lanes, move other, mut c)? }
@@ -650,6 +674,7 @@ fn State.go(mut s: State, id: scene.Id) {
         s.open[0].canvas.view.show(size)
     }
     s.open[0].page = .Some(id)
+    s.reveal_page(id)
     s.open[0].canvas.selection.clear()
     s.open[0].canvas.cancel()
 }
@@ -732,7 +757,13 @@ priv fn State.act(mut s: State, lanes: work.Lanes, act: Act, mut c: ui.Cmds<Msg>
         }
         .Rulers => s.chosen.canvas.rulers = !s.chosen.canvas.rulers
         .Grid => s.chosen.canvas.grid.shown = !s.chosen.canvas.grid.shown
-        .Deselect => s.open[0].canvas.deselect()
+        // Ctrl+D copies the selected layers in place while no area is marked for it to drop.
+        .Deselect => if s.open[0].canvas.area.len() == 0 && s.open[0].canvas.selection.len() > 0 { s.duplicate(mut c)? } else { s.open[0].canvas.deselect() }
+        .Duplicate => s.duplicate(mut c)?
+        .Copy => s.hold()
+        .PasteLayers => s.drop_held(mut c)?
+        .PreviousPage => s.turn_page(false)
+        .NextPage => s.turn_page(true)
         .Find => s.on_seek(.Open, mut c)?
         .History => s.history = if s.history is .None { .Some((Spot { x: 0.0, y: 0.0 }, Spot { x: 0.0, y: 0.0 })) } else { .None }
         .Snap => if s.chosen.canvas.grid.shown { s.chosen.canvas.grid.snap = !s.chosen.canvas.grid.snap }
@@ -740,7 +771,7 @@ priv fn State.act(mut s: State, lanes: work.Lanes, act: Act, mut c: ui.Cmds<Msg>
 }
 
 /// Every layer, those inside others too, but the masks, which stay with their layer.
-priv fn every(layers: Vec<scene.Layer>, mut out: Vec<scene.Id>) {
+fn every(layers: Vec<scene.Layer>, mut out: Vec<scene.Id>) {
     for layer in layers {
         if !(layer.content is .Mask(_)) { out.push(layer.head.id) }
         every(layer.children, mut out)

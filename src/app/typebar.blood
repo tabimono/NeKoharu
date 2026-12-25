@@ -275,7 +275,7 @@ fn State.change_type(mut s: State, style: Restyle, mut c: ui.Cmds<Msg>) needs { 
     if sized && p.fitted { s.alter("update_layer", p.refitted("none"), mut c)? }
 }
 /// Shows what `change_type` would make of it, the bar staying where it is, since the texts may grow under it.
-priv fn State.try_type(mut s: State, style: Restyle) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
+fn State.try_type(mut s: State, style: Restyle) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
     if s.typo.len() == 0 { return }
     let p = s.typo[0].clone()
     if s.bar_held is .None { s.bar_held = .Some(p.bounds) }
@@ -301,7 +301,7 @@ priv fn State.try_type(mut s: State, style: Restyle) needs { native.C, std.sys.R
     s.open[0].drawn = .None
 }
 /// Shows the page as it is again.
-priv fn State.untry(mut s: State) needs { native.C } fails { native.Failed } {
+fn State.untry(mut s: State) needs { native.C } fails { native.Failed } {
     if s.open[0].canvas.typing.len() > 0 { s.open[0].canvas.typing[0].preview(mut s.renderer[0].library, .None)? }
     if !s.trying { return }
     s.trying = false
@@ -854,7 +854,7 @@ fn ruby_id() -> ui.Id { ui.key("root").child("ruby").child("place").child("card"
 /// The ruby over the characters selected while typing, or over the base the caret is in: one field, and Remove beside it.
 fn State.ruby_card(s: State, mut v: ui.View<Msg>, at: ui.Rect) {
     let t = s.theme
-    v.stack("ruby", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+    v.stack("ruby", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, fade_enter: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Lettering(.CloseRuby(false)))
         v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.on_click(.Lettering(.CloseRuby(true)))
@@ -884,7 +884,7 @@ fn State.shelf(s: State, mut v: ui.View<Msg>, at: ui.Rect) {
     let tall = 29.0 + (if saved.len() > 0 { list } else { 27.0 }) + 37.0
     let below = at.y + at.h + 4.0
     let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), radius: 6.0, color: .Some(t.fg), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(11.0), pad: ui.Insets.xy(6.0, 3.0) })
-    v.stack("shelf", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+    v.stack("shelf", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, fade_enter: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, if s.shelf_menu is .Some(_) { .Lettering(.ShelfMenu(.None)) } else if s.naming is .Some(_) { .Lettering(.Name(.None)) } else { .Lettering(.Shelf(.None)) })
         v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.on_click(.Lettering(.Shelf(.None)))
@@ -912,7 +912,7 @@ fn State.shelf(s: State, mut v: ui.View<Msg>, at: ui.Rect) {
             }
         }
         if s.shelf_menu is .Some((i, x, y)) {
-            v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+            v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, fade_enter: true }) }) { mut v =>
                 v.rect("off", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
                 v.on_click(.Lettering(.ShelfMenu(.None)))
                 v.decorative()

@@ -71,7 +71,7 @@ fn State.point_gpu(s: State, mut w: ui.Scene<Msg>) {
 
 fn State.gpu_about(s: State, mut v: ui.View<Msg>) needs { native.C } {
     let t = s.theme
-    v.col("gpu-place", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: s.room.rail + 4.0, bottom: s.room.bottom + 6.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+    v.col("gpu-place", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: s.room.rail + 4.0, bottom: s.room.bottom + 6.0 }, style: v.style(ui.Style { overlay: true, fade_enter: true, blocks_input: false }) }) { mut v =>
         let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 8.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets.all(10.0) })
         v.row("card", ui.Box { w: .Fixed { pt: 256.0 }, h: .Hug, gap: 8.0, style: card }) { mut v =>
             let quiet = ink(mut v, t.muted, font(11.0))

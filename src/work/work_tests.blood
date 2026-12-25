@@ -40,6 +40,32 @@ test "a page waits for its detection, and a translation for its recognition and 
     assert r.all[0].completed == 6 && r.all[0].error == "translate failed: no answer" && r.all[0].failed == [p.order[0]]
 }
 
+test "translations go as many pages at a time as asked once those are read, and one by one where that got no answer" {
+    let p = chapter(3)
+    let r = Runs {}
+    let config = pipeline.PipelineConfig { translator: pipeline.TranslatorConfig { pages: 2 } }
+    let _ = r.start(p, .Project, [.Recognize, .Translate], config)?
+    for page in 0..3u64 { assert taken(mut r, .Networks) == "$page recognize" }
+    end(mut r, p, 0, .Recognize, "", false)
+    assert taken(mut r, .Words) == "nothing"
+    end(mut r, p, 1, .Recognize, "", false)
+    let .Some(both) = r.next(.Words) else { return assert false }
+    assert both.pages() == [p.order[0], p.order[1]] && taken(mut r, .Words) == "nothing"
+    end(mut r, p, 2, .Recognize, "", false)
+    r.ended(both, "no answer", true)
+    assert r.all[0].failed.len() == 0
+    let .Some(first) = r.next(.Words) else { return assert false }
+    assert first.pages() == [p.order[0]]
+    r.ended(first, "", false)
+    let .Some(second) = r.next(.Words) else { return assert false }
+    assert second.pages() == [p.order[1]]
+    r.ended(second, "", false)
+    let .Some(last) = r.next(.Words) else { return assert false }
+    assert last.pages() == [p.order[2]]
+    r.ended(last, "", false)
+    assert r.all[0].standing == .Done && r.all[0].completed == 6
+}
+
 test "a failure any page would have ends the run, and a stop every run" {
     let p = chapter(2)
     let r = Runs {}

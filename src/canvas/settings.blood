@@ -52,6 +52,9 @@ pub fn Grid.step(g: Grid) -> Option<f64> {
     pub wand: Wand = Wand {}
     /// Whether the clone stamp's offset holds for every later stroke, rather than each starting again from the source.
     pub aligned: bool = true
+    /// Whether the draw tool with nothing to paint on selected cleans: its stroke goes on what cleans the scan there, under the
+    /// lettering, rather than onto a new raster over the page.
+    pub cleans: bool = true
     pub grid: Grid = Grid {}
     pub rulers: bool = false
 }

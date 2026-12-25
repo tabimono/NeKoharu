@@ -54,7 +54,7 @@ pub fn translation_matches(folder: str, name: str, model: str, target: str, eyes
         let c = pipeline.Conversation {}
         let (asked, alike): (u64, u64) = (0, 0)
         for id in have.project.order.clone() {
-            let .Some(turn) = pipeline.turn(have, id, .None, config, talker.images)? else { continue }
+            let .Some(turn) = pipeline.turn(have, [id], .None, config, talker.images)? else { continue }
             let got = try { turn.take(mut c, talker, { q => {
                 let prompt = (try l.written(q)).ok() ?? ""
                 if asked < prompts.len() && prompts[asked] == prompt { alike += 1 } else { std.sys.Stdio.eprintln("prompt $asked is\n$prompt") }

@@ -15,10 +15,11 @@ fn editor(s: State, mut v: ui.View<Msg>) needs { native.C } {
         // What's typed into keeps its keys.
         if o.canvas.typing.len() == 0 && s.area() is .None {
             for (own, act) in [(Shortcut.Undo, Act.Undo), (Shortcut.Redo, Act.Redo), (Shortcut.SelectAll, Act.SelectAll)] { s.bind(mut v, own, .Act(act)) }
-            s.bind(mut v, .Paste, .Act(.Paste))
+            for (own, act) in [(Shortcut.Paste, Act.Paste), (Shortcut.PreviousPage, Act.PreviousPage), (Shortcut.NextPage, Act.NextPage)] { s.bind(mut v, own, .Act(act)) }
+            if o.canvas.selection.len() == 0 { for (key, act) in [(ui.KeyIn.Left, Act.PreviousPage), (ui.KeyIn.Right, Act.NextPage)] { v.key(key, ui.Mods {}, .Act(act)) } }
             if s.comparing is .None { s.bind(mut v, .Original, .Act(.Original)) }
             if o.canvas.selection.len() > 0 {
-                s.bind(mut v, .Delete, .Act(.Delete))
+                for (own, act) in [(Shortcut.Delete, Act.Delete), (Shortcut.Copy, Act.Copy), (Shortcut.Duplicate, Act.Duplicate)] { s.bind(mut v, own, .Act(act)) }
                 v.key(.Backspace, ui.Mods {}, .Act(.Delete))
             }
             for (own, tool, _, _) in TOOLS { s.bind(mut v, own, .Pick(tool)) }
@@ -125,11 +126,11 @@ fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
     let grid = s.chosen.canvas.grid
     let entries: Vec<(str, str, Act, bool)> = match menu.top() {
         .File => [("menu.useDefaultStyles", "", .UseStyles, true), ("menu.saveDefaultStyles", "", .SaveStyles, true), ("menu.closeProject", "", .CloseProject, true)]
-        .Edit => [("menu.undo", s.shortcut(.Undo), .Undo, back), ("menu.redo", s.shortcut(.Redo), .Redo, on), ("menu.paste", s.shortcut(.Paste), .Paste, !s.importing()), ("menu.selectAllLayers", s.shortcut(.SelectAll), .SelectAll, true), ("menu.find", s.shortcut(.Find), .Find, true), ("menu.delete", s.shortcut(.Delete), .Delete, picked), ("menu.unloadModels", "", .Unload, true)]
+        .Edit => [("menu.undo", s.shortcut(.Undo), .Undo, back), ("menu.redo", s.shortcut(.Redo), .Redo, on), ("menu.copy", s.shortcut(.Copy), .Copy, picked), ("menu.paste", s.shortcut(.Paste), .Paste, !s.importing()), ("menu.duplicate", s.shortcut(.Duplicate), .Duplicate, picked), ("menu.selectAllLayers", s.shortcut(.SelectAll), .SelectAll, true), ("menu.find", s.shortcut(.Find), .Find, true), ("menu.delete", s.shortcut(.Delete), .Delete, picked), ("menu.unloadModels", "", .Unload, true)]
         .Help => []
         _ => [("menu.zoomIn", s.shortcut(.ZoomIn), .ZoomIn, true), ("menu.zoomOut", s.shortcut(.ZoomOut), .ZoomOut, true), ("menu.fit", s.shortcut(.Fit), .Fit, true), ("menu.actualSize", s.shortcut(.ActualSize), .ActualSize, true), ("menu.original", s.shortcut(.Original), .Original, true), ("menu.rulers", s.shortcut(.Rulers), .Rulers, true), ("menu.grid", s.shortcut(.Grid), .Grid, true), ("menu.snapToGrid", s.shortcut(.Snap), .Snap, grid.shown), ("menu.history", "", .History, true)]
     }
-    v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+    v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, fade_enter: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Menu(.None))
         v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.on_click(.Menu(.None))
@@ -257,7 +258,14 @@ priv fn State.page(s: State, mut v: ui.View<Msg>, i: u64, on: scene.Page) {
         v.col("about", ui.Box { w: .Fill, h: .Fixed { pt: 60.0 }, gap: 3.0 }) { mut v =>
             let name = s.words.with("navigator.pageNumber", "number", "${i + 1}")
             v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }) { mut v =>
-                v.text_box("name", name, .Fill, .Fixed { pt: 14.0 }, ink(mut v, if shown { t.on_accent } else { t.fg }, medium(10.0)))
+                let ink_of = ink(mut v, if shown { t.on_accent } else { t.fg }, medium(10.0))
+                if o.session.project.chapters.contains(id) {
+                    v.row("chapter", ui.Box { w: .Fill, h: .Fixed { pt: 14.0 }, align: .Center, gap: 4.0 }) { mut v =>
+                        icon(mut v, "icon", .Flag, 11.0, t.primary)
+                        v.describe(0, s.words.t("navigator.chapterStart"))
+                        v.text_box("name", name, .Fill, .Fixed { pt: 14.0 }, ink_of)
+                    }
+                } else { v.text_box("name", name, .Fill, .Fixed { pt: 14.0 }, ink_of) }
                 if over {
                     v.stack("more", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: v.style(ui.Style { radius: 5.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
                         v.describe(0, s.words.with("navigator.actionsFor", "page", name))
@@ -277,14 +285,22 @@ priv fn State.page(s: State, mut v: ui.View<Msg>, i: u64, on: scene.Page) {
 /// What can be done with pages, at the point their menu was asked for.
 priv fn State.page_menu(s: State, mut v: ui.View<Msg>, x: f32, y: f32, pages: Vec<scene.Id>) {
     let t = s.theme
-    v.stack("page-menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+    let p: view scene.Project = s.open[0].session.project
+    let marked = [true for id in pages if p.chapters.contains(id)].len() == pages.len()
+    let mark = s.words.t(if marked { "navigator.removeChapterStart" } else { "navigator.markChapterStart" })
+    let joined = p.neighbours(pages)
+    let wide = v.measure_text(mark, font(11.0)).max(if joined.len() > 1 { v.measure_text(s.words.t("navigator.mergeAsSpread"), font(11.0)) } else { 0.0 }) + 20.0
+    v.stack("page-menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, fade_enter: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .CloseActions)
         v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.on_click(.CloseActions)
         v.decorative()
-        v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y.min(v.vp().h - 156.0) } }) { mut v =>
-            v.col("card", ui.Box { w: .Fixed { pt: 130.0 }, style: floating(mut v, t, 2.0) }) { mut v =>
+        v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y.min(v.vp().h - if joined.len() > 1 { 217.0 } else { 189.0 }) } }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: wide.max(130.0) }, style: floating(mut v, t, 2.0) }) { mut v =>
                 for stage in pipeline.STAGES { entry(mut v, t, stage.name(), s.words.t("navigator.run.${stage.name()}"), t.fg, .RunOn { pages: pages.clone(), stage }) }
+                v.col("above-chapter", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => rule(mut v, t, "rule", false) }
+                entry(mut v, t, "chapter", mark, t.fg, .Chapter { pages: pages.clone(), starts: !marked })
+                if joined.len() > 1 { entry(mut v, t, "join", s.words.t("navigator.mergeAsSpread"), t.fg, .Join(joined.clone())) }
                 v.col("between", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => rule(mut v, t, "rule", false) }
                 entry(mut v, t, "delete", s.words.t("navigator.delete"), t.danger, .DoomPages(pages.clone()))
             }

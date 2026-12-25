@@ -50,6 +50,9 @@ fn Around.name(a: Around) -> str { match a { .Default => "default", .Black => "b
     signed: bool = false
     /// Whether pages turn from left to right where a chapter doesn't say.
     ltr: bool = false
+    /// Whether pages joined into a spread are deleted, and whether what opens over the window fades in.
+    drop_joined: bool = false
+    animations: bool = true
     stages: Vec<pipeline.Stage> = [.Detect, .Recognize, .Inpaint, .Translate]
 }
 
@@ -78,7 +81,7 @@ fn State.dress(mut s: State) { s.theme = Theme.of(match s.chosen.look { .Light =
 /// The colour around the page.
 fn State.ground(s: State) -> scene.Rgba {
     let v: f32 = match s.chosen.around {
-        .Default => if s.theme.dark { 0.0 } else { 255.0 }
+        .Default => if s.theme.dark { 0.0 } else { 226.0 }
         .Black => 0.0
         .DarkGray => 64.0
         .MediumGray => 128.0

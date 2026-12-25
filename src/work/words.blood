@@ -86,14 +86,14 @@ fn Words.recognize(mut w: Words, l: Lanes, mut store: runtime.Store, job: Job, m
 fn Words.translate(mut w: Words, l: Lanes, mut store: runtime.Store, job: Job, mut s: scene.Session) needs { native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { native.Failed, std.sys.IoError, scene.Error, pipeline.Missed, Stopped } {
     let config = job.config.translator.clone()
     // Before the model loads, so a page with nothing to translate doesn't wait for it.
-    if pipeline.turn(s, job.page, job.blocks, config, false)? is .None { return }
+    if pipeline.turn(s, job.pages(), job.blocks, config, false)? is .None { return }
     l.tell(.Started(job.clone()))
     let mind = if config.model.starts_with(KOHARU) { Mind.Here(w.model(l, mut store, job, config.model, config.vision, pipeline.ROOM)?) } else { Mind.There(w.provider(l, job, config.model)?) }
     let talker = match mind {
         .Here(m) => pipeline.Talker { local: true, images: w.models[m].2.images, limit: .Some(w.models[m].2.context) }
         .There(line) => pipeline.Talker { local: false, images: line.model.images, limit: line.model.limit }
     }
-    let .Some(turn) = pipeline.turn(s, job.page, job.blocks, config, talker.images)? else { return }
+    let .Some(turn) = pipeline.turn(s, job.pages(), job.blocks, config, talker.images)? else { return }
     if w.project != .Some(s.project.id) {
         w.project = .Some(s.project.id)
         w.conversation = pipeline.Conversation {}
@@ -102,7 +102,10 @@ fn Words.translate(mut w: Words, l: Lanes, mut store: runtime.Store, job: Job, m
     let got = turn.take(mut talk, talker, { q => w.asked(l, job, mind, q) })?
     w.conversation = talk
     if w.library.len() == 0 { w.library.push(page.Library.open()?) }
-    l.hand(.Words, job, mut s, { now => w.placed(l, mut store, job, turn, now.project, got)? })?
+    for page in job.pages() {
+        let own = Job { page, ..job.clone() }
+        l.hand(.Words, own, mut s, { now => w.placed(l, mut store, own, turn, now.project, got)? })?
+    }
 }
 
 /// A model that answers: one in `models`, or a provider's.

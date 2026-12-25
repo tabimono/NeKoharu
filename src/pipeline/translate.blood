@@ -16,6 +16,8 @@ namespace pipeline
     pub vision: bool = false
     /// How much the model reasons before it answers; its own default when unset.
     pub reasoning: Option<llm.Reasoning> = .None
+    /// The most pages of a run asked after in one request; more than one go without their images.
+    pub pages: u32 = 1
 }
 
 /// The room a language model of this machine gets, in tokens.
@@ -53,28 +55,30 @@ pub struct Conversation {
     counted: Option<(i64, i64)> = .None
 }
 
-/// A page to translate: each block with its source's language, their texts, the page itself when the model sees it, and the
-/// pages before it.
-pub struct Turn { blocks: Vec<(scene.Id, str)>, texts: Vec<str>, image: Option<Vec<u8>>, history: Vec<Exchange>, config: TranslatorConfig, named: native.Named }
+/// What one request translates, a page's or several neighbours': each block with its source's language, their texts, the page
+/// itself when the model sees it, and the pages before.
+pub struct Turn { several: bool = false, blocks: Vec<(scene.Id, str)>, texts: Vec<str>, image: Option<Vec<u8>>, history: Vec<Exchange>, config: TranslatorConfig, named: native.Named }
 
-/// The texts of page `id` to translate, or those of its blocks in `only`; `None` when it has none.
-pub fn turn(s: scene.Session, id: scene.Id, only: Option<Vec<scene.Id>>, config: TranslatorConfig, eyes: bool) -> Option<Turn> needs { native.C } fails { scene.Error, native.Failed } {
+/// The texts of `pages` to translate, or those of their blocks in `only`; `None` when they have none.
+pub fn turn(s: scene.Session, pages: Vec<scene.Id>, only: Option<Vec<scene.Id>>, config: TranslatorConfig, eyes: bool) -> Option<Turn> needs { native.C } fails { scene.Error, native.Failed } {
     let named = native.named(config.target)?
     if named.name == "" { fail native.Failed { code: 1, message: "CLDR has no English name for ${named.tag}" } }
-    let .Some(p) = s.project.page(id) else { return .None }
     let held: Vec<(scene.Id, str)> = []
     let texts: Vec<str> = []
-    for (block, b) in blocks(p, only) {
-        let t = b.source.content.text()
-        if native.trimmed(t) == "" { continue }
-        held.push((block, b.source.language.clone()))
-        texts.push(t)
+    for id in pages {
+        let .Some(p) = s.project.page(id) else { continue }
+        for (block, b) in blocks(p, only) {
+            let t = b.source.content.text()
+            if native.trimmed(t) == "" { continue }
+            held.push((block, b.source.language.clone()))
+            texts.push(t)
+        }
     }
     if texts.len() == 0 { return .None }
     let image: Option<Vec<u8>> = .None
     // A page with no scan, such as a blank one with typed text, goes without its image.
-    if config.vision && eyes && scan(s, id)? is .Some(picture) { image = .Some(sight(picture)) }
-    .Some(Turn { blocks: held, texts, image, history: history(s.project, id, config.target), config: config.clone(), named })
+    if config.vision && eyes && pages.len() == 1 && scan(s, pages[0])? is .Some(picture) { image = .Some(sight(picture)) }
+    .Some(Turn { several: pages.len() > 1, blocks: held, texts, image, history: history(s.project, pages[0], config.target), config: config.clone(), named })
 }
 
 /// The page a model sees: 1280 pixels at most a side, about 1,120 image tokens to Index-Translate, above the 1,024 llama.cpp
@@ -180,7 +184,7 @@ pub fn Turn.take(t: Turn, mut c: Conversation, model: Talker, ask: llm.Request -
 /// (93ac63774d1c6939aec05e6f0f191bf90f225365, Apache-2.0), then the user's instructions as they wrote them.
 fn Turn.system(t: Turn) -> str needs { native.C } {
     let own = native.trimmed(t.config.instructions)
-    let out = "Translate the manga text in each message into ${t.named.name}. Each message is a page's texts as a JSON object, numbered in reading order: translate only the values, and never alter the structure or the keys. Output only the translated JSON, without any explanation."
+    let out = "Translate the manga text in each message into ${t.named.name}. Each message is ${if t.several { "the texts of one page or several in a row" } else { "a page's texts" }} as a JSON object, numbered in reading order: translate only the values, and never alter the structure or the keys. Output only the translated JSON, without any explanation."
     if own != "" { out.push("\n\n$own") }
     out
 }
@@ -266,7 +270,7 @@ priv fn Turn.echoes(t: Turn, translations: Vec<str>) -> bool {
 /// another hand.
 priv fn unchanged(b: scene.Block, text: str) -> bool needs { native.C } { native.trimmed(text) == native.trimmed(b.source.content.text()) }
 
-/// The ops writing `translations`, one for each of the turn's texts, placed on page `id` as it is now.
+/// The ops writing those of `translations`, one for each of the turn's texts, that are of page `id`, placed on it as it is now.
 pub fn Turn.ops(t: Turn, mut lib: page.Library, project: scene.Project, id: scene.Id, translations: Vec<str>) -> Vec<scene.Op> needs { native.C } fails { scene.Error, native.Failed } {
     let .Some(p) = project.page(id) else { return [] }
     let ops: Vec<scene.Op> = []

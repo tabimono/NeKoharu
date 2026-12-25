@@ -10,6 +10,7 @@ const STEPS: u64 = 20
 @derive(Default) pub struct Patch {
     pub pages: Vec<(Id, Option<Page>)> = []
     pub order: Option<Vec<Id>> = .None
+    pub chapters: Option<Vec<Id>> = .None
     pub meta: Option<Meta> = .None
     /// By picture; an empty map removes its tiles.
     pub tiles: Vec<(Id, Map<(i32, i32), Hash>)> = []
@@ -61,6 +62,7 @@ priv fn persist(s: Session, patch: Patch) needs { native.C } fails { Error } {
 priv fn install(mut s: Session, move patch: Patch) -> Patch {
     let back = Patch {}
     if move patch.order is .Some(order) { back.order = .Some(std.mem.replace(mut s.project.order, order)) }
+    if move patch.chapters is .Some(chapters) { back.chapters = .Some(std.mem.replace(mut s.project.chapters, chapters)) }
     if move patch.meta is .Some(meta) { back.meta = .Some(std.mem.replace(mut s.project.meta, meta)) }
     for (id, page) in move patch.pages {
         let old = match move page {

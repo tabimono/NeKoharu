@@ -14,6 +14,11 @@ pub enum Op {
     /// Moves a page to `index`, counted after the page is taken out.
     MovePage { page: str, index: u64 }
     RemovePage { page: str }
+    /// Joins neighbouring pages, given in their order, into one before them: see `Project.spread` for where each goes and the size
+    /// `background` must show.
+    JoinPages { id: str, pages: Vec<str>, background: Option<Background>, keep: bool }
+    /// Whether a chapter starts at the page.
+    MarkChapter { page: str, starts: bool }
     /// A layer under `parent`, or with none, at the top level of `page`, at `index` among its children, masks included, first
     /// drawn first. It gets a new id, as do a block's parts; `id` labels it, and may be empty.
     AddLayer { id: str, page: str, parent: str, index: u64, layer: Layer }
@@ -52,9 +57,10 @@ pub fn Layer.of(move content: Content) -> Layer {
 pub fn Part.empty(mode: Option<MaskMode>) -> Part { Part { head: Head { id: Id.none() }, mode } }
 
 /// What the ops have made of the parts of the project they touched.
-priv struct Draft {
+struct Draft {
     pages: Map<Id, Page> = Map.new()
     order: Vec<Id>
+    chapters: Vec<Id>
     meta: Meta
     tiles: Map<Id, Map<(i32, i32), Hash>> = Map.new()
     labels: Map<str, Id> = Map.new()
@@ -64,12 +70,12 @@ priv struct Draft {
 }
 /// Where an op found a layer; it holds only until the op changes the page's tree.
 priv struct Place { id: Id, page: Id, path: Vec<u64> }
-priv fn Draft.wrong(d: Draft, why: str) -> Error { Error.Rejected("op ${d.at}: $why") }
+fn Draft.wrong(d: Draft, why: str) -> Error { Error.Rejected("op ${d.at}: $why") }
 
 /// Makes `ops` one undo step and answers what they made. If one fails, nothing changes; if they change nothing, there's no
 /// step, though a file they added is kept.
 pub fn Session.edit(mut s: Session, label: str, move ops: Vec<Op>) -> Vec<Created> needs { native.C, std.sys.Random, std.sys.Clock } fails { Error } {
-    let d = Draft { order: s.project.order.clone(), meta: s.project.meta.clone() }
+    let d = Draft { order: s.project.order.clone(), chapters: s.project.chapters.clone(), meta: s.project.meta.clone() }
     let patch = try {
         begin(s.db, s.project)?
         for op in move ops {
@@ -84,13 +90,13 @@ pub fn Session.edit(mut s: Session, label: str, move ops: Vec<Op>) -> Vec<Create
         let _ = try script(s.db, "ROLLBACK")
         fail e
     } }
-    if patch.pages.len() > 0 || patch.tiles.len() > 0 || patch.order is .Some(_) || patch.meta is .Some(_) { step(mut s, label, move patch) }
+    if patch.pages.len() > 0 || patch.tiles.len() > 0 || patch.order is .Some(_) || patch.chapters is .Some(_) || patch.meta is .Some(_) { step(mut s, label, move patch) }
     d.created
 }
 /// The page `id` as `ops` would leave it, without making it: nothing is written and no step added, for a value to show while it's
 /// still being chosen.
 pub fn Session.preview(s: Session, id: Id, move ops: Vec<Op>) -> Option<Page> needs { native.C, std.sys.Random, std.sys.Clock } fails { Error } {
-    let d = Draft { order: s.project.order.clone(), meta: s.project.meta.clone() }
+    let d = Draft { order: s.project.order.clone(), chapters: s.project.chapters.clone(), meta: s.project.meta.clone() }
     begin(s.db, s.project)?
     let failed: Option<Error> = .None
     try { for op in move ops { run_op(s, mut d, move op)? } } catch { e => failed = .Some(e) }
@@ -105,6 +111,7 @@ priv fn Draft.patch(d: Draft, s: Session) -> Patch {
         patch.order = .Some(d.order.clone())
         for id in s.project.order { if !d.order.contains(id) { patch.pages.push((id, .None)) } }
     }
+    if d.chapters != s.project.chapters { patch.chapters = .Some(d.chapters.clone()) }
     if d.meta != s.project.meta { patch.meta = .Some(d.meta.clone()) }
     for id in d.order {
         let .Some(page) = d.pages.get_cloned(id) else { continue }
@@ -119,7 +126,7 @@ priv fn Draft.patch(d: Draft, s: Session) -> Patch {
 }
 
 /// The new id `label` gives, or a fresh one that it labels when it isn't empty.
-priv fn Draft.name(mut d: Draft, s: Session, label: str, page: bool) -> Id needs { std.sys.Random, std.sys.Clock } fails { Error } {
+fn Draft.name(mut d: Draft, s: Session, label: str, page: bool) -> Id needs { std.sys.Random, std.sys.Clock } fails { Error } {
     if !label.is_empty() && !label.starts_with("$$") {
         let own = d.resolve(label)?
         if d.order.contains(own) || d.holder(s, own) is .Some(_) { fail d.wrong("id $own already exists") }
@@ -147,7 +154,7 @@ priv fn Draft.open(mut d: Draft, s: Session, page: Id) fails { Error } {
     let .Some(held) = s.project.pages.get_cloned(page) else { fail Error.NotFound("page $page") }
     d.pages.insert(page, held)
 }
-priv fn Draft.page(mut d: Draft, s: Session, name: str) -> Id fails { Error } {
+fn Draft.page(mut d: Draft, s: Session, name: str) -> Id fails { Error } {
     let id = d.resolve(name)?
     if !d.order.contains(id) { fail Error.NotFound("page $id") }
     d.open(s, id)?
@@ -268,7 +275,7 @@ pub fn may_hold(parent: Option<Kind>, child: Kind) -> bool { refused_in(parent, 
 
 /// Readies a layer an op wrote: its texts' spans are joined however the op wrote them. A value JSON can't hold, such as a NaN,
 /// would leave a file that can't open, so it fails here.
-priv fn Draft.settled(d: Draft, move layer: Layer) -> Layer fails { Error } {
+fn Draft.settled(d: Draft, move layer: Layer) -> Layer fails { Error } {
     let head = layer.head.clone()
     let content: Content = match layer.content {
         .Text(held) => {
@@ -335,6 +342,13 @@ priv fn run_op(s: Session, mut d: Draft, move op: Op) needs { native.C, std.sys.
             let .Some(gone) = d.pages.remove(id) else { return }
             for layer in gone.layers { d.forget(layer) }
             d.order.retain { other => other != id }
+            d.chapters.retain { other => other != id }
+        }
+        .JoinPages { id, pages, background, keep } => d.join(s, id, pages, background, keep)?
+        .MarkChapter { page, starts } => {
+            let id = d.page(s, page)?
+            d.chapters.retain { other => other != id }
+            if starts { d.chapters.push(id) }
         }
         .AddLayer { id, page, parent, index, layer } => {
             let page = d.page(s, page)?
@@ -626,7 +640,7 @@ priv fn Draft.paint(mut d: Draft, s: Session, layer: str, rect: Rect, pixels: Ve
 pub fn size_of(bytes: Vec<u8>) -> Option<(u32, u32)> needs { native.C } {
     if image.probe(bytes.view_of(), image.Caps {}) is .Some(info) { .Some((info.w, info.h)) } else { native.image_size(bytes.view_of()) }
 }
-priv fn shown_size(s: Session, d: Draft, b: Background) -> Size needs { native.C } fails { Error } {
+fn shown_size(s: Session, d: Draft, b: Background) -> Size needs { native.C } fails { Error } {
     let bytes = try { read_blob(s.db, b.file)? } catch {
         Error.NotFound(_) => fail d.wrong("file ${b.file} was not added")
         e => fail e
@@ -682,15 +696,15 @@ priv fn Draft.transform(mut d: Draft, s: Session, layer: str, by: Projection) ne
     d.unlocked(page, place.path.view_of())?
     d.put(place, move new)?
 }
-priv fn Draft.affine(d: Draft, id: Id, by: Projection) -> geom.Affine fails { Error } {
+fn Draft.affine(d: Draft, id: Id, by: Projection) -> geom.Affine fails { Error } {
     let .Some(a) = by.affine() else { fail d.wrong("layer $id isn't a text, so it takes no perspective") }
     a
 }
-priv fn Draft.reshaped(d: Draft, id: Id, outline: Outline, by: Projection) -> Outline fails { Error } {
+fn Draft.reshaped(d: Draft, id: Id, outline: Outline, by: Projection) -> Outline fails { Error } {
     let path = outline.path().map(d.affine(id, by)?)
     try { Outline.new(path.to_svg())? } catch { _ => fail d.wrong("layer $id's outline can't be moved so") }
 }
-priv fn Draft.moved(d: Draft, id: Id, offset: Offset, by: Projection) -> Offset fails { Error } {
+fn Draft.moved(d: Draft, id: Id, offset: Offset, by: Projection) -> Offset fails { Error } {
     let a = d.affine(id, by)?
     let (x, y) = (offset.x.to_f64() + a.e, offset.y.to_f64() + a.f)
     let near = x.abs() < 2147483647.0 && y.abs() < 2147483647.0 && x.floor() == x && y.floor() == y

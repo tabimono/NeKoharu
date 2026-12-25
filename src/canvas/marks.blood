@@ -126,6 +126,7 @@ fn Stroke.preview(s: Stroke, p: Pen, key: str, color: scene.Rgba, mut out: Vec<p
         return p.crosshair(s.points[s.points.len() - 1].page.plus(from.offset), mut out)
     }
     out.push(.Line { path: s.outline.clone(), map: scene.Projection.of(p.map), key: key.clone(), fill: .Some(if s.tool is .Draw && !s.grey { color } else { scene.Rgba { a: 0.4, ..p.color } }), stroke: .None, dash: .None })
+    for frame in s.under { out.push(.Through { frame: frame.clone(), by: geom.Point { x: 0.0, y: 0.0 }, clip: s.outline.clone(), key: key.clone() }) }
 }
 
 /// Photoshop's grid over the page: a hairline every subdivision, fainter but at a gridline. A level whose lines would come
@@ -342,7 +343,7 @@ pub fn Canvas.parts(mut c: Canvas, mut r: page.Renderer, with: Settings, colors:
     // Story's numbers go over the handles, so none hides behind one; each carries the overflow mark its corner would.
     if c.told { for (n, sfx, on) in told { c.numbered(mut r.library, pen, n, sfx, on, mut out)? } } else { for on in marked { pen.overflow(on, mut out) } }
     if c.typing.len() > 0 { c.typing[0].marks(pen, c.view, blinks, mut out) }
-    if c.ringed(with) && c.pointer is .Some(at) { pen.ring(at.screen, with.brush.diameter * c.view.zoom * 0.5, mut out) }
+    if c.gesture is .Size { at, now, .. } { pen.ring(at, now * c.view.zoom * 0.5, mut out) } else if c.ringed(with) && c.pointer is .Some(at) { pen.ring(at.screen, with.brush.diameter * c.view.zoom * 0.5, mut out) }
     if c.view.rulers { c.ruled(mut r.library, colors, mut out)? }
     out
 }

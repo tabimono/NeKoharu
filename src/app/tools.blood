@@ -167,7 +167,7 @@ fn State.tip_card(s: State, mut v: ui.View<Msg>, tip: Tip) {
     let key = if tip.key == "" { "" } else { tip.key.clone() }
     let wide = v.measure_text(tip.label, font(12.0)) + if key == "" { 0.0 } else { 8.0 + v.measure_text(key, font(12.0)) } + 24.0
     let (left, top) = if tip.under { ((tip.at.x + (tip.at.w - wide) / 2.0).min(v.vp().w - wide - 6.0).max(6.0), if tip.at.y + tip.at.h + 40.0 > v.vp().h { tip.at.y - 34.0 } else { tip.at.y + tip.at.h + 6.0 }) } else { (if tip.at.x + tip.at.w + 12.0 + wide > v.vp().w { (tip.at.x - wide - 6.0).max(6.0) } else { tip.at.x + tip.at.w + 6.0 }, tip.at.y + (tip.at.h - 28.0) / 2.0) }
-    v.col("tip-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+    v.col("tip-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top }, style: v.style(ui.Style { overlay: true, fade_enter: true, blocks_input: false }) }) { mut v =>
         v.row("tip", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(t.fg), radius: 6.0 }) }) { mut v =>
             v.text("label", tip.label, ink(mut v, t.canvas, font(12.0)))
             if key != "" { v.text("key", key, ink(mut v, ui.Color.over_srgb(t.fg, t.canvas, 0.6), font(12.0))) }
@@ -260,7 +260,7 @@ fn State.card_beside(s: State, mut v: ui.View<Msg>, card: Card, at: ui.Rect) {
     let own = if card is .Color(_) { at.y } else { at.y + (at.h - high) / 2.0 }
     let top = own.min(v.vp().h - high - 8.0).max(8.0)
     let left = if at.x + at.w + 8.0 + wide > v.vp().w - 8.0 { at.x - 8.0 - wide } else { at.x + at.w + 8.0 }
-    v.stack("beside", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+    v.stack("beside", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, fade_enter: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Card(.None))
         v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.on_click(.Card(.None))
@@ -391,7 +391,7 @@ priv fn pixel(c: scene.Rgba, mut out: Vec<u8>) {
 /// Why a press did nothing, in the window's corner.
 fn State.notice_card(s: State, mut v: ui.View<Msg>, text: str) {
     let t = s.theme
-    v.col("notice-place", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(16.0), style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+    v.col("notice-place", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(16.0), style: v.style(ui.Style { overlay: true, fade_enter: true, blocks_input: false }) }) { mut v =>
         v.row("notice", ui.Box { w: .Fixed { pt: 384.0 }, h: .Hug, align: .Center, gap: 12.0, style: v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 16.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets.all(16.0) }) }) { mut v =>
             icon(mut v, "icon", .Info, 16.0, t.fg)
             v.text_box("text", text, .Fill, .Hug, ink(mut v, t.fg, medium(14.0)))

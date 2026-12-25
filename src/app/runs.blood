@@ -189,12 +189,14 @@ priv fn State.moved(mut s: State, t: runtime.Transfer) needs { std.sys.Clock } {
 
 /// Takes in the bundled fonts texts asked for that are here, and has the others fetched. The page is built after each, as
 /// what asked for the catalog asks for its face next.
-fn State.gather(mut s: State, lanes: work.Lanes, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Fs } fails { native.Failed } {
+fn State.gather(mut s: State, lanes: work.Lanes, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
     if s.renderer.len() == 0 { return }
     let folder = runtime.Store.at(s.store, 0).folder(runtime.Repository { id: page.FONTS_REPOSITORY, commit: page.FONTS_REVISION, dataset: true })
     while s.renderer[0].library.wanted.len() > 0 && s.renderer[0].library.gather(folder)? {
+        let tried = s.trying
         s.reset(mut c)
         s.build()
+        if tried { s.try_font()? }
     }
     if s.fetching || s.renderer[0].library.wanted.len() == 0 { return }
     s.fetching = true

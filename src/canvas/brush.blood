@@ -17,6 +17,8 @@ struct Stroke {
     outline: geom.Path
     /// One for a clone stamp's.
     cloning: Vec<Cloning>
+    /// The lettering, over a draw tool's stroke that goes under it.
+    under: Vec<page.Frame> = []
 }
 /// What a clone stamp's stroke copies, and what its preview shows over it.
 struct Cloning {
@@ -50,7 +52,7 @@ priv fn writable(layers: Vec<scene.Layer>, id: scene.Id) -> Option<(scene.Offset
 
 /// A brush tool's press starts a stroke onto the one selected raster, clean-up or mask, as Photoshop's paint the active layer;
 /// for the clone stamp, a selected block means its clean-up, the one picture a block holds. With none selected, the draw tool's
-/// goes onto a new raster, the remove tool's and the clone stamp's repair the layers that show under it, and the eraser's
+/// goes onto a new raster, or, when it cleans, as the clone stamp's, the remove tool's and the clone stamp's repair the layers that show under it, and the eraser's
 /// brings the scan back.
 fn Canvas.stroke(mut c: Canvas, tool: Tool, with: Settings, on: scene.Page, at: Sample) -> Vec<Effect> {
     let selected = c.single()
@@ -74,6 +76,7 @@ fn Canvas.stroke(mut c: Canvas, tool: Tool, with: Settings, on: scene.Page, at: 
         }
         s.cloning = [Cloning { page: c.frame[0].unlettered(), offset, over: if s.target is .Some(id) { c.frame[0].above(id) } else { c.frame[0].lettering() } }]
     }
+    if tool is .Draw && s.target is .None && with.cleans { s.under = [c.frame[0].lettering()] }
     s.moved(with.brush.diameter, at)
     c.gesture = .Stroke(s)
     []
@@ -122,16 +125,20 @@ fn Stroke.finish(s: Stroke, mut r: page.Renderer, frame: page.Frame, held: scene
     let ops: Vec<scene.Op> = []
     let selects: Vec<str> = []
     if s.target is .Some(id) { s.write(mut r, held, on, id, rect, coverage, color, mut ops)? } else {
+        let shares: Vec<(Option<scene.Id>, Vec<u8>)> = if s.tool is .CloneStamp || s.under.len() > 0 { r.shares(frame, rect, coverage, on.bottom_raster())? } else { [] }
+        // A picture that takes no paint would hide the stroke, which then goes over the page.
+        let hidden = false
+        for (layer, _) in shares { if layer is .Some(id) && writable(on.layers, id) is .None { hidden = true } }
         match s.tool {
-            .Draw => {
+            .Draw if s.under.len() == 0 || hidden => {
                 raster(on, on.layers.len(), rect, move painted(coverage, color), mut ops)
                 selects.push(NEW.clone())
             }
             // On the layers that show under the stroke, each where it does, as the remove tool's result goes: it shows under the
             // lettering and covers none. Where only the scan shows, it goes on the page's bottom raster, or a new one.
-            .CloneStamp => {
-                for (layer, share) in r.shares(frame, rect, coverage, on.bottom_raster())? {
-                    if layer is .Some(id) { s.write(mut r, held, on, id, rect, share, color, mut ops)? } else { raster(on, 0, rect, move s.copied(mut r, rect, share)?, mut ops) }
+            .CloneStamp | .Draw => {
+                for (layer, share) in shares {
+                    if layer is .Some(id) { s.write(mut r, held, on, id, rect, share, color, mut ops)? } else { raster(on, 0, rect, move if s.tool is .Draw { painted(share, color) } else { s.copied(mut r, rect, share)? }, mut ops) }
                 }
             }
             // Out of what cleans the scan under it: the masks of the clean-ups that show, which stay so when inpainting runs

@@ -123,3 +123,39 @@ test "a rect goes onto a quad corner by corner" {
     for i in 0..4 { assert onto.map(from[i]).get()?.to(quad[i]).length() < 1e-9 }
     assert Projection.rect_onto(rect, [quad[0], quad[2], quad[1], quad[3]]) is .None
 }
+
+test "neighbouring pages join right to left with their layers as they were, chapters are kept, and undo parts them" {
+    provide { std.sys.Host, native.C } {
+        let dir = std.test.TempDir.with_prefix("scene")?
+        let path = "${dir.path()}/a.khr"
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = Session.create(path, Meta {})?
+        let raster = Layer.of(.Raster(Raster { offset: Offset { x: 0, y: 0 } }))
+        let text = Layer.of(.Text(Box.new(Text { frame: .Point, transform: Projection.of(geom.Affine.translate(5.0, 7.0)) })))
+        let made = s.edit("add", [
+            .AddPage { id: "$$a", index: 0, size: .Some(Size { width: 100, height: 80 }), background: .None, within: .None, name: .Some("one") }
+            .AddPage { id: "$$b", index: 1, size: .Some(Size { width: 60, height: 90 }), background: .None, within: .None, name: .None }
+            .AddLayer { id: "$$t", page: "$$a", parent: "", index: 0, layer: text }
+            .AddLayer { id: "$$r", page: "$$b", parent: "", index: 0, layer: raster }
+            .WritePixels { layer: "$$r", rect: Rect { x: 1, y: 2, width: 1, height: 1 }, pixels: [9, 8, 7, 255] }
+            .MarkChapter { page: "$$a", starts: true }
+        ])?
+        let (a, b) = (made[0].id, made[1].id)
+        let one = s.edit("join", [.JoinPages { id: "", pages: [a.text(), b.text()], background: .None, keep: false }])?[0].id
+        assert s.project.order == [one] && s.project.chapters == [one]
+        assert (try s.edit("join", [.JoinPages { id: "", pages: [one.text()], background: .None, keep: false }])) is .Err(_)
+        s.close()
+        s = Session.open(path, Meta {})?
+        assert s.project.chapters == [one]
+        let .Some(page) = s.project.page(one) else { return assert false }
+        assert page.size == Size { width: 160, height: 90 } && page.name == .Some("one") && page.layers.len() == 2
+        assert page.layers[0].content is .Text(t) && t.view().transform == Projection.of(geom.Affine.translate(65.0, 7.0))
+        assert page.layers[1].content is .Raster(r) && r.offset.x == 0 && s.pixels(page.layers[1].head.id, .Rgba8, Rect { x: 1, y: 2, width: 1, height: 1 })? == [9, 8, 7, 255]
+        let two = s.edit("split", [.AddPage { id: "", index: 1, size: .Some(Size { width: 40, height: 10 }), background: .None, within: .None, name: .None }])?[0].id
+        let _ = s.edit("join", [.JoinPages { id: "", pages: [one.text(), two.text()], background: .None, keep: true }])?
+        assert s.project.order.len() == 3 && s.project.page(one) is .Some(left) && left.layers.len() == 0
+        s.undo()?
+        assert s.project.order == [one, two] && s.project.chapters == [one] && s.project.page(one) is .Some(whole) && whole.layers.len() == 2
+        s.close()
+    }
+}

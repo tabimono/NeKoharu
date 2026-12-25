@@ -131,7 +131,7 @@ priv fn State.projects(s: State, mut v: ui.View<Msg>) {
 /// Asks before what can't be undone at once, or loses much.
 fn State.ask(s: State, mut v: ui.View<Msg>, title: str, about: str, sure: str, danger: bool, move no: Msg, move yes: Msg) {
     let t = s.theme
-    let veil = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0, 0.4)) })
+    let veil = v.style(ui.Style { overlay: true, fade_enter: true, bg: .Some(ui.Color.from_rgb(0, 0.4)) })
     v.col("ask", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: veil }) { mut v =>
         v.key(.Escape, ui.Mods {}, no.clone())
         let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 14.0, shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.3, pad: ui.Insets.all(24.0) })

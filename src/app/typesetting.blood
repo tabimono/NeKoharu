@@ -237,6 +237,17 @@ fn State.light_font(mut s: State, i: u64) {
     s.reveals.push(Reveal { id: list_id(true), top: i.to_f32() * FONT_ROW, bottom: (i + 1).to_f32() * FONT_ROW, room: FONT_LIST })
 }
 
+/// Shows the shown page's texts in the family the keys came to.
+fn State.try_font(mut s: State) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
+    if !(s.picking is .Some(p) && p.what is .Family) || s.open.len() == 0 { return }
+    let all = s.found_fonts()
+    let .Some(i) = s.lit else { return }
+    if i >= all.len() { return }
+    let own: str = std.json.encode(s.fonts[all[i]].name)
+    s.untry()?
+    s.try_type(Restyle { chars: [("family", own)] })?
+}
+
 /// The rows in view, and some either way.
 priv fn State.near(s: State, count: u64) -> (u64, u64) {
     let first = ((s.fonts_top / FONT_ROW).floor() - 6.0).max(0.0).to_u64()

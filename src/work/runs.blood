@@ -27,8 +27,18 @@ pub struct Job {
     blocks: Option<Vec<scene.Id>>
     /// One when it inpaints an area.
     pub areas: Vec<pipeline.Area> = []
+    /// The pages after its own that a translation asks for along with it, and whether it's asked alone, as those got no answer
+    /// together.
+    along: Vec<scene.Id> = []
+    alone: bool = false
     config: pipeline.PipelineConfig
     running: bool = false
+}
+
+fn Job.pages(j: Job) -> Vec<scene.Id> {
+    let out = [j.page]
+    for id in j.along { out.push(id) }
+    out
 }
 
 @derive(Copy, Eq, Show) pub enum Standing { Running, Done, Failed, Stopped }
@@ -140,6 +150,22 @@ priv fn Run.waits(r: Run, job: Job) -> bool {
     }
     false
 }
+/// The jobs, by their places, that the translation at `at` asks for in one request, its own first: as many pages after it as the
+/// settings let, or none while one of them isn't read yet.
+priv fn Run.together(r: Run, at: u64) -> Vec<u64> {
+    let own: view Job = r.jobs[at]
+    let most = own.config.translator.pages.to_u64()
+    let out = [at]
+    if own.stage != .Translate || own.blocks is .Some(_) || own.alone { return out }
+    for i in at + 1..r.jobs.len() {
+        if out.len() >= most { break }
+        if r.jobs[i].stage != .Translate { continue }
+        if r.jobs[i].alone { break }
+        for j in r.jobs { if j.page == r.jobs[i].page && (j.stage == .Detect || j.stage == .Recognize) { return [] } }
+        out.push(i)
+    }
+    out
+}
 
 /// The job that `lane` takes on next, now running: of the runs on blocks before those on pages, then the first run's, its
 /// earliest page's, and that page's first stage.
@@ -149,7 +175,10 @@ pub fn Runs.next(mut r: Runs, lane: Lane) -> Option<Job> {
         // In page order and each page's stages in theirs.
         for i in 0..r.all[at].jobs.len() {
             if r.all[at].jobs[i].running || r.all[at].jobs[i].lane() != lane || r.all[at].waits(r.all[at].jobs[i]) { continue }
-            r.all[at].jobs[i].running = true
+            let all = r.all[at].together(i)
+            if all.len() == 0 { continue }
+            for k in all { r.all[at].jobs[k].running = true }
+            r.all[at].jobs[i].along = [r.all[at].jobs[k].page for k in all if k != i]
             return .Some(r.all[at].jobs[i].clone())
         }
     } }
@@ -177,15 +206,25 @@ pub fn Runs.started(mut r: Runs, job: Job) {
 /// `job` ended: done, or failed for `reason`, which ends the run unless it's the page's `alone`.
 pub fn Runs.ended(mut r: Runs, job: Job, reason: str, alone: bool) {
     let .Some(at) = r.at(job.run) else { return }
-    r.all[at].jobs.retain { j => !(j.page == job.page && j.stage == job.stage) }
+    let pages = job.pages()
+    // Pages that got no answer together are each asked after alone.
+    if pages.len() > 1 && alone && reason != "" {
+        for i in 0..r.all[at].jobs.len() { if r.all[at].jobs[i].stage == job.stage && pages.contains(r.all[at].jobs[i].page) {
+            r.all[at].jobs[i].running = false
+            r.all[at].jobs[i].alone = true
+            r.all[at].jobs[i].along = []
+        } }
+        return
+    }
+    r.all[at].jobs.retain { j => !(pages.contains(j.page) && j.stage == job.stage) }
     if reason != "" {
         r.all[at].error = "${job.stage.name()} failed: $reason"
         r.all[at].failed.push(job.page)
         r.told.push((job.run, if alone { .Failed { page: job.page, stage: job.stage, reason: reason.clone() } } else { .Broke { page: job.page, stage: job.stage, reason: reason.clone() } }))
         if !alone { r.all[at].jobs.clear() }
     }
-    if reason == "" { r.told.push((job.run, .Finished { page: job.page, stage: job.stage })) }
-    if reason == "" || alone { r.all[at].completed += 1 }
+    if reason == "" { for page in pages { r.told.push((job.run, .Finished { page, stage: job.stage })) } }
+    if reason == "" || alone { r.all[at].completed += pages.len() }
     if r.all[at].jobs.len() == 0 && (reason == "" || alone) { r.told.push((job.run, .Done)) }
     if r.all[at].jobs.len() == 0 { r.all[at].standing = if r.all[at].failed.len() > 0 { .Failed } else { .Done } }
 }

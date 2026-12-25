@@ -54,6 +54,7 @@ fn State.on_canvas(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
             if s.renderer.len() == 0 { return }
             let was = if s.open[0].canvas.typing.len() > 0 { s.open[0].canvas.typing[0].version } else { 0 }
             s.open[0].canvas.moved(mut s.renderer[0], with, s.open[0].canvas.sample(x, y, keys, 1))?
+            if s.open[0].canvas.sizing() is .Some((_, now)) { s.chosen.canvas.brush.diameter = now }
             if s.open[0].canvas.typing.len() > 0 && s.open[0].canvas.typing[0].version != was { s.shown(mut c) }
         }
         .Up { x, y, keys } => {
@@ -73,7 +74,10 @@ fn State.on_canvas(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
                 c.focus(canvas_id())
             }
         }
-        .Cancel => s.open[0].canvas.cancel()
+        .Cancel => {
+            if s.open[0].canvas.sizing() is .Some((was, _)) { s.chosen.canvas.brush.diameter = was }
+            s.open[0].canvas.cancel()
+        }
         .Held(keys) => if s.renderer.len() > 0 { s.open[0].canvas.held(mut s.renderer[0], with, keys)? }
         .Leave => s.open[0].canvas.leave()
         .Wheel { x, y, dx, dy, keys } => {

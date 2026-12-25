@@ -24,6 +24,8 @@ enum Gesture {
     /// A marquee's or a lasso's shape, in page points, and how it joins the area as the pointer lifts.
     Mark { lasso: bool, points: Vec<geom.Point>, join: Join }
     Stroke(Stroke)
+    /// The brush's diameter before and now, as wide as the drag went from `at` in the output.
+    Size { at: geom.Point, was: f64, now: f64 }
 }
 
 pub struct Canvas {
@@ -190,6 +192,11 @@ pub fn Canvas.down(mut c: Canvas, mut r: page.Renderer, with: Settings, on: scen
         c.gesture = .Pan { from: c.view.unturned(at.screen), corner: geom.Point { x: c.view.x, y: c.view.y } }
         return []
     }
+    // As Photoshop's Alt-drag resizes its brush.
+    if with.tool.is_brush() && at.keys.ctrl && at.keys.alt {
+        c.gesture = .Size { at: at.screen, was: with.brush.diameter, now: with.brush.diameter }
+        return []
+    }
     match with.tool {
         .Rotate => {
             let off = c.view.middle().to(at.screen)
@@ -343,6 +350,7 @@ pub fn Canvas.moved(mut c: Canvas, mut r: page.Renderer, with: Settings, at: Sam
             s.moved(with.brush.diameter, at)
             Gesture.Stroke(s)
         }
+        .Size { at: from, was, .. } => Gesture.Size { at: from, was, now: (was + 2.0 * from.to(at.screen).x / c.view.zoom).round().max(1.0).min(c.widest()) }
     }
 }
 
@@ -390,13 +398,17 @@ pub fn Canvas.leave(mut c: Canvas) {
     c.hover = .None
 }
 
+/// The brush's diameter before the drag that sizes it, and now.
+pub fn Canvas.sizing(c: Canvas) -> Option<(f64, f64)> { if c.gesture is .Size { was, now, .. } { .Some((was, now)) } else { .None } }
+/// The widest the brush gets, the page's longer side.
+priv fn Canvas.widest(c: Canvas) -> f64 { std.num.max(c.view.page.width, c.view.page.height).to_f64().max(1.0) }
+
 /// A wheel's turn by points: it pans, sideways with Shift; with Ctrl it zooms about the pointer, and with Alt and a brush tool
 /// it steps the brush.
 pub fn Canvas.wheel(mut c: Canvas, with: Settings, at: Sample, dx: f64, dy: f64) -> Vec<Effect> {
     if at.keys.alt && with.tool.is_brush() {
         if dy == 0.0 { return [] }
-        let most = std.num.max(c.view.page.width, c.view.page.height).to_f64().max(1.0)
-        return [.Diameter((with.brush.diameter + if dy < 0.0 { 4.0 } else { -4.0 }).max(1.0).min(most))]
+        return [.Diameter((with.brush.diameter + if dy < 0.0 { 4.0 } else { -4.0 }).max(1.0).min(c.widest()))]
     }
     if at.keys.ctrl { c.view.wheel_zoom(at.screen, dy) } else {
         let (across, down) = if at.keys.shift && dx == 0.0 { (dy, dx) } else { (dx, dy) }
@@ -416,7 +428,7 @@ pub fn Canvas.cursor(c: Canvas, with: Settings, hand: bool) -> Cursor {
         .Marquee { .. } => return .Arrow
         .Transform(t) => return t.cursor()
         .Mark { .. } => return .Crosshair
-        .Stroke(_) => return .Hidden
+        .Stroke(_) | .Size { .. } => return .Hidden
     }
     let .Some(at) = c.pointer else { return .Arrow }
     if c.view.on_ruler(at.screen) { return .Arrow }

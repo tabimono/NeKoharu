@@ -133,6 +133,10 @@ priv fn load(db: native.Db, move meta: Meta) -> Project needs { native.C } fails
         if held.columns[i] == "pages" { project.order = read_json<Vec<Id>>(text, "the page order")? }
         if held.columns[i] == "meta" { project.meta = read_json<Meta>(text, "the project's meta")? }
     }
+    if run(db, "SELECT 1 FROM sqlite_schema WHERE name = 'chapters'", [])?.rows.len() > 0 {
+        for row in run(db, "SELECT page FROM chapters", [])?.rows { project.chapters.push(read_id(row[0].text())?) }
+        project.chapters.retain { id => project.order.contains(id) }
+    }
     for row in run(db, "SELECT id, page FROM pages", [])?.rows {
         let id = read_id(row[0].text())?
         let page = read_json<Page>(row[1].text(), "page $id")?
@@ -212,6 +216,11 @@ priv fn begin(db: native.Db, project: Project) needs { native.C } fails { Error 
 /// Writes what `patch` changes in `project`, as the file holds it.
 priv fn write(db: native.Db, project: Project, patch: Patch) needs { native.C } fails { Error } {
     if patch.meta is .Some(meta) { let _ = run(db, "UPDATE project SET meta = ?1", [.Text(std.json.encode(meta))])? }
+    // A table of its own, which other readers of the format pass over: a page has no room for more than the format names.
+    if patch.chapters is .Some(chapters) {
+        script(db, "CREATE TABLE IF NOT EXISTS chapters(page TEXT PRIMARY KEY) STRICT, WITHOUT ROWID; DELETE FROM chapters")?
+        for id in chapters { let _ = run(db, "INSERT INTO chapters VALUES (?1)", [.Text(id.text())])? }
+    }
     if patch.order is .Some(order) { let _ = run(db, "UPDATE project SET pages = ?1", [.Text(std.json.encode(order))])? }
     for (id, page) in patch.pages {
         let _ = match page {

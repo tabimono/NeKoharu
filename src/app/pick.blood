@@ -241,7 +241,7 @@ fn query_id() -> ui.Id { ui.key("root").child("choices").child("place").child("c
 /// The list open over a setting.
 fn State.picker(s: State, mut v: ui.View<Msg>, p: Picking) needs { native.C } {
     let t = s.theme
-    v.stack("choices", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+    v.stack("choices", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, fade_enter: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Drop(.None))
         v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.on_click(.Drop(.None))
