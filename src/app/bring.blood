@@ -24,8 +24,13 @@ fn State.bring(mut s: State, sh: ui.Window, lanes: work.Lanes, mut w: ui.Scene<M
         s.pasting = false
         s.areas[i].insert(text.replace("\r\n", "\n"), false)
         s.wrote(i)
-        s.edits += 1
-        w.send(.Keep(s.edits))
+        if s.settings_at is .Some(_) {
+            s.edits += 1
+            w.send(.Keep(s.edits))
+        } else {
+            s.writes += 1
+            w.send(.Told(.Settle(s.writes)))
+        }
     }
     let (dropped, pasted) = (s.dropped, s.pasting_page)
     s.dropped = false

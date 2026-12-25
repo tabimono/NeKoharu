@@ -23,9 +23,10 @@ fn State.edited(mut s: State, mut c: ui.Cmds<Msg>) {
     c.after(SETTLE, .Keep(s.edits))
 }
 
-fn State.on_settings(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Fs } fails { native.Failed } {
+fn State.on_settings(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, scene.Error } {
     match move msg {
         .Settings(tab) => {
+            s.finish()?
             s.menu = .None
             s.choice = .None
             s.picking = .None
@@ -44,6 +45,7 @@ fn State.on_settings(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.C
             }
             s.areas = if tab is .None { [] } else { [Area { place: .Prompt, text: s.pipeline.inpainter.prompt.clone() }, Area { place: .Instructions, text: s.pipeline.translator.instructions.clone() }] }
             s.settings_at = tab
+            s.told_of = .None
             if tab is .None && s.open.len() > 0 { c.focus(canvas_id()) }
         }
         .Drop(p) => {
@@ -356,6 +358,7 @@ priv fn State.stage(s: State, mut v: ui.View<Msg>, stage: pipeline.Stage, what: 
 
 /// Sets the boxes' lines before they're drawn.
 fn State.lay_areas(mut s: State, host: u64) needs { ui.WindowHost, native.C } {
+    if s.settings_at is .None { return }
     let width = widths(s.size).1
     for i in 0..s.areas.len() { s.areas[i].lay(host, width) }
 }

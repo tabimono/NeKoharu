@@ -4,7 +4,7 @@ namespace app
 @derive(Copy, Eq) enum Menu { File, Import, Edit, View }
 
 /// What a menu's entry, or its keys, does.
-@derive(Copy, Eq) enum Act { CloseProject, Paste, Undo, Redo, Unload, UseStyles, SaveStyles, SelectAll, Delete, ZoomIn, ZoomOut, Fit, ActualSize, Original, Rulers, Grid, Snap, Deselect, History }
+@derive(Copy, Eq) enum Act { CloseProject, Paste, Undo, Redo, Unload, UseStyles, SaveStyles, SelectAll, Find, Delete, ZoomIn, ZoomOut, Fit, ActualSize, Original, Rulers, Grid, Snap, Deselect, History }
 
 enum Msg {
     Named(str)
@@ -106,6 +106,9 @@ enum Msg {
     Copy(str)
     Dismiss(Failure)
     Row(RowMsg)
+    Show(Panel)
+    Told(ToldMsg)
+    Seek(SeekMsg)
     /// The history's window dragged this far from its corner, from this far, or closed; and the step gone to.
     Shift(Option<(Spot, Spot)>)
     GoTo(u64)
@@ -254,6 +257,30 @@ struct State {
     rows_top: f32 = 0.0
     /// How far the history's window is from its corner, while it shows, and was before the last drag.
     history: Option<(Spot, Spot)> = .None
+    panel: Panel = .Layers
+    /// Every text of the project as it was at this revision, and the list of them as it's set, this wide.
+    plain: Vec<Plain> = []
+    told_of: Option<(str, u64)> = .None
+    told: Vec<ToldPage> = []
+    laid: Option<f32> = .None
+    told_top: f32 = 0.0
+    /// The page the list last scrolled to, and the text it scrolls to next.
+    told_page: Option<scene.Id> = .None
+    reach: Option<scene.Id> = .None
+    /// The box whose text the page hasn't yet, and how many changes boxes had.
+    unwritten: Option<Place> = .None
+    writes: u64 = 0
+    told_menu: Option<(f32, f32, scene.Id)> = .None
+    search: Search = Search {}
+    /// The texts found, by their places among them all, and how they're listed.
+    found: Vec<u64> = []
+    hits: Vec<Hit> = []
+    found_top: f32 = 0.0
+    scope_at: Option<ui.Rect> = .None
+    /// How wide Replace's buttons are, and its box.
+    replace_one: f32 = 0.0
+    replace_all: f32 = 0.0
+    replace_wide: f32 = 0.0
     lit: Option<u64> = .None
     areas: Vec<Area> = []
     /// The providers and whether each is connected, and the models of those that are.
@@ -315,7 +342,7 @@ fn State.fail(mut s: State, why: str) { s.failure = why.clone() }
 fn on(mut s: State, lanes: work.Lanes, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { native.Sd, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let cmds = move c
     // A press on a panel gives the keys back to the canvas.
-    if s.open.len() > 0 && s.settings_at is .None && msg.on_panel() { cmds.focus(canvas_id()) }
+    if s.open.len() > 0 && s.settings_at is .None && msg.on_panel() && !(msg is .Act(.Find)) { cmds.focus(canvas_id()) }
     try {
         s.take(lanes, move msg, mut cmds)?
         s.build()
@@ -456,6 +483,9 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
             .Run(id) => s.runs.dismiss(id)
         }
         .Row(msg) => s.on_rows(lanes, move msg, mut c)?
+        .Show(panel) => s.to_panel(panel)
+        .Told(msg) => s.on_told(lanes, move msg, mut c)?
+        .Seek(msg) => s.on_seek(move msg, mut c)?
         .Shift(to) => s.history = to
         .GoTo(step) => {
             s.finish()?
@@ -584,6 +614,7 @@ priv fn State.act(mut s: State, lanes: work.Lanes, act: Act, mut c: ui.Cmds<Msg>
         .Rulers => s.chosen.canvas.rulers = !s.chosen.canvas.rulers
         .Grid => s.chosen.canvas.grid.shown = !s.chosen.canvas.grid.shown
         .Deselect => s.open[0].canvas.deselect()
+        .Find => s.on_seek(.Open, mut c)?
         .History => s.history = if s.history is .None { .Some((Spot { x: 0.0, y: 0.0 }, Spot { x: 0.0, y: 0.0 })) } else { .None }
         .Snap => if s.chosen.canvas.grid.shown { s.chosen.canvas.grid.snap = !s.chosen.canvas.grid.snap }
     }

@@ -130,7 +130,7 @@ priv fn down(layers: Vec<scene.Layer>, depth: u64, mut out: Vec<(scene.Id, u64)>
         down(layer.children, depth + 1, mut out)
     }
 }
-priv fn State.on_page(s: State) -> Option<view scene.Page> { s.open[0].session.project.page(s.open[0].page?) }
+fn State.on_page(s: State) -> Option<view scene.Page> { s.open[0].session.project.page(s.open[0].page?) }
 
 /// Follows a selection made elsewhere: the one selected layer's editor opens, and the topmost selected row scrolls into view.
 fn State.follow(mut s: State) {
@@ -141,6 +141,11 @@ fn State.follow(mut s: State) {
     let rows: Vec<(scene.Id, u64)> = if s.on_page() is .Some(on) { shown_rows(on.layers) } else { [] }
     let picked = s.followed.clone()
     if s.on_page() is .Some(on) { for (id, b) in on.blocks() { if picked.contains(b.cleanup.head.id) || picked.contains(b.mask.head.id) { picked.push(id) } } }
+    if s.panel is .Story {
+        s.reach = .None
+        for id in picked { if s.reach is .None { s.reach = .Some(id) } }
+        return
+    }
     for i in 0..rows.len() { if picked.contains(rows[i].0) {
         let top = AROUND_ROWS + i.to_f32() * ROW
         s.reveals.push(Reveal { id: rows_id(), top, bottom: top + ROW + if s.unfolded == .Some(rows[i].0) { UNDER } else { 0.0 }, room: s.rows_tall() })
@@ -148,7 +153,7 @@ fn State.follow(mut s: State) {
     } }
 }
 /// How high the rows' room is.
-priv fn State.rows_tall(s: State) -> f32 { (s.size.h - s.room.top - s.room.bottom - 41.0).max(ROW) }
+fn State.rows_tall(s: State) -> f32 { (s.size.h - s.room.top - s.room.bottom - 41.0).max(ROW) }
 
 /// The row under the pointer at `y` of the window, and how far down it the pointer is; none over an open editor.
 priv fn State.row_at(s: State, rows: Vec<(scene.Id, u64)>, y: f32) -> Option<(scene.Id, f32)> {
@@ -279,9 +284,25 @@ fn State.sidebar(s: State, mut v: ui.View<Msg>) {
     v.row("side", ui.Box { w: .Fixed { pt: s.room.side }, h: .Fill, style: v.style(ui.Style { bg: .Some(t.panel) }) }) { mut v =>
         rule(mut v, t, "rule", true)
         v.col("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v => v.text("title", s.words.t("layers.title"), ink(mut v, t.fg, semibold(12.0))) }
+            v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                for (panel, i, key) in [(Panel.Layers, Icon.Layers, "layers.title"), (Panel.Story, Icon.BookOpenText, "story.title")] {
+                    let on = s.panel == panel
+                    let color = if on { t.primary } else { t.muted }
+                    v.col(key, ui.Box { w: .Hug, h: .Fill }) { mut v =>
+                        v.row("tab", ui.Box { w: .Hug, h: .Fixed { pt: 38.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                            v.on_click(.Show(panel))
+                            v.describe(if on { ui.SELECTED } else { 0 }, s.words.t(key))
+                            icon(mut v, "icon", i, 12.0, color)
+                            v.text("name", s.words.t(key), ink(mut v, color, semibold(10.0)))
+                        }
+                        // The key goes to the one of the two that isn't in front.
+                        if !on { s.tipped(mut v, s.words.t(key), s.shortcut(.Layers), true) }
+                        if on { v.rect("under", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: .Some(t.primary) }) }) }
+                    }
+                }
+            }
             rule(mut v, t, "line", false)
-            s.layers(mut v)
+            if s.panel is .Story { s.story(mut v) } else { s.layers(mut v) }
         }
     }
 }

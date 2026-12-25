@@ -24,3 +24,16 @@ test "a drag in Layers puts them where they may go, and the menu acts on what a 
     let can = Actions.of(all, [id(1), id(2), id(3)])
     assert can.remove == [id(1)] && can.lock == [id(1)] && can.unlock == [id(3)] && can.hide == [id(1), id(3)]
 }
+
+test "Find matches words in any case and script, and a line break of either kind" {
+    provide { native.C } {
+        let q = Search { find: "ход" }
+        assert q.hits("Ход, ПОХОД.").len() == 2
+        q.word = true
+        assert q.hits("Ход, ПОХОД.") == [scene.Range { from: 0, to: 6 }]
+        q.case = true
+        assert q.hits("Ход, ПОХОД.").len() == 0
+        assert Search { find: "a\nb" }.hits("A\r\nB a\nb") == [scene.Range { from: 0, to: 4 }, scene.Range { from: 5, to: 8 }]
+        assert Search { find: "aa" }.hits("aaaaa").len() == 2
+    }
+}

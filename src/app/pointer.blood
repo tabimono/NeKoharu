@@ -224,6 +224,7 @@ fn State.letter(mut s: State, id: scene.Id, at: Option<geom.Point>, clicks: u32,
 /// Ends typing and keeps what was typed, as one step.
 fn State.finish(mut s: State) needs { native.C, std.sys.Clock, std.sys.Random } fails { scene.Error } {
     if s.open.len() == 0 { return }
+    if s.unwritten is .Some(_) { s.write_text()? }
     let .Some(typing) = move s.open[0].canvas.typing.try_pop() else { return }
     s.leave_text()
     let .Some(on) = s.open[0].page else { return }

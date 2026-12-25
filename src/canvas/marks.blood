@@ -11,6 +11,8 @@ const DENSEST: f64 = 8.0
 /// The least distance between a ruler's numbers, and their height, in points.
 const LABELLED: f64 = 50.0
 const NUMBER: f64 = 9.0
+/// How high the pill of a text's number is, in points.
+const PILL: f64 = 16.0
 /// How many ruler numbers stay laid out before they're laid out afresh.
 const KEPT: u64 = 512
 
@@ -233,6 +235,8 @@ priv fn Canvas.ruled(mut c: Canvas, mut lib: page.Library, colors: Colors, mut o
     marked: u64
     typed: Option<(Option<scene.Id>, u64)>
     anchors: Vec<u64>
+    told: bool
+    pointed: Option<scene.Id>
     blinks: bool
     pointer: Option<geom.Point>
 }
@@ -240,7 +244,7 @@ priv fn Canvas.ruled(mut c: Canvas, mut lib: page.Library, colors: Colors, mut o
 pub fn Canvas.look(c: Canvas, with: Settings, colors: Colors, blinks: bool) -> Look {
     Look {
         page: c.frame[0].page, revision: c.frame[0].revision, view: c.view, with, colors, original: c.original, selection: c.selection.clone()
-        hover: c.hover, step: c.step, marked: c.marked, typed: if c.typing.len() > 0 { .Some((c.typing[0].layer, c.typing[0].version)) } else { .None }, anchors: c.picked(), blinks
+        hover: c.hover, step: c.step, marked: c.marked, typed: if c.typing.len() > 0 { .Some((c.typing[0].layer, c.typing[0].version)) } else { .None }, anchors: c.picked(), told: c.told, pointed: c.pointed, blinks
         pointer: if c.pointer is .Some(at) && (c.view.rulers || c.ringed(with)) { .Some(at.screen) } else { .None }
     }
 }
@@ -275,6 +279,19 @@ pub fn Canvas.parts(mut c: Canvas, mut r: page.Renderer, with: Settings, colors:
     let out: Vec<page.Part> = [.Ground(colors.workspace), .Bar { rect: whole, map: pen.map, color: WHITE }, .Page(shown)]
     if c.typing.len() > 0 { c.typing[0].text(pen, mut out) }
     if with.grid.shown { gridded(c.view, with.grid, mut out) }
+    // While Story shows, each text's frame, faint, or full and wider while its entry is pointed at.
+    let told: Vec<(u64, bool, Control)> = []
+    if c.told {
+        for i in 0..c.texts.len() {
+            let own = c.control(c.texts[i].0)
+            for d in dragged { if d.layer == c.texts[i].0 { own = .Some(d.clone()) } }
+            if own is .Some(on) { told.push((i + 1, c.texts[i].1, on.clone())) }
+        }
+        for (_, _, on) in told {
+            let pointed = c.pointed == .Some(on.layer)
+            ringed(on.outline, pen.map, if pointed { thinnest(2.0 * pen.scale) } else { pen.thin }, if pointed { pen.color } else { faint(pen.color, 0.5) }, mut out)
+        }
+    }
     // A selected clean-up or mask is seen on its own in place of its bounds: a mask as Photoshop's rubylith, half red over what
     // it hides, and a clean-up with the rest of the page greyed out.
     let isolated: Option<scene.Id> = .None
@@ -305,11 +322,45 @@ pub fn Canvas.parts(mut c: Canvas, mut r: page.Renderer, with: Settings, colors:
     if with.tool is .DirectSelect {
         if !(c.gesture is .Reshape(_)) && typed is .None && c.shape() is .Some(shape) { pen.anchored(shape, c.picked(), mut out) }
     } else if picked == 1 { pen.handles(marked[0], c.view, mut out) }
-    for on in marked { pen.overflow(on, mut out) }
+    // Story's numbers go over the handles, so none hides behind one; each carries the overflow mark its corner would.
+    if c.told { for (n, sfx, on) in told { c.numbered(mut r.library, pen, n, sfx, on, mut out)? } } else { for on in marked { pen.overflow(on, mut out) } }
     if c.typing.len() > 0 { c.typing[0].marks(pen, c.view, blinks, mut out) }
     if c.ringed(with) && c.pointer is .Some(at) { pen.ring(at.screen, with.brush.diameter * c.view.zoom * 0.5, mut out) }
     if c.view.rulers { c.ruled(mut r.library, colors, mut out)? }
     out
+}
+
+/// A text's place in reading order in a pill on its frame's top left corner: filled for dialogue and outlined for a sound effect,
+/// and the overflow mark beside it, where the pill would hide it.
+priv fn Canvas.numbered(mut c: Canvas, mut lib: page.Library, p: Pen, n: u64, sfx: bool, on: Control, mut out: Vec<page.Part>) needs { native.C } fails { native.Failed } {
+    if c.toned != .Some(p.color) {
+        c.numbers = Map.new()
+        c.toned = .Some(p.color)
+    }
+    let key = n * 2 + if sfx { 1 } else { 0 }
+    let ink = if sfx { p.color } else { WHITE }
+    let set = c.numbers.get_cloned(key) ?? {
+        let .Some(made) = labelled(mut lib, "$n", NUMBER, 600, ink)? else { return }
+        let _ = c.numbers.replace(key, made.clone())
+        made
+    }
+    let at = p.map.map(on.corners()[0])
+    let (high, text) = (PILL * p.scale, set.bounds)
+    let wide = ((text.width() + 8.0) * p.scale).max(high)
+    // A stroke as long as the pill between its round ends draws it.
+    let half = (wide - high) * 0.5
+    let round = high * 0.5
+    let pill = geom.Path {}
+    pill.els.push(.Move(geom.Point { x: 0.0 - half, y: 0.0 - round }))
+    pill.els.push(.Line(geom.Point { x: half, y: 0.0 - round }))
+    pill.arc(geom.Point { x: half, y: 0.0 }, round, 0.0 - std.f64.PI / 2.0, std.f64.PI)
+    pill.els.push(.Line(geom.Point { x: 0.0 - half, y: round }))
+    pill.arc(geom.Point { x: 0.0 - half, y: 0.0 }, round, std.f64.PI / 2.0, std.f64.PI)
+    pill.els.push(.Close)
+    out.push(.Line { path: pill, map: scene.Projection.of(geom.Affine.translate(at.x, at.y)), key: "pill $wide $high", fill: .Some(if sfx { WHITE } else { p.color }), stroke: if sfx { .Some((p.scale, p.color)) } else { .None }, dash: .None })
+    let mid = text.center()
+    out.push(.Text { set, map: scene.Projection.of(geom.Affine.translate(at.x, at.y).after(geom.Affine.scale(p.scale, p.scale)).after(geom.Affine.translate(0.0 - mid.x, 0.0 - mid.y))), key: scene.Hash.of("number $n ${std.json.encode(ink)}") })
+    if on.overflows { p.overflow_at(geom.Point { x: at.x + wide * 0.5 + (2.0 + OVERFLOW * 0.5) * p.scale, y: at.y }, mut out) }
 }
 
 /// The text as typed, over its selection.

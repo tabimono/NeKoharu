@@ -1,0 +1,310 @@
+/// Every page's texts in page order, each page's in reading order, as Clip Studio Paint EX's Story Editor shows a work's text: a
+/// block's source and translation, and a text layer's text, the hidden ones left out, each numbered as the canvas numbers it while
+/// Story shows. Editing a field edits its layer; focusing it selects the layer, showing its page first.
+namespace app
+
+@derive(Copy, Eq) enum Panel { Layers, Story }
+
+/// A text of the project: its page's place and id, its number there, its layer, and what it says. A text layer has no source.
+struct Plain { page: u64, on: scene.Id, number: u64, layer: scene.Id, block: bool, source: str, words: str, sfx: bool, locked: bool, kind: str }
+
+/// A text in the list: its place among them all, its boxes' among the boxes, and where it is under its page's top.
+struct ToldText { at: u64, source: Option<u64>, words: u64, top: f32, tall: f32 }
+struct ToldPage { id: scene.Id, top: f32, tall: f32, texts: Vec<ToldText> }
+
+enum ToldMsg {
+    /// Typing paused, unless it went on since.
+    Settle(u64)
+    Page(u64)
+    /// The menu of what to do with a text, at a point of the window.
+    More(Option<(f32, f32, scene.Id)>)
+    Run { id: scene.Id, stage: pipeline.Stage }
+    Remove(scene.Id)
+}
+
+fn told_in() -> ui.Id { ui.key("root").child("editor").child("middle").child("side").child("in") }
+
+fn State.to_panel(mut s: State, panel: Panel) {
+    if s.panel == panel { return }
+    s.panel = panel
+    s.unfocus()
+    // What it shows first is the page's and the selection's.
+    s.followed = []
+    s.told_page = .None
+    s.laid = .None
+}
+
+/// The op that rewords a block's source, as reading it would have.
+fn sourced(id: scene.Id, text: str) -> scene.Op {
+    let own: str = std.json.encode(text)
+    .UpdateLayer { layer: id.text(), patch: scene.value_of("{\"source\":{\"content\":$own}}") }
+}
+
+/// Keeps what was typed in a box of the list, as one step.
+fn State.write_text(mut s: State) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error } {
+    let .Some(place) = std.mem.replace(mut s.unwritten, .None) else { return }
+    let .Some(i) = s.box_of(place) else { return }
+    let text = s.areas[i].text.clone()
+    let (id, source): (scene.Id, bool) = match place { .Source(id) => (id, true), .Words(id) => (id, false), _ => return }
+    let .Some(on) = s.open[0].session.project.page_of(id) else { return }
+    let was = ""
+    if s.open[0].session.project.page(on) is .Some(page) && page.layer(id) is .Some(layer) {
+        if source { if layer.content is .Block(b) { was = b.view().source.content.text() } } else if layer.lettering() is .Some(own) { was = own.content.text() }
+    }
+    if text == was { return }
+    s.edits(if source { "set_source_text" } else { "set_text" }, [if source { sourced(id, text) } else { scene.Op.SetText { layer: id.text(), text } }], [])?
+    s.stale(on)
+}
+
+/// Reads the project's texts again once it changed, their boxes kept while they're typed into.
+priv fn State.tell(mut s: State) {
+    let now = (s.open[0].session.path.clone(), s.open[0].session.revision)
+    if s.told_of is .Some(was) && was == now { return }
+    s.told_of = .Some(now)
+    s.laid = .None
+    s.plain = []
+    let order = s.open[0].session.project.order.clone()
+    for n in 0..order.len() {
+        let .Some(page) = s.open[0].session.project.page(order[n]) else { continue }
+        let number: u64 = 0
+        for (id, sfx) in page.story() {
+            let .Some(layer) = page.layer(id) else { continue }
+            number += 1
+            let (block, source, kind) = (layer.content is .Block(_), "", "")
+            let words = if layer.lettering() is .Some(own) { own.content.text() } else { "" }
+            if layer.content is .Block(b) {
+                source = b.view().source.content.text()
+                if sfx { kind = s.words.t("story.sfx") }
+                // Its kernel when it isn't antique, the common case, so a wrong guess stands out.
+                if layer.lettering() is .Some(own) && own.style.kernel is .Some(k) && k != .Antique { kind = "$kind${if kind == "" { "" } else { " · " }}${s.words.t("styles.kernels.${k.name()}")}" }
+            }
+            s.plain.push(Plain { page: n, on: order[n], number, layer: id, block, source, words, sfx, locked: page.locked_at(id) is .Some(_), kind })
+        }
+    }
+    let old: Map<Place, u64> = Map.new()
+    for i in 0..s.areas.len() { let _ = old.replace(s.areas[i].place, i) }
+    let next: Vec<Area> = []
+    for place in [Place.Find, Place.Replacement] { if old.get_cloned(place) is .Some(i) { next.push(s.areas[i].clone()) } }
+    for p in s.plain {
+        for source in [true, false] {
+            if source && !p.block { continue }
+            let place: Place = if source { .Source(p.layer) } else { .Words(p.layer) }
+            let text = if source { p.source.clone() } else { p.words.clone() }
+            let own = if old.get_cloned(place) is .Some(i) { s.areas[i].clone() } else { Area { place, text: text.clone() } }
+            if own.text != text && s.unwritten != .Some(place) { own = Area { place, text, focused: own.focused, at: own.at } }
+            next.push(own)
+        }
+    }
+    s.areas = next
+}
+
+const EDGE_TOLD: f32 = 4.0
+/// Sets the list's texts, and what Find found, where they go, and answers what's to be shown of them.
+fn State.lay_told(mut s: State, host: u64) needs { ui.WindowHost, native.C } {
+    if s.open.len() == 0 || s.panel is .Layers || s.settings_at is .Some(_) { return }
+    s.tell()
+    if s.laid != .Some(s.room.side) {
+        s.laid = .Some(s.room.side)
+        // Replace's box takes what its buttons leave.
+        let acts = [18.0 + breadth(host, s.words.t(key), 11.0) for key in ["find.replace", "find.all"]]
+        s.replace_one = acts[0]
+        s.replace_all = acts[1]
+        s.replace_wide = s.room.side - 47.0 - acts[0] - acts[1]
+        let wide = s.room.side - 41.0
+        for i in 0..s.areas.len() {
+            let width = match s.areas[i].place { .Find => s.room.side - 118.0, .Replacement => s.replace_wide, _ => wide }
+            s.areas[i].lay(host, width)
+        }
+        s.told = []
+        let (at, top): (u64, f32) = (0, 0.0)
+        // The boxes follow the texts, after Find's own.
+        let next: u64 = if s.box_of(.Find) is .Some(_) { 2 } else { 0 }
+        for id in s.open[0].session.project.order {
+            let page = ToldPage { id, top, tall: 24.0, texts: [] }
+            while at < s.plain.len() && s.plain[at].on == id {
+                let p: view Plain = s.plain[at]
+                let own = ToldText { at, source: if p.block { .Some(next) } else { .None }, words: if p.block { next + 1 } else { next }, top: page.tall + 4.0, tall: 0.0 }
+                next = own.words + 1
+                let fields = s.areas[own.words].height() + if own.source is .Some(i) { s.areas[i].height() + 4.0 } else { 0.0 } + if p.kind != "" { 16.0 } else { 0.0 }
+                own.tall = fields.max(if p.block { 64.0 } else { 40.0 }) + 8.0
+                page.tall += own.tall + 4.0
+                page.texts.push(own)
+                at += 1
+            }
+            if page.texts.len() == 0 { page.tall += 20.0 }
+            page.tall += 12.0
+            top += page.tall
+            s.told.push(page)
+        }
+        s.seek(host, s.room.side - 47.0)
+    }
+    let typing = if s.area() is .Some(i) { s.areas[i].place is .Source(_) || s.areas[i].place is .Words(_) } else { false }
+    let room = (s.rows_tall() - s.find_tall()).max(40.0)
+    // The page the canvas shows, when that changes, unless the change came from the list itself.
+    if s.open[0].page != s.told_page {
+        s.told_page = s.open[0].page
+        for p in s.told { if s.told_page == .Some(p.id) && !typing { s.reveals.push(Reveal { id: told_in().child("told"), top: p.top, bottom: p.top + 1e5, room }) } }
+    }
+    if s.reach is .Some(id) {
+        s.reach = .None
+        for p in s.told { for x in p.texts { if s.plain[x.at].layer == id && !typing { s.reveals.push(Reveal { id: told_in().child("told"), top: p.top + x.top, bottom: p.top + x.top + x.tall + 2.0 * EDGE_TOLD, room }) } } }
+        for hit in s.hits { if hit.heading is .None && s.plain[hit.at].layer == id { s.reveals.push(Reveal { id: told_in().child("found"), top: hit.top, bottom: hit.top + hit.tall + 2.0 * EDGE_TOLD, room }) } }
+    }
+}
+
+/// The canvas points out the text whose entry the pointer is on.
+fn State.point_text(mut s: State, mut w: ui.Scene<Msg>) {
+    if s.open.len() == 0 { return }
+    s.open[0].canvas.told = s.panel is .Story
+    let on: Option<scene.Id> = .None
+    if s.panel is .Story && s.settings_at is .None {
+        let searching = s.search.open && s.search.find != ""
+        for p in s.told {
+            if s.open[0].page != .Some(p.id) || searching { continue }
+            for x in p.texts { if w.draft.hover_within(told_in().child("told").child(p.id.text()).child(s.plain[x.at].layer.text())) { on = .Some(s.plain[x.at].layer) } }
+        }
+        if searching { for i in 0..s.hits.len() { if s.hits[i].heading is .None && w.draft.hover_within(told_in().child("found").index(i)) { on = .Some(s.plain[s.hits[i].at].layer) } } }
+    }
+    s.open[0].canvas.pointed = on
+}
+
+/// A text's box took the keys: its layer is selected, its page shown first.
+fn State.enter_text(mut s: State, id: scene.Id, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error } {
+    s.finish()?
+    for p in s.plain.clone() { if p.layer == id && s.open[0].page != .Some(p.on) {
+        s.choose(p.page, false, false)
+        s.told_page = s.open[0].page
+    } }
+    if !s.open[0].canvas.selection.contains(id) { s.open[0].canvas.select([id]) }
+}
+
+fn State.on_told(mut s: State, lanes: work.Lanes, move msg: ToldMsg, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
+    if s.open.len() == 0 { return }
+    match move msg {
+        .Settle(n) => if n == s.writes && s.unwritten is .Some(_) && !(s.area() is .Some(i) && s.areas[i].composing is .Some(_)) {
+            s.write_text()?
+            s.touched(mut c)
+        }
+        .Page(index) => {
+            s.finish()?
+            s.choose(index, false, false)
+        }
+        .More(at) => s.told_menu = at
+        .Run { id, stage } => {
+            s.told_menu = .None
+            s.start(lanes, .Blocks([id]), [stage])?
+        }
+        // As Layers deletes a layer: Undo brings it back, so nothing asks first.
+        .Remove(id) => {
+            s.told_menu = .None
+            s.finish()?
+            s.alter("delete_layers", [scene.Op.RemoveLayer { layer: id.text() }], mut c)?
+        }
+    }
+}
+
+fn State.story(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    if s.open[0].session.project.order.len() == 0 { return note(mut v, t, s.words.t("inspector.selectPage")) }
+    if s.search.open {
+        s.find_panel(mut v)
+        if s.search.find != "" { return s.results(mut v) }
+    }
+    let (from, to) = (s.told_top - 200.0, s.told_top + s.rows_tall() + 200.0)
+    v.scroll("told", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(EDGE_TOLD) }) { mut v =>
+        let (above, below): (f32, f32) = (0.0, 0.0)
+        for p in s.told {
+            if p.top + p.tall < from { above += p.tall }
+            if p.top > to { below += p.tall }
+        }
+        v.spacer("above", .Fill, .Fixed { pt: above })
+        for n in 0..s.told.len() { if s.told[n].top + s.told[n].tall >= from && s.told[n].top <= to { s.told_page(mut v, n) } }
+        v.spacer("below", .Fill, .Fixed { pt: below })
+    }
+}
+
+/// A page's heading, which shows the page, and its texts.
+priv fn State.told_page(s: State, mut v: ui.View<Msg>, n: u64) {
+    let t = s.theme
+    let p: view ToldPage = s.told[n]
+    let shown = s.open[0].page == .Some(p.id)
+    v.col(p.id.text(), ui.Box { w: .Fill, h: .Fixed { pt: p.tall }, gap: 4.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, pad: ui.Insets { top: 4.0 } }) { mut v =>
+            v.row("name", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.thin(t.primary, 0.1)) }) }) { mut v =>
+                if !shown { v.on_click(.Told(.Page(n))) }
+                v.text("text", s.words.with("navigator.pageNumber", "number", "${n + 1}"), ink(mut v, if shown { t.primary } else { t.muted }, semibold(10.0)))
+            }
+        }
+        for x in p.texts { s.told_text(mut v, x) }
+        if p.texts.len() == 0 { v.row("none", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => v.text("text", s.words.t("story.noText"), ink(mut v, t.muted, font(10.0))) } }
+    }
+}
+
+/// A text's place in reading order, as a badge: filled for dialogue, outlined for a sound effect, as the canvas draws it.
+fn reading_number(mut v: ui.View<Msg>, t: Theme, n: u64, sfx: bool) {
+    let text = "$n"
+    let wide = (v.measure_text(text, semibold(9.0)) + 10.0).max(16.0)
+    v.row("number", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(t.primary), bg: .Some(if sfx { t.canvas } else { t.primary }) }) }) { mut v => v.text("text", text, ink(mut v, if sfx { t.primary } else { t.on_primary }, semibold(9.0))) }
+}
+
+/// A text's number and its boxes, highlighted while its layer, or one of a block's parts, is selected. Under its number, while the
+/// pointer is on it or it's selected, a block shows a button that translates it alone, and every text a menu.
+priv fn State.told_text(s: State, mut v: ui.View<Msg>, x: ToldText) {
+    let t = s.theme
+    let p: view Plain = s.plain[x.at]
+    let picks: view Vec<scene.Id> = s.open[0].canvas.selection
+    let picked = picks.contains(p.layer)
+    if p.block && !picked && picks.len() > 0 && s.open[0].page == .Some(p.on) && s.on_page() is .Some(on) && on.layer(p.layer) is .Some(l) && l.content is .Block(b) { picked = picks.contains(b.view().cleanup.head.id) || picks.contains(b.view().mask.head.id) }
+    let key = p.layer.text()
+    let over = picked || v.hover_within(v.scope_id().child(key)) || s.told_menu is .Some((_, _, id)) && id == p.layer
+    let name = (if p.words != "" { p.words.clone() } else { p.source.clone() }).replace("\n", " ")
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: x.tall }, gap: 4.0, pad: ui.Insets.all(4.0), style: v.style(ui.Style { radius: 6.0, bg: if picked { .Some(t.accent) } else { .None } }) }) { mut v =>
+        v.col("side", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
+            reading_number(mut v, t, p.number, p.sfx)
+            if over && p.block {
+                let label = s.words.with("story.translate", "name", p.source.replace("\n", " "))
+                v.stack("translate", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, pad: ui.Insets.all(4.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(t.thin(t.primary, 0.15)), hover_bg: .Some(t.thin(t.primary, 0.25)), border_w: 1.0, border: .Some(t.thin(t.primary, 0.2)), opacity: if p.locked { 0.5 } else { 1.0 } }) }) { mut v =>
+                    if !p.locked { v.on_click(.Told(.Run { id: p.layer, stage: .Translate })) }
+                    v.describe(if p.locked { ui.DISABLED } else { 0 }, label)
+                    icon(mut v, "icon", .Languages, 12.0, t.on_accent)
+                }
+            }
+            if over {
+                v.stack("more", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, pad: ui.Insets.all(4.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(t.canvas), hover_bg: .Some(t.hover()), border_w: 1.0, border: .Some(t.border) }) }) { mut v => icon(mut v, "icon", .MoreHorizontal, 12.0, t.muted) }
+                v.on_input { move e => if e.kind is .Down { button, .. } && button is .Left { .Send(.Told(.More(.Some((e.rect.x, e.rect.y + e.rect.h + 4.0, p.layer))))) } else { .Pass } }
+                v.describe(0, s.words.with("navigator.actionsFor", "page", name))
+            }
+        }
+        v.col("boxes", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            if p.kind != "" { v.row("kind", ui.Box { w: .Fill, h: .Fixed { pt: 12.0 }, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v => v.text("text", p.kind.upper(), ink(mut v, t.muted, medium(8.0))) } }
+            let wide = s.room.side - 41.0
+            if x.source is .Some(i) { s.boxed(mut v, "source", i, s.words.t("inspector.source"), wide, t.muted, t.input, 6.0, !p.locked) }
+            s.boxed(mut v, "words", x.words, s.words.t(if p.block { "inspector.translation" } else { "inspector.text" }), wide, t.fg, if p.block { t.thin(t.primary, 0.25) } else { t.input }, 6.0, !p.locked)
+        }
+    }
+}
+
+/// What can be done with a text: a block read or cleaned up alone, and any deleted.
+fn State.text_menu(s: State, mut v: ui.View<Msg>, x: f32, y: f32, id: scene.Id) {
+    let t = s.theme
+    let (block, locked) = (false, false)
+    for p in s.plain { if p.layer == id { 
+        block = p.block
+        locked = p.locked
+    } }
+    let tall = if block { 90.0f32 } else { 34.0 }
+    v.stack("text-menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Told(.More(.None)))
+        v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Told(.More(.None)))
+        v.decorative()
+        v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y.min(v.vp().h - tall - 8.0) } }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: 130.0 }, style: floating(mut v, t, 2.0) }) { mut v =>
+                v.col("in", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { opacity: if locked { 0.5 } else { 1.0 } }) }) { mut v =>
+                    if block { for stage in [pipeline.Stage.Recognize, pipeline.Stage.Inpaint] { entry(mut v, t, stage.name(), s.words.t("phase.${stage.name()}"), t.fg, if locked { .Told(.More(.None)) } else { .Told(.Run { id, stage }) }) } }
+                    entry(mut v, t, "delete", s.words.t("navigator.delete"), t.danger, if locked { .Told(.More(.None)) } else { .Told(.Remove(id)) })
+                }
+            }
+        }
+    }
+}

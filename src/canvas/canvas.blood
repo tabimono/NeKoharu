@@ -30,6 +30,8 @@ pub struct Canvas {
     pub view: View = View {}
     /// One once the page is built.
     pub frame: Vec<page.Frame> = []
+    /// The page it's of.
+    shown: Option<scene.Id> = .None
     pub controls: Vec<Control> = []
     /// The panels', the balloons' and the masks' outlines on the page, hidden ones' too, which Layers can still select; and the
     /// blocks' clean-ups, and their masks with the clean-up each one shows.
@@ -42,6 +44,14 @@ pub struct Canvas {
     shapes: Vec<Shape> = []
     anchors: Vec<u64> = []
     anchored: Option<scene.Id> = .None
+    /// The page's texts in reading order, each with whether it's a sound effect; whether they show their frames and their numbers,
+    /// and the one pointed out.
+    texts: Vec<(scene.Id, bool)> = []
+    pub told: bool = false
+    pub pointed: Option<scene.Id> = .None
+    numbers: Map<u64, page.Layout> = Map.new()
+    /// The colour a sound effect's is laid out in.
+    toned: Option<scene.Rgba> = .None
     /// One while a text is typed into, and the tool a double click left for that, picked again once it ends.
     pub typing: Vec<Typing> = []
     pub back: Option<Tool> = .None
@@ -72,7 +82,9 @@ pub fn Canvas.new(size: Option<scene.Size>) -> Canvas {
 pub fn Canvas.show(mut c: Canvas, r: page.Renderer, move frame: page.Frame, on: scene.Page) {
     // The project changed under a gesture, which would write over that change.
     if c.frame.len() > 0 && !(c.gesture is .Pan { .. } | .Turn { .. } | .Type) { c.gesture = .None }
-    if c.frame.len() == 0 || c.frame[0].page != frame.page {
+    // The frame may be gone, drawn again, while its page stays.
+    if c.shown != .Some(frame.page) {
+        c.shown = .Some(frame.page)
         c.selection.clear()
         c.hover = .None
         c.source = .None
@@ -82,6 +94,7 @@ pub fn Canvas.show(mut c: Canvas, r: page.Renderer, move frame: page.Frame, on: 
     c.outlines.clear()
     c.pieces.clear()
     c.parted(on.layers)
+    c.texts = on.story()
     c.shapes.clear()
     for x in c.controls { if !x.locked && on.layer(x.layer) is .Some(layer) && Shape.of(layer) is .Some(shape) { c.shapes.push(shape) } }
     if c.view.page != on.size { c.view.show(on.size) }

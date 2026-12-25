@@ -134,9 +134,11 @@ fn State.on_tools(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
         _ => ()
     }
 }
-/// Says why a press did nothing, for a while.
-fn State.notify(mut s: State, n: canvas.Notice, mut c: ui.Cmds<Msg>) {
-    s.notice = .Some(match n { .EraserNeedsRaster => s.words.t("canvas.notice.eraser_needs_raster"), .CloneNeedsSource => s.words.with("canvas.notice.clone_needs_source", "alt", "Alt") })
+/// Says why a press did nothing.
+fn State.notify(mut s: State, n: canvas.Notice, mut c: ui.Cmds<Msg>) { s.say(match n { .EraserNeedsRaster => s.words.t("canvas.notice.eraser_needs_raster"), .CloneNeedsSource => s.words.with("canvas.notice.clone_needs_source", "alt", "Alt") }, mut c) }
+/// Shows `text` in the window's corner for a while.
+fn State.say(mut s: State, text: str, mut c: ui.Cmds<Msg>) {
+    s.notice = .Some(text.clone())
     s.notices += 1
     c.after(std.time.millis(5000), .Noticed(s.notices))
 }

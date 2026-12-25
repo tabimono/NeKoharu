@@ -121,6 +121,7 @@ priv fn State.place_ime(mut s: State, mut sh: ui.Window) needs { ui.WindowHost }
         let (r, k, left, top) = (s.open[0].canvas.view.to_output().map_rect(box), s.room.scale, s.room.rail.to_f64(), (s.room.top + s.room.bar).to_f64())
         at = .Some(geom.Rect { x0: left + r.x0 / k, y0: top + r.y0 / k, x1: left + r.x1 / k, y1: top + r.y1 / k })
     }
+    if s.area() is .Some(i) { at = .Some(s.areas[i].caret_box()) }
     s.tell_ime(mut sh, at)
 }
 /// Tells the input method the caret's place in the window, once it changed.

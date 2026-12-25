@@ -196,6 +196,24 @@ pub fn Page.bottom_raster(p: Page) -> Option<Id> {
     let l = p.layers[0]
     if l.content is .Raster(_) && l.head.visible && !l.head.locked && l.head.opacity == 1.0 && l.head.blend == .Normal && l.children.len() == 0 { .Some(l.head.id) } else { .None }
 }
+/// What the page says: its visible texts and blocks, those inside others among them, in reading order, each with whether it's a
+/// sound effect.
+pub fn Page.story(p: Page) -> Vec<(Id, bool)> {
+    let out: Vec<(Id, bool)> = []
+    texts_in(p.layers, mut out)
+    out
+}
+priv fn texts_in(layers: Vec<Layer>, mut out: Vec<(Id, bool)>) {
+    for layer in layers {
+        if !layer.head.visible { continue }
+        match layer.content {
+            .Text(_) => out.push((layer.head.id, false))
+            .Block(b) => out.push((layer.head.id, b.view().role is .Sfx))
+            _ => ()
+        }
+        texts_in(layer.children, mut out)
+    }
+}
 /// The page's blocks, in reading order.
 pub fn Page.blocks(p: Page) -> Vec<(Id, Block)> {
     let out: Vec<(Id, Block)> = []

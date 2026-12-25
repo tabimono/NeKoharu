@@ -8,9 +8,12 @@ fn editor(s: State, mut v: ui.View<Msg>) needs { native.C } {
     let o: view Project = s.open[0]
     v.key(.Hotkey { id: ui.DROPPED }, ui.Mods {}, .Dropped)
     // What's open over the editor keeps the keys.
-    if s.menu is .None && s.choice is .None && s.importing_at is .None && s.actions is .None && s.layer_menu is .None && s.card is .None && s.picking is .None && s.doomed_pages.len() == 0 {
-        for (own, act) in [(Shortcut.Undo, Act.Undo), (Shortcut.Redo, Act.Redo), (Shortcut.SelectAll, Act.SelectAll), (Shortcut.Fit, Act.Fit), (Shortcut.ActualSize, Act.ActualSize), (Shortcut.ZoomIn, Act.ZoomIn), (Shortcut.ZoomOut, Act.ZoomOut), (Shortcut.Rulers, Act.Rulers), (Shortcut.Grid, Act.Grid), (Shortcut.Snap, Act.Snap), (Shortcut.Deselect, Act.Deselect)] { s.bind(mut v, own, .Act(act)) }
-        if o.canvas.typing.len() == 0 {
+    if s.menu is .None && s.choice is .None && s.importing_at is .None && s.actions is .None && s.layer_menu is .None && s.told_menu is .None && s.scope_at is .None && s.card is .None && s.picking is .None && s.doomed_pages.len() == 0 {
+        for (own, act) in [(Shortcut.Find, Act.Find), (Shortcut.Fit, Act.Fit), (Shortcut.ActualSize, Act.ActualSize), (Shortcut.ZoomIn, Act.ZoomIn), (Shortcut.ZoomOut, Act.ZoomOut), (Shortcut.Rulers, Act.Rulers), (Shortcut.Grid, Act.Grid), (Shortcut.Snap, Act.Snap), (Shortcut.Deselect, Act.Deselect)] { s.bind(mut v, own, .Act(act)) }
+        s.bind(mut v, .Layers, .Show(if s.panel is .Layers { .Story } else { .Layers }))
+        // What's typed into keeps its keys.
+        if o.canvas.typing.len() == 0 && s.area() is .None {
+            for (own, act) in [(Shortcut.Undo, Act.Undo), (Shortcut.Redo, Act.Redo), (Shortcut.SelectAll, Act.SelectAll)] { s.bind(mut v, own, .Act(act)) }
             s.bind(mut v, .Paste, .Act(.Paste))
             if s.comparing is .None { s.bind(mut v, .Original, .Act(.Original)) }
             if o.canvas.selection.len() > 0 {
@@ -44,6 +47,8 @@ fn editor(s: State, mut v: ui.View<Msg>) needs { native.C } {
     if s.tip is .Some(tip) { s.tip_card(mut v, tip) }
     if s.notice is .Some(text) { s.notice_card(mut v, text) }
     if s.layer_menu is .Some((x, y, can)) { s.layers_menu(mut v, x, y, can) }
+    if s.told_menu is .Some((x, y, id)) { s.text_menu(mut v, x, y, id) }
+    if s.scope_at is .Some(at) { s.scope_menu(mut v, at) }
     if s.grab is .Some(g) && g.moved { s.carried(mut v, g) }
     if s.importing_at is .Some((x, y)) { s.import_menu(mut v, x, y) }
     if s.actions is .Some((x, y, pages)) { s.page_menu(mut v, x, y, pages) }
@@ -92,7 +97,7 @@ fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
     let grid = s.chosen.canvas.grid
     let entries: Vec<(str, str, Act, bool)> = match menu {
         .File | .Import => [("menu.useDefaultStyles", "", .UseStyles, true), ("menu.saveDefaultStyles", "", .SaveStyles, true), ("menu.closeProject", "", .CloseProject, true)]
-        .Edit => [("menu.undo", s.shortcut(.Undo), .Undo, back), ("menu.redo", s.shortcut(.Redo), .Redo, on), ("menu.paste", s.shortcut(.Paste), .Paste, !s.importing()), ("menu.selectAllLayers", s.shortcut(.SelectAll), .SelectAll, true), ("menu.delete", s.shortcut(.Delete), .Delete, o.canvas.selection.len() > 0), ("menu.unloadModels", "", .Unload, true)]
+        .Edit => [("menu.undo", s.shortcut(.Undo), .Undo, back), ("menu.redo", s.shortcut(.Redo), .Redo, on), ("menu.paste", s.shortcut(.Paste), .Paste, !s.importing()), ("menu.selectAllLayers", s.shortcut(.SelectAll), .SelectAll, true), ("menu.find", s.shortcut(.Find), .Find, true), ("menu.delete", s.shortcut(.Delete), .Delete, o.canvas.selection.len() > 0), ("menu.unloadModels", "", .Unload, true)]
         .View => [("menu.zoomIn", s.shortcut(.ZoomIn), .ZoomIn, true), ("menu.zoomOut", s.shortcut(.ZoomOut), .ZoomOut, true), ("menu.fit", s.shortcut(.Fit), .Fit, true), ("menu.actualSize", s.shortcut(.ActualSize), .ActualSize, true), ("menu.original", s.shortcut(.Original), .Original, true), ("menu.rulers", s.shortcut(.Rulers), .Rulers, true), ("menu.grid", s.shortcut(.Grid), .Grid, true), ("menu.snapToGrid", s.shortcut(.Snap), .Snap, grid.shown), ("menu.history", "", .History, true)]
     }
     v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>

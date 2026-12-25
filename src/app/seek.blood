@@ -1,0 +1,423 @@
+/// Find and Replace over every page's texts, as Clip Studio Paint's Story Editor searches a work, what it finds listed in place of
+/// Story's list. It counts texts, not each time one says it.
+namespace app
+
+/// Which of a text it looks in: a block's original, what's drawn, or both.
+@derive(Copy, Eq) enum Within { Both, Source, Lettering }
+const WITHIN: [(Within, str); 3] = [(Within.Both, "find.both"), (Within.Source, "inspector.source"), (Within.Lettering, "inspector.translation")]
+
+/// What it looks for, and in which texts, kept while the app runs, as Photoshop keeps its last search.
+struct Search {
+    open: bool = false
+    find: str = ""
+    /// Whether Replace shows, its replacement previewed in what's found.
+    replacing: bool = false
+    replacement: str = ""
+    within: Within = .Both
+    /// The whole project, not only the page shown.
+    everywhere: bool = true
+    case: bool = false
+    word: bool = false
+}
+enum SeekMsg {
+    Open
+    Close
+    Replacing
+    Case
+    Word
+    Step(bool)
+    /// The text at this place among them all.
+    Go(u64)
+    /// Rewords the text it's at, or every one found.
+    Reword(bool)
+    Within(Within)
+    Everywhere(bool)
+    Scope(Option<ui.Rect>)
+}
+
+/// A page's heading, or a text found, as its texts are set, each piece with what it is.
+struct Hit { heading: Option<(u64, u64)> = .None, at: u64 = 0, parts: Vec<(bool, Area, Vec<(scene.Range, Piece)>)> = [], top: f32, tall: f32 }
+@derive(Copy, Eq) enum Piece { Plain, Found, Gone, Came }
+
+/// A text's characters, each with where it starts, folded unless case matters.
+priv fn folded(text: str, case: bool) -> Vec<(u64, u32)> {
+    let out: Vec<(u64, u32)> = []
+    let at: u64 = 0
+    for char in text.chars() {
+        let c: u32 = char
+        let own = c
+        if !case {
+            if c < 128 { if c >= 'A' && c <= 'Z' { own = c + 32 } } else {
+                let one = ""
+                std.text.push_char(mut one, std.text.Char(c))
+                for l in one.lower().chars() {
+                    let low: u32 = l
+                    own = low
+                    break
+                }
+            }
+        }
+        out.push((at, own))
+        at += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+    }
+    out
+}
+/// A letter, its accents, a digit, or an underscore, of any script.
+priv fn wordy(c: u32) -> bool needs { native.C } { c == '_' || c >= 0x300 && c < 0x370 || native.is_letter_or_number(c) || std.text.is_alphabetic(std.text.Char(c)) }
+
+/// Where `text` says what's looked for, a line break matching either kind.
+fn Search.hits(s: Search, text: str) -> Vec<scene.Range> needs { native.C } {
+    let out: Vec<scene.Range> = []
+    let needle = folded(s.find.replace("\r\n", "\n"), s.case)
+    let own = folded(text, s.case)
+    if needle.len() == 0 { return out }
+    let i: u64 = 0
+    while i < own.len() {
+        let (j, k) = (i, 0u64)
+        while k < needle.len() && j < own.len() {
+            if needle[k].1 == '\n' && own[j].1 == '\r' && j + 1 < own.len() && own[j + 1].1 == '\n' { j += 1 }
+            if own[j].1 != needle[k].1 { break }
+            j += 1
+            k += 1
+        }
+        let whole = k == needle.len()
+        if whole && s.word && (i > 0 && wordy(own[i - 1].1) || j < own.len() && wordy(own[j].1)) { whole = false }
+        if whole {
+            out.push(scene.Range { from: own[i].0, to: if j < own.len() { own[j].0 } else { text.len() } })
+            i = j
+        } else { i += 1 }
+    }
+    out
+}
+/// The parts of a text it finds something in: its source first.
+priv fn Search.parts(s: Search, p: Plain) -> Vec<bool> needs { native.C } {
+    let out: Vec<bool> = []
+    if s.within != .Lettering && p.block && s.hits(p.source).len() > 0 { out.push(true) }
+    if s.within != .Source && s.hits(p.words).len() > 0 { out.push(false) }
+    out
+}
+priv fn Search.reworded(s: Search, text: str) -> str needs { native.C } {
+    let (out, from) = ("", 0u64)
+    for r in s.hits(text) {
+        out = "$out${text[from..r.from]}${s.replacement}"
+        from = r.to
+    }
+    "$out${text[from..]}"
+}
+
+/// Finds again, and sets what's found `width` points wide.
+fn State.seek(mut s: State, host: u64, width: f32) needs { ui.WindowHost, native.C } {
+    s.found = []
+    s.hits = []
+    if !s.search.open || s.search.find == "" { return }
+    let shown = s.open[0].page
+    let top: f32 = 0.0
+    let (page, head): (Option<u64>, u64) = (.None, 0)
+    for i in 0..s.plain.len() {
+        let p = s.plain[i].clone()
+        if !s.search.everywhere && shown != .Some(p.on) { continue }
+        let parts = s.search.parts(p)
+        if parts.len() == 0 { continue }
+        s.found.push(i)
+        if page != .Some(p.page) {
+            head = s.hits.len()
+            s.hits.push(Hit { heading: .Some((p.page + 1, 0)), top, tall: 27.0 })
+            top += 27.0
+            page = .Some(p.page)
+        }
+        if s.hits[head].heading is .Some((n, count)) { s.hits[head].heading = .Some((n, count + 1)) }
+        let hit = Hit { at: i, top, tall: 8.0 }
+        let high: f32 = 0.0
+        for source in parts {
+            let text = if source { p.source.clone() } else { p.words.clone() }
+            let (shown, marks, from): (str, Vec<(scene.Range, Piece)>, u64) = ("", [], 0)
+            for r in s.search.hits(text) {
+                add(mut shown, mut marks, text[from..r.from].clone(), .Plain)
+                let swaps = s.search.replacing && !p.locked
+                add(mut shown, mut marks, text[r.from..r.to].clone(), if swaps { .Gone } else { .Found })
+                if swaps { add(mut shown, mut marks, s.search.replacement, .Came) }
+                from = r.to
+            }
+            add(mut shown, mut marks, text[from..].clone(), .Plain)
+            let a = Area { place: .Shown, text: shown }
+            a.lay(host, width - if p.locked { 18.0 } else { 0.0 })
+            high += a.height() + if high > 0.0 { 2.0 } else { 0.0 }
+            hit.parts.push((source, a, marks))
+        }
+        hit.tall += high.max(16.0)
+        top += hit.tall
+        s.hits.push(hit)
+    }
+}
+priv fn add(mut text: str, mut marks: Vec<(scene.Range, Piece)>, more: str, what: Piece) {
+    if more == "" { return }
+    marks.push((scene.Range { from: text.len(), to: text.len() + more.len() }, what))
+    text = "$text$more"
+}
+
+/// The text it's at among them all: the one selected.
+fn State.seek_at(s: State) -> Option<u64> {
+    for i in 0..s.plain.len() { if s.open[0].canvas.selection.contains(s.plain[i].layer) { return .Some(i) } }
+    .None
+}
+/// The text found next to the one it's at, going on around the end; with none selected, from between the page shown and the one
+/// before.
+priv fn State.beside(s: State, next: bool) -> Option<u64> {
+    if s.found.len() == 0 { return .None }
+    let (from, on): (u64, bool) = if s.seek_at() is .Some(i) { (i, true) } else {
+        let first = s.plain.len()
+        for i in 0..s.plain.len() { if first == s.plain.len() && s.open[0].page == .Some(s.plain[i].on) { first = i } }
+        (first, false)
+    }
+    if next {
+        for i in s.found { if i > from || !on && i == from { return .Some(i) } }
+        return .Some(s.found[0])
+    }
+    for n in 0..s.found.len() { if s.found[s.found.len() - 1 - n] < from { return .Some(s.found[s.found.len() - 1 - n]) } }
+    .Some(s.found[s.found.len() - 1])
+}
+/// Shows the text's page, selects it, and brings it into view.
+priv fn State.go_to(mut s: State, i: u64) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error } {
+    if i >= s.plain.len() { return }
+    let p = s.plain[i].clone()
+    s.finish()?
+    if s.open[0].page != .Some(p.on) {
+        s.choose(p.page, false, false)
+        s.build()
+    }
+    s.open[0].canvas.select([p.layer])
+    s.open[0].canvas.reveal(p.layer)
+}
+fn State.seek_on(mut s: State, next: bool, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error } { if s.beside(next) is .Some(i) { s.go_to(i)? } }
+/// Rewords the text it's at and goes to the next, or every one found in one step, leaving the locked ones.
+fn State.reword(mut s: State, all: bool, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error } {
+    s.finish()?
+    let at = s.seek_at()
+    let (texts, next): (Vec<u64>, Option<u64>) = if all { ([i for i in s.found if !s.plain[i].locked], .None) } else {
+        if !(at is .Some(i) && s.found.contains(i) && !s.plain[i].locked) { return s.seek_on(true, mut c)? }
+        ([at ?? 0], s.beside(true))
+    }
+    let ops: Vec<scene.Op> = []
+    for i in texts {
+        let p: view Plain = s.plain[i]
+        for source in s.search.parts(p) { ops.push(if source { sourced(p.layer, s.search.reworded(p.source)) } else { .SetText { layer: p.layer.text(), text: s.search.reworded(p.words) } }) }
+    }
+    s.alter("replace_text", ops, mut c)?
+    for i in texts { s.stale(s.plain[i].on) }
+    if next is .Some(i) { s.go_to(i)? }
+    if all && texts.len() > 0 {
+        let left = s.found.len() - texts.len()
+        let said = s.words.with("find.replaced", "count", "${texts.len()}")
+        s.say(if left > 0 { "$said. ${s.words.with("find.locked", "count", "$left")}" } else { said }, mut c)
+    }
+}
+
+fn State.on_seek(mut s: State, move msg: SeekMsg, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error } {
+    if s.open.len() == 0 { return }
+    match move msg {
+        // Text being typed on the canvas isn't in the project until it's committed, so it's committed first.
+        .Open => {
+            s.finish()?
+            s.to_panel(.Story)
+            s.search.open = true
+            if s.box_of(.Find) is .None {
+                s.areas.push(Area { place: .Find, text: s.search.find.clone() })
+                s.areas.push(Area { place: .Replacement, text: s.search.replacement.clone() })
+            }
+            if s.box_of(.Find) is .Some(i) { s.areas[i].select_all() }
+            c.focus(told_in().child("find").child("top").child("box").child("field"))
+        }
+        .Close => {
+            s.search.open = false
+            s.unfocus()
+            c.focus(canvas_id())
+        }
+        .Replacing => s.search.replacing = !s.search.replacing
+        .Case => s.search.case = !s.search.case
+        .Word => s.search.word = !s.search.word
+        .Step(next) => return s.seek_on(next, mut c)?
+        .Go(i) => return s.go_to(i)?
+        .Reword(all) => return s.reword(all, mut c)?
+        .Within(within) => {
+            s.search.within = within
+            s.scope_at = .None
+        }
+        .Everywhere(everywhere) => {
+            s.search.everywhere = everywhere
+            s.scope_at = .None
+        }
+        .Scope(at) => return s.scope_at = at
+    }
+    s.laid = .None
+}
+
+/// How high Find is over the list.
+fn State.find_tall(s: State) -> f32 {
+    if !s.search.open { return 0.0 }
+    let out: f32 = 41.0
+    if s.box_of(.Find) is .Some(i) { out += s.areas[i].height() }
+    if s.search.replacing && s.box_of(.Replacement) is .Some(i) { out += s.areas[i].height() + 4.0 }
+    out
+}
+
+fn State.find_panel(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let q = s.search
+    let wide = s.room.side - 1.0
+    let at = s.seek_at()
+    let current = at is .Some(i) && s.found.contains(i)
+    v.key(.Escape, ui.Mods {}, .Seek(.Close))
+    v.col("find", ui.Box { w: .Fill, h: .Fixed { pt: s.find_tall() - 1.0 }, gap: 4.0, pad: ui.Insets { left: 4.0, right: 6.0, top: 6.0, bottom: 6.0 } }) { mut v =>
+        v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            s.small(mut v, "swap", if q.replacing { .ChevronDown } else { .ChevronRight }, "find.toggleReplace", .Some(.Seek(.Replacing)))
+            v.stack("box", ui.Box { w: .Fixed { pt: wide - 10.0 - 56.0 }, h: .Hug }) { mut v =>
+                if s.box_of(.Find) is .Some(i) { s.boxed(mut v, "field", i, s.words.t("menu.find"), wide - 66.0, t.fg, t.input, 6.0, true) }
+                v.row("ways", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, justify: .End, pad: ui.Insets.xy(2.0, 0.0), style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
+                    s.matching(mut v, "case", .CaseSensitive, "find.matchCase", q.case, .Case)
+                    s.matching(mut v, "word", .WholeWord, "find.wholeWord", q.word, .Word)
+                }
+            }
+            s.small(mut v, "close", .X, "find.close", .Some(.Seek(.Close)))
+        }
+        if q.replacing {
+            let (one, all) = (s.words.t("find.replace"), s.words.t("find.all"))
+            let (a, b) = (s.replace_one, s.replace_all)
+            v.row("bottom", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 28.0 } }) { mut v =>
+                if s.box_of(.Replacement) is .Some(i) { s.boxed(mut v, "field", i, s.words.t("find.replaceWith"), s.replace_wide, t.fg, t.input, 6.0, true) }
+                s.act_button(mut v, "one", one, one, a, current && at is .Some(i) && !s.plain[i].locked, .Seek(.Reword(false)))
+                s.act_button(mut v, "all", all, s.words.t("find.replaceAll"), b, [s.plain[i].locked for i in s.found].contains(false), .Seek(.Reword(true)))
+            }
+        }
+        v.row("under", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, pad: ui.Insets { left: 28.0 } }) { mut v =>
+            let count = if q.find == "" { "" } else if s.found.len() == 0 { s.words.t("find.none") } else { "${if at is .Some(i) && (try s.found.index_of(i)) is .Ok(n) { "${n + 1}" } else { "–" }} / ${s.found.len()}" }
+            v.text("count", count, ink(mut v, t.muted, font(10.0)))
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            let scope = "${s.words.t(match q.within { .Both => "find.both", .Source => "inspector.source", .Lettering => "inspector.translation" })} · ${s.words.t(if q.everywhere { "find.allPages" } else { "find.thisPage" })}"
+            let room = wide - 10.0 - 28.0 - v.measure_text(count, font(10.0)) - 48.0 - 8.0
+            v.row("scope", ui.Box { w: .Fixed { pt: (v.measure_text(scope, font(10.0)) + 27.0).min(room) }, h: .Fixed { pt: 24.0 }, align: .Center, gap: 2.0, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+                v.text_box("name", scope, .Fill, .Fixed { pt: 13.0 }, ink(mut v, t.muted, font(10.0)))
+                icon(mut v, "more", .ChevronDown, 12.0, t.muted)
+            }
+            v.on_input { move e => if e.kind is .Down { button, .. } && button is .Left { .Send(.Seek(.Scope(.Some(e.rect)))) } else { .Pass } }
+            v.describe(0, s.words.t("find.scope"))
+            s.small(mut v, "back", .ArrowUp, "find.previous", if s.found.len() > 0 { .Some(.Seek(.Step(false))) } else { .None })
+            s.small(mut v, "on", .ArrowDown, "find.next", if s.found.len() > 0 { .Some(.Seek(.Step(true))) } else { .None })
+        }
+    }
+    rule(mut v, t, "find-line", false)
+}
+/// A button of Find's, which leaves the caret where it is.
+priv fn State.small(s: State, mut v: ui.View<Msg>, key: str, i: Icon, label: str, move msg: Option<Msg>) {
+    s.row_button(mut v, key, i, s.words.t(label), 1.0, move msg)
+    s.tipped(mut v, s.words.t(label), "", true)
+}
+/// A way of matching, on or off.
+priv fn State.matching(s: State, mut v: ui.View<Msg>, key: str, i: Icon, label: str, on: bool, msg: SeekMsg) {
+    let t = s.theme
+    v.stack(key, ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 28.0 }, pad: ui.Insets { top: 2.0 } }) { mut v =>
+        v.stack("in", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, pad: ui.Insets.all(5.0), style: v.style(ui.Style { radius: 5.0, bg: if on { .Some(t.primary) } else { .None }, hover_bg: .Some(if on { t.primary } else { t.hover() }) }) }) { mut v =>
+            v.on_click(.Seek(msg.clone()))
+            v.describe(if on { ui.CHECKED } else { 0 }, s.words.t(label))
+            icon(mut v, "icon", i, 14.0, if on { t.on_primary } else { t.muted })
+        }
+        s.tipped(mut v, s.words.t(label), "", true)
+    }
+}
+priv fn State.act_button(s: State, mut v: ui.View<Msg>, key: str, text: str, label: str, wide: f32, on: bool, move msg: Msg) {
+    let t = s.theme
+    v.row(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(t.input), hover_bg: if on { .Some(t.hover()) } else { .None }, opacity: if on { 1.0 } else { 0.5 } }) }) { mut v =>
+        if on { v.on_click(move msg) }
+        v.describe(if on { 0 } else { ui.DISABLED }, label)
+        v.text("text", text, ink(mut v, t.fg, font(11.0)))
+    }
+}
+
+/// Which texts it looks in, and on which pages.
+fn State.scope_menu(s: State, mut v: ui.View<Msg>, at: ui.Rect) {
+    let t = s.theme
+    let rows: Vec<(str, bool, SeekMsg)> = [(s.words.t(key), s.search.within == own, .Within(own)) for (own, key) in WITHIN]
+    let pages: Vec<(str, bool, SeekMsg)> = [(s.words.t("find.allPages"), s.search.everywhere, .Everywhere(true)), (s.words.t("find.thisPage"), !s.search.everywhere, .Everywhere(false))]
+    let wide: f32 = 160.0
+    for (name, _, _) in rows { wide = wide.max(v.measure_text(name, font(11.0)) + 46.0) }
+    v.stack("scope-menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Seek(.Scope(.None)))
+        v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Seek(.Scope(.None)))
+        v.decorative()
+        v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: at.x + at.w - wide, top: at.y + at.h + 4.0 } }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: wide }, style: floating(mut v, t, 4.0) }) { mut v =>
+                for (head, list) in [("find.within", rows), ("find.pages", pages)] {
+                    if head == "find.pages" { v.col("line", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 3.0) }) { mut v => rule(mut v, t, "rule", false) } }
+                    v.row(head, ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => v.text("name", s.words.t(head), ink(mut v, t.muted, font(10.0))) }
+                    for (name, on, msg) in list {
+                        v.row(name, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+                            v.on_click(.Seek(msg.clone()))
+                            v.describe(if on { ui.CHECKED } else { 0 }, name)
+                            v.text_box("name", name, .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.fg, font(11.0)))
+                            if on { icon(mut v, "on", .Check, 14.0, t.fg) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The texts found, under their pages, each with its number on the canvas and what was found in it marked, or, while Replace shows,
+/// struck out beside its replacement.
+fn State.results(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let at = s.seek_at()
+    let (from, to) = (s.found_top - 200.0, s.found_top + s.rows_tall() + 200.0)
+    let end: f32 = 0.0
+    for hit in s.hits { end = hit.top + hit.tall }
+    v.scroll("found", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(4.0) }) { mut v =>
+        let (first, last): (f32, f32) = (0.0, 0.0)
+        for hit in s.hits { if hit.top + hit.tall < from { first = hit.top + hit.tall } }
+        v.spacer("above", .Fill, .Fixed { pt: first })
+        last = first
+        for i in 0..s.hits.len() {
+            let hit: view Hit = s.hits[i]
+            if hit.top + hit.tall < from || hit.top > to { continue }
+            last = hit.top + hit.tall
+            if hit.heading is .Some((n, count)) {
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: hit.tall }, justify: .Center, pad: ui.Insets { left: 4.0, right: 4.0, top: 8.0, bottom: 4.0 } }) { mut v =>
+                    v.text_box("page", s.words.with("navigator.pageNumber", "number", "$n"), .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.muted, semibold(10.0)))
+                    v.text("count", "$count", ink(mut v, t.muted, font(10.0)))
+                }
+                continue
+            }
+            let p: view Plain = s.plain[hit.at]
+            let current = at == .Some(hit.at)
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: hit.tall }, gap: 6.0, pad: ui.Insets.all(4.0), style: v.style(ui.Style { radius: 6.0, bg: if current { .Some(t.accent) } else { .None }, hover_bg: .Some(if current { t.accent } else { t.hover() }) }) }) { mut v =>
+                v.on_click(.Seek(.Go(hit.at)))
+                reading_number(mut v, t, p.number, p.sfx)
+                v.col("parts", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    for n in 0..hit.parts.len() {
+                        let (source, a, marks): (bool, view Area, view Vec<(scene.Range, Piece)>) = (hit.parts[n].0, hit.parts[n].1, hit.parts[n].2)
+                        v.stack(if source { "source" } else { "words" }, ui.Box { w: .Fill, h: .Fixed { pt: a.height() } }) { mut v => marked(mut v, t, a, marks, if source || p.locked { t.muted } else { t.fg }, current) }
+                    }
+                }
+                if p.locked { v.col("lock", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 16.0 }, justify: .Center }) { mut v => icon(mut v, "icon", .Lock, 12.0, t.muted) } }
+            }
+        }
+        v.spacer("below", .Fill, .Fixed { pt: (end - last).max(0.0) })
+    }
+}
+priv fn marked(mut v: ui.View<Msg>, t: Theme, a: Area, marks: Vec<(scene.Range, Piece)>, color: ui.Color, current: bool) {
+    let cut = a.place.cut()
+    for i in 0..a.lines.len() {
+        let on: view Line = a.lines[i]
+        let y = i.to_f32() * cut.line
+        for m in 0..marks.len() {
+            let (r, what) = marks[m]
+            let (from, to) = (std.num.max(r.from, on.from), std.num.min(r.to, on.to))
+            if from >= to { continue }
+            let (x0, x1) = (a.across(from), if to >= on.to { on.across[on.across.len() - 1] } else { a.across(to) })
+            let strong = what is .Found && current
+            if what is .Found || what is .Came { patch(mut v, "b$i-$m", x0, y, x1 - x0, cut.line, if strong { t.primary } else { t.thin(t.primary, 0.2) }) }
+            v.row("t$i-$m", ui.Box { w: .Hug, h: .Fixed { pt: y + cut.line }, align: .Center, pad: ui.Insets { left: x0, top: y } }) { mut v => v.text("text", a.text[from..to].clone(), ink(mut v, if strong { t.on_primary } else if what is .Gone { t.muted } else { color }, font(cut.size))) }
+            if what is .Gone { patch(mut v, "g$i-$m", x0, y + cut.line / 2.0, x1 - x0, 1.0, t.primary) }
+        }
+    }
+}

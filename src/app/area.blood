@@ -1,11 +1,21 @@
-/// A box of text of several lines, typed into. The box holds what's typed; the settings take it as it changes.
+/// A box of text of several lines, typed into. The box holds what's typed; the settings, the page, or Find take it as it changes.
 namespace app
 
 /// Which text a box holds.
-@derive(Copy, Eq) enum Place { Prompt, Instructions }
+@derive(Copy, Eq, std.Hash) enum Place { Prompt, Instructions, Find, Replacement, Source(scene.Id), Words(scene.Id), Shown }
+/// How its text is set: its size and its lines' height, the space around it, and the least height a box takes.
+@derive(Copy) struct Cut { size: f32, line: f32, x: f32, y: f32, least: f32 }
+fn Place.cut(p: Place) -> Cut {
+    match p {
+        .Prompt | .Instructions => Cut { size: 12.0, line: 20.0, x: 10.0, y: 8.0, least: 112.0 }
+        .Find | .Replacement => Cut { size: 12.0, line: 18.0, x: 6.0, y: 4.0, least: 28.0 }
+        .Source(_) | .Words(_) => Cut { size: 12.0, line: 16.0, x: 6.0, y: 5.0, least: 32.0 }
+        .Shown => Cut { size: 12.0, line: 16.0, x: 0.0, y: 0.0, least: 16.0 }
+    }
+}
 
 /// A line as it's set: its text, and where each caret stop in it is across.
-priv struct Line { from: u64, to: u64, stops: Vec<u64>, across: Vec<f32> }
+struct Line { from: u64, to: u64, stops: Vec<u64>, across: Vec<f32> }
 
 struct Area {
     place: Place
@@ -30,13 +40,8 @@ struct Area {
     set: Option<(str, f32)> = .None
 }
 
-const LINE: f32 = 20.0
-priv const PAD_X: f32 = 10.0
-priv const PAD_Y: f32 = 8.0
-priv const SIZE: f32 = 12.0
-
 /// The text with what's composed in it.
-priv fn Area.shown(a: Area) -> str { if a.composing is .Some((own, _)) { "${a.text[..a.caret]}$own${a.text[a.caret..]}" } else { a.text.clone() } }
+fn Area.shown(a: Area) -> str { if a.composing is .Some((own, _)) { "${a.text[..a.caret]}$own${a.text[a.caret..]}" } else { a.text.clone() } }
 priv fn Area.shown_caret(a: Area) -> u64 { a.caret + if a.composing is .Some((_, at)) { at } else { 0 } }
 fn Area.selected(a: Area) -> scene.Range { scene.Range { from: std.num.min(a.caret, a.anchor), to: std.num.max(a.caret, a.anchor) } }
 
@@ -44,13 +49,14 @@ fn Area.selected(a: Area) -> scene.Range { scene.Range { from: std.num.min(a.car
 fn Area.lay(mut a: Area, host: u64, width: f32) needs { ui.WindowHost, native.C } {
     let text = a.shown()
     if a.set is .Some((was, wide)) && was == text && wide == width { return }
-    let room = width - 2.0 * PAD_X - 2.0
+    let cut = a.place.cut()
+    let room = width - 2.0 * cut.x - 2.0
     let breaks = (try native.boundaries(text, .Line)).ok() ?? []
     a.lines.clear()
     let from: u64 = 0
     for part in text.split("\n") {
         let end = from + part.len()
-        let whole = line(host, text, from, end)
+        let whole = line(host, text, from, end, cut.size)
         let start = from
         // The last place the line may break, and still fit but for the spaces before it.
         let fit = from
@@ -62,23 +68,29 @@ fn Area.lay(mut a: Area, host: u64, width: f32) needs { ui.WindowHost, native.C 
             let reach: f32 = 0.0
             for j in 0..i + 1 { if whole.stops[j] <= kept { reach = whole.across[j] } }
             if std.f32.abs(reach - base) > room && fit > start {
-                a.lines.push(line(host, text, start, fit))
+                a.lines.push(line(host, text, start, fit, cut.size))
                 start = fit
                 for j in 0..i + 1 { if whole.stops[j] == start { base = whole.across[j] } }
             }
             fit = at
         }
-        a.lines.push(line(host, text, start, end))
+        a.lines.push(line(host, text, start, end, cut.size))
         from = end + 1
     }
     a.set = .Some((text, width))
 }
-priv fn line(host: u64, text: str, from: u64, to: u64) -> Line needs { ui.WindowHost, native.C } {
+priv fn line(host: u64, text: str, from: u64, to: u64, size: f32) -> Line needs { ui.WindowHost, native.C } {
     let own = text[from..to].clone()
     let stops: Vec<u64> = if own == "" { [0] } else { (try native.boundaries(own, .Grapheme)).ok() ?? [0, own.len()] }
     let across: Vec<f32> = []
-    if ui.host_field_offsets(host, std.bytes.of_str(own), SIZE, ui.FACE_REGULAR.to_u64(), stops, mut across) != stops.len() { across = [i.to_f32() * SIZE * 0.55 for i in 0..stops.len()] }
+    if ui.host_field_offsets(host, std.bytes.of_str(own), size, ui.FACE_REGULAR.to_u64(), stops, mut across) != stops.len() { across = [i.to_f32() * size * 0.55 for i in 0..stops.len()] }
     Line { from, to, stops: [from + at for at in stops], across }
+}
+
+/// How wide `text` is set at `size`.
+fn breadth(host: u64, text: str, size: f32) -> f32 needs { ui.WindowHost, native.C } {
+    let own = line(host, text, 0, text.len(), size)
+    own.across[own.across.len() - 1]
 }
 
 priv fn Area.line_of(a: Area, offset: u64) -> u64 {
@@ -86,7 +98,7 @@ priv fn Area.line_of(a: Area, offset: u64) -> u64 {
     for i in 0..a.lines.len() { if a.lines[i].from <= offset { out = i } }
     out
 }
-priv fn Area.across(a: Area, offset: u64) -> f32 {
+fn Area.across(a: Area, offset: u64) -> f32 {
     if a.lines.len() == 0 { return 0.0 }
     let on: view Line = a.lines[a.line_of(offset)]
     let out: f32 = 0.0
@@ -110,21 +122,26 @@ priv fn Area.nearest(a: Area, at: u64, x: f32) -> u64 {
 }
 priv fn Area.hit(a: Area, x: f32, y: f32) -> u64 {
     if a.lines.len() == 0 { return 0 }
-    let at = std.num.min(((y - PAD_Y) / LINE).max(0.0).to_u64(), a.lines.len() - 1)
-    a.nearest(at, x - PAD_X)
+    let at = std.num.min(((y - a.place.cut().y) / a.place.cut().line).max(0.0).to_u64(), a.lines.len() - 1)
+    a.nearest(at, x - a.place.cut().x)
 }
 
-fn Area.height(a: Area) -> f32 { (std.num.max(a.lines.len(), 1).to_f32() * LINE + 2.0 * PAD_Y).max(112.0) }
+fn Area.height(a: Area) -> f32 { (std.num.max(a.lines.len(), 1).to_f32() * a.place.cut().line + 2.0 * a.place.cut().y).max(a.place.cut().least) }
 /// The caret, in the window.
 fn Area.caret_box(a: Area) -> geom.Rect {
-    let (x, y) = ((a.at.x + PAD_X + a.across(a.shown_caret())).to_f64(), (a.at.y + PAD_Y + a.line_of(a.shown_caret()).to_f32() * LINE).to_f64())
-    geom.Rect { x0: x, y0: y, x1: x + 1.0, y1: y + LINE.to_f64() }
+    let cut = a.place.cut()
+    let (x, y) = ((a.at.x + cut.x + a.across(a.shown_caret())).to_f64(), (a.at.y + cut.y + a.line_of(a.shown_caret()).to_f32() * cut.line).to_f64())
+    geom.Rect { x0: x, y0: y, x1: x + 1.0, y1: y + cut.line.to_f64() }
 }
 
 priv fn Area.place_caret(mut a: Area, offset: u64, extend: bool) {
     a.caret = offset
     if !extend { a.anchor = offset }
     a.runs = false
+}
+fn Area.select_all(mut a: Area) {
+    a.anchor = 0
+    a.place_caret(a.text.len(), true)
 }
 /// Puts `text` in place of the selection.
 fn Area.insert(mut a: Area, text: str, runs: bool) {
@@ -242,75 +259,107 @@ priv fn Area.take(mut a: Area, e: ui.InputEvent, mut pasting: bool) -> str needs
 }
 
 /// An event on the box that holds `place`.
-fn State.in_area(mut s: State, place: Place, e: ui.InputEvent, mut c: ui.Cmds<Msg>) needs { native.C } fails { native.Failed } {
-    for i in 0..s.areas.len() {
-        if s.areas[i].place != place { continue }
-        s.areas[i].at = e.rect
-        let was = (s.areas[i].text.clone(), s.areas[i].caret, s.areas[i].focused)
-        let copied = s.areas[i].take(e, mut s.pasting)?
-        if copied != "" { s.copied = .Some(copied) }
-        if (s.areas[i].text.clone(), s.areas[i].caret, s.areas[i].focused) != was && s.areas[i].focused { s.shown(mut c) }
-        if s.areas[i].text != was.0 {
-            s.wrote(i)
-            s.edited(mut c)
+fn State.in_area(mut s: State, place: Place, e: ui.InputEvent, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Clock, std.sys.Random } fails { native.Failed, scene.Error } {
+    let .Some(i) = s.box_of(place) else { return }
+    s.areas[i].at = e.rect
+    // One that went while it had the keys never lost them.
+    if e.kind is .Focus { s.unfocus() }
+    // In Find's boxes Enter acts, and breaks the line only with Ctrl.
+    if (place is .Find || place is .Replacement) && e.kind is .Key { key, .. } && key is .Enter && !e.mods.cmd { return if place is .Find { s.seek_on(!e.mods.shift, mut c)? } else { s.reword(false, mut c)? } }
+    let was = (s.areas[i].text.clone(), s.areas[i].caret, s.areas[i].focused)
+    let copied = s.areas[i].take(e, mut s.pasting)?
+    if copied != "" { s.copied = .Some(copied) }
+    if (s.areas[i].text.clone(), s.areas[i].caret, s.areas[i].focused) != was && s.areas[i].focused { s.shown(mut c) }
+    if s.areas[i].text != was.0 {
+        s.wrote(i)
+        if s.settings_at is .Some(_) { s.edited(mut c) } else {
+            s.writes += 1
+            c.after(std.time.millis(360), .Told(.Settle(s.writes)))
         }
     }
+    if e.kind is .Focus { match place { .Source(id) | .Words(id) => s.enter_text(id, mut c)?, _ => () } }
+    if e.kind is .Blur && s.unwritten == .Some(place) { s.write_text()? }
+}
+fn State.unfocus(mut s: State) { for i in 0..s.areas.len() { s.areas[i].focused = false } }
+/// The place among the boxes of the one that holds `place`.
+fn State.box_of(s: State, place: Place) -> Option<u64> {
+    for i in 0..s.areas.len() { if s.areas[i].place == place { return .Some(i) } }
+    .None
 }
 /// The box typed into.
 fn State.area(s: State) -> Option<u64> {
     for i in 0..s.areas.len() { if s.areas[i].focused { return .Some(i) } }
     .None
 }
-/// The settings take the box's text.
+/// What the box is for takes its text: the settings and Find at once, and the page once typing pauses.
 fn State.wrote(mut s: State, i: u64) {
     let text = s.areas[i].text.clone()
     match s.areas[i].place {
         .Prompt => s.pipeline.inpainter.prompt = text
         .Instructions => s.pipeline.translator.instructions = text
+        .Find => {
+            s.search.find = text
+            s.laid = .None
+        }
+        .Replacement => {
+            s.search.replacement = text
+            s.laid = .None
+        }
+        .Source(_) | .Words(_) => {
+            s.unwritten = .Some(s.areas[i].place)
+            s.laid = .None
+        }
+        .Shown => ()
     }
 }
 
 /// The box that holds `place`, `width` points wide.
 fn State.area_box(s: State, mut v: ui.View<Msg>, place: Place, label: str, width: f32) {
     let t = s.theme
-    for a in s.areas {
-        if a.place != place { continue }
-        let key = if place is .Prompt { "prompt" } else { "instructions" }
-        v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: a.height() }, style: v.style(ui.Style { bg: .Some(t.field()), border_w: 1.0, border: .Some(if a.focused { t.primary } else { t.input }), radius: 8.0, clip_children: true }) }) { mut v =>
-            let text = a.shown()
-            let r = a.selected()
-            let own = if a.composing is .Some((c, _)) { scene.Range { from: a.caret, to: a.caret + c.len() } } else { scene.Range { from: 0, to: 0 } }
-            let word = ink(mut v, t.fg, font(SIZE))
-            for i in 0..a.lines.len() {
-                let on: view Line = a.lines[i]
-                let y = PAD_Y + i.to_f32() * LINE
-                if a.focused && a.composing is .None && r.from < std.num.max(on.to, on.from + 1) && r.to > on.from {
-                    let (x0, x1) = (a.across(std.num.max(r.from, on.from)), if r.to > on.to { on.across[on.across.len() - 1] + 4.0 } else if r.to == on.to { on.across[on.across.len() - 1] } else { a.across(r.to) })
-                    patch(mut v, "s$i", x0.min(x1), y, std.f32.abs(x1 - x0), LINE, t.thin(t.primary, 0.3))
-                }
-                if own.from < on.to && own.to > on.from {
-                    let (x0, x1) = (a.across(std.num.max(own.from, on.from)), if own.to >= on.to { on.across[on.across.len() - 1] } else { a.across(own.to) })
-                    patch(mut v, "c$i", x0.min(x1), y + LINE - 2.0, std.f32.abs(x1 - x0), 1.0, t.fg)
-                }
-                let piece = text[on.from..on.to].trim_end().clone()
-                if piece != "" {
-                    v.row("l$i", ui.Box { w: .Hug, h: .Fixed { pt: y + LINE }, align: .Center, pad: ui.Insets { left: PAD_X, top: y } }) { mut v => v.text("text", piece, word) }
-                }
-            }
-            if a.focused && s.blinks { patch(mut v, "caret", a.across(a.shown_caret()), PAD_Y + a.line_of(a.shown_caret()).to_f32() * LINE + 2.0, 1.0, LINE - 4.0, t.fg) }
-        }
-        v.on_input { move e =>
-            let taken = match e.kind {
-                .Down { button, .. } => button is .Left
-                .Wheel { .. } | .KeyUp { .. } | .Mods => false
-                .Key { key, .. } => !(key is .Tab || key is .Escape) && typing_takes(key, e.mods)
-                _ => true
-            }
-            if taken { .Send(.Area { place, e }) } else { .Pass }
-        }
-        v.describe(0, label)
-    }
+    if s.box_of(place) is .Some(i) { s.boxed(mut v, if place is .Prompt { "prompt" } else { "instructions" }, i, label, width, t.fg, t.input, 8.0, true) }
 }
-priv fn patch(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, color: ui.Color) {
-    v.col(key, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: PAD_X + x, top: y } }) { mut v => v.rect("in", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(color) }) }) }
+/// The box at `i`, its text in `color` and its edge in `edge` while it hasn't the keys; one that isn't `on` only shows its text. An
+/// empty one on a page or in Find shows its label.
+fn State.boxed(s: State, mut v: ui.View<Msg>, key: str, i: u64, label: str, width: f32, color: ui.Color, edge: ui.Color, radius: f32, on: bool) {
+    let t = s.theme
+    let a: view Area = s.areas[i]
+    let (place, cut) = (a.place, a.place.cut())
+    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: a.height() }, style: v.style(ui.Style { bg: .Some(t.field()), border_w: 1.0, border: .Some(if a.focused { t.primary } else { edge }), radius, clip_children: true, opacity: if on { 1.0 } else { 0.5 } }) }) { mut v =>
+        let text = a.shown()
+        let r = a.selected()
+        let own = if a.composing is .Some((c, _)) { scene.Range { from: a.caret, to: a.caret + c.len() } } else { scene.Range { from: 0, to: 0 } }
+        let word = ink(mut v, color, font(cut.size))
+        if text == "" && !(place is .Prompt || place is .Instructions) { v.col("hint", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: cut.x, right: cut.x, top: cut.y + (cut.line - 15.0) / 2.0 } }) { mut v => v.text_box("text", label, .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.muted, font(cut.size))) } }
+        for i in 0..a.lines.len() {
+            let on: view Line = a.lines[i]
+            let y = cut.y + i.to_f32() * cut.line
+            if a.focused && a.composing is .None && r.from < std.num.max(on.to, on.from + 1) && r.to > on.from {
+                let (x0, x1) = (a.across(std.num.max(r.from, on.from)), if r.to > on.to { on.across[on.across.len() - 1] + 4.0 } else if r.to == on.to { on.across[on.across.len() - 1] } else { a.across(r.to) })
+                patch(mut v, "s$i", cut.x + x0.min(x1), y, std.f32.abs(x1 - x0), cut.line, t.thin(t.primary, 0.3))
+            }
+            if own.from < on.to && own.to > on.from {
+                let (x0, x1) = (a.across(std.num.max(own.from, on.from)), if own.to >= on.to { on.across[on.across.len() - 1] } else { a.across(own.to) })
+                patch(mut v, "c$i", cut.x + x0.min(x1), y + cut.line - 2.0, std.f32.abs(x1 - x0), 1.0, t.fg)
+            }
+            let piece = text[on.from..on.to].trim_end().clone()
+            if piece != "" {
+                v.row("l$i", ui.Box { w: .Hug, h: .Fixed { pt: y + cut.line }, align: .Center, pad: ui.Insets { left: cut.x, top: y } }) { mut v => v.text("text", piece, word) }
+            }
+        }
+        if a.focused && s.blinks { patch(mut v, "caret", cut.x + a.across(a.shown_caret()), cut.y + a.line_of(a.shown_caret()).to_f32() * cut.line + 2.0, 1.0, cut.line - 4.0, t.fg) }
+    }
+    if !on { return v.describe(ui.DISABLED, label) }
+    v.on_input { move e =>
+        let taken = match e.kind {
+            .Down { button, .. } => button is .Left
+            .Wheel { .. } | .KeyUp { .. } | .Mods => false
+            .Key { key, .. } => !(key is .Tab || key is .Escape) && typing_takes(key, e.mods)
+            _ => true
+        }
+        if taken { .Send(.Area { place, e }) } else { .Pass }
+    }
+    v.describe(0, label)
+}
+fn patch(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, color: ui.Color) {
+    v.col(key, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v => v.rect("in", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(color) }) }) }
 }
