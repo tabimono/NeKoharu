@@ -49,7 +49,7 @@ pub fn Catalog.load() -> Catalog needs { native.C } fails { native.Failed } {
 }
 
 /// A provider's model.
-pub struct Model { pub vendor: str, pub id: str, pub name: str, pub images: bool, pub limit: Option<i64>, pub tools: bool = false, row: Row, levels: Map<str, std.json.Value>, brief: std.json.Value = .Null }
+pub struct Model { pub vendor: str, pub id: str, pub name: str, pub images: bool, pub limit: Option<i64>, pub tools: bool, row: Row, levels: Map<str, std.json.Value>, brief: std.json.Value = .Null }
 /// The tokens a request and its answer can hold together, if that's known.
 pub fn Model.window(m: Model) -> Option<i64> { if m.row.window is .Some(_) { m.row.window } else { m.limit } }
 pub fn Model.reference(m: Model) -> str { "${m.vendor}/${m.id}" }
@@ -81,5 +81,5 @@ pub fn Catalog.model(c: Catalog, vendor: str, id: str) -> Model {
         if c.vendors.get_view(seller) is .Some(rows) && rows.lookup(own) is .Some(r) && r.echoes { row.echoes = true }
     }
     if vendor == "antigravity" { row.limit = .Some(WINDOW) }
-    Model { vendor: vendor.clone(), id: id.clone(), name: if row.name == "" { id.clone() } else { row.name.clone() }, images: row.images, limit: row.limit, tools: row.tools, brief: if row.brief > 0 { c.briefs[row.brief - 1].clone() } else { .Null }, levels: c.reasoning.lookup(row.reasoning) ?? Map.new(), row }
+    Model { vendor: vendor.clone(), id: id.clone(), name: if row.name == "" { id.clone() } else { row.name.clone() }, images: row.images, limit: row.limit, tools: vendor != "antigravity" && (row.tools || vendor == "chatgpt" || c.row(vendor, id) is .None), brief: if row.brief > 0 { c.briefs[row.brief - 1].clone() } else { .Null }, levels: c.reasoning.lookup(row.reasoning) ?? Map.new(), row }
 }

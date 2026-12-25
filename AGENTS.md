@@ -90,3 +90,7 @@ Koharu is a local-first manga translator: a Rust workspace with a TypeScript int
 - `src/compare` calls `work` and `page` as the app does, and only its own build shows when a change there breaks it: build it before trusting a comparison, or the old binary answers.
 - Exports are compared outside the repository's tests: `out/compare psds PROJECT DIR` and `out/compare exports PROJECT DIR PNG...` write what the reference wrote. JPEG, AVIF and JPEG XL bytes differ from it, as the encoders are other libraries; PNG and WebP pixels don't. A library added to the image also goes in the list `scripts/appimage` packs.
 - The app's file dialogs need a portal on the test bus; a stand-in that answers with a set path is enough.
+- The agent is compared with `out/compare agent CASES OUTCOMES KEYS PROJECT [STORE PROMPTS]`. A local model draws the reference's very words only from the same prompt byte for byte, so its templates escape JSON as the reference's engine does.
+- `vendor/md` and `vendor/ansi` are Blood's own packages at the toolchain's version, without their tests.
+- A closure's parameter used inside another closure can't be used after it (`UseUninit`, which only a build reports): give the inner part a function of its own.
+- Providers ask the keyring on the bus and wait for it as long as it asks the user: a test bus without an unlocked one stops them.

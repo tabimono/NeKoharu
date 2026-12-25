@@ -1,0 +1,72 @@
+/// The thread the agent's runs go on, one at a time, in the open project's conversation. It asks its model, and the window for
+/// what the tools do.
+namespace app
+
+/// `[agent]`: the agent's model and how much it reasons.
+@derive(Eq, Default, std.Json) struct AgentConfig {
+    /// A `vendor/model` reference.
+    model: Option<str> = .None
+    /// The model's own default when unset.
+    reasoning: Option<llm.Reasoning> = .None
+}
+
+enum Ask {
+    /// Runs `prompt`, `turn` counted from 1, on the project as `document` has it.
+    Run { turn: u64, prompt: str, document: str, model: str, reasoning: Option<llm.Reasoning> }
+    /// Starts the conversation over.
+    Forget
+}
+/// What a run tells: its events as they come, then how it ended.
+enum Spoke { Text(str), Thought(str), Started { tool: str, arguments: str }, Finished { tool: str, error: str }, Answered(str), Broke(str) }
+
+struct Talker {
+    asks: std.sync.Channel<Ask>
+    news: std.sync.Channel<(u64, Spoke)>
+    /// The last run that's over.
+    over: std.sync.Atomic<u64>
+}
+fn Talker.new() -> Talker { Talker { asks: std.sync.Channel.unbounded<Ask>(), news: std.sync.Channel.unbounded<(u64, Spoke)>(), over: std.sync.Atomic.new<u64>(0) } }
+fn Talker.release(move t: Talker) {
+    let Talker { asks, news, .. } = move t
+    std.sync.Channel.release<Ask>(move asks)
+    std.sync.Channel.release<(u64, Spoke)>(move news)
+}
+priv fn Talker.tell(t: Talker, turn: u64, move s: Spoke) { let _ = t.news.send((turn, move s)) }
+
+/// Runs what's asked until `asks` closes.
+fn Talker.run(t: Talker, lanes: work.Lanes, desk: agent.Desk, wake: () -> ()) needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    // The model talked with, and its conversation, which another model doesn't go on with.
+    let (named, speakers, talk): (str, Vec<work.Speaker>, agent.Conversation) = ("", [], agent.Conversation {})
+    loop {
+        let next = move (t.asks.recv() ?? .Forget)
+        let gone = t.asks.is_closed()
+        let other = if next is .Run { model, .. } { model != named } else { true }
+        if gone || other {
+            while move speakers.try_pop() is .Some(own) { own.close() }
+            talk = agent.Conversation {}
+            named = ""
+            lanes.order(.Words, .Hush)
+        }
+        if gone { return }
+        if move next is .Run { turn, prompt, document, model, reasoning } {
+            let done: Spoke = try {
+                if speakers.len() == 0 {
+                    speakers.push(lanes.speaker(turn, model)?)
+                    named = model.clone()
+                }
+                let s: view work.Speaker = speakers[0]
+                let room = if s.model() is .Some(m) { agent.Room.of(m) } else { agent.Room { limit: .Some(s.holds.to_u64()), window: .Some(s.holds.to_u64()) } }
+                let tools = agent.tools()?
+                .Answered(talk.run(prompt, document, reasoning, tools, room, { ask => s.speak(lanes, turn, ask, { h => if !ask.brief { t.tell(turn, match h { .Text(own) => .Text(own.clone()), .Thought(own) => .Thought(own.clone()) }) } }) }, { name, args => desk.call(tools, name, args, wake) }, { e => t.tell(turn, match e {
+                    .Started { tool, arguments } => .Started { tool: tool.clone(), arguments: arguments.clone() }
+                    .Finished { tool, error } => .Finished { tool: tool.clone(), error: error.clone() }
+                }) }, { => lanes.speaks(turn) })?)
+            } catch {
+                agent.Broken { message } => .Broke(message.clone())
+                native.Failed { message, .. } => .Broke(message.clone())
+            }
+            t.tell(turn, move done)
+            t.over.store(turn, .SeqCst)
+        }
+    }
+}

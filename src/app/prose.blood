@@ -1,0 +1,345 @@
+/// Text to read and to copy from, set in lines of the panel's width: plain, or GitHub's Markdown as an agent's replies come.
+namespace app
+
+@derive(Copy, Eq) enum Tint { Plain, Muted, Link, Danger }
+/// How a stretch of text is set.
+@derive(Copy) struct Hand { size: f32 = 12.0, line: f32 = 20.0, face: u8 = ui.FACE_REGULAR, tint: Tint = .Plain, code: bool = false, struck: bool = false }
+/// A stretch of the text set one way, and the page it links to.
+struct Span { from: u64, to: u64, hand: Hand, link: str = "" }
+
+/// A stretch on one line: where its line is, and where each caret stop in it is across.
+struct Set { from: u64, to: u64, y: f32, hand: Hand, link: str, stops: Vec<u64>, across: Vec<f32> }
+/// What's drawn under the text: a block's ground, or a line.
+@derive(Copy) struct Ground { x: f32, y: f32, w: f32, h: f32, line: bool, radius: f32 = 0.0 }
+
+@derive(Default) struct Prose {
+    /// The words alone, which selecting copies.
+    plain: str = ""
+    sets: Vec<Set> = []
+    grounds: Vec<Ground> = []
+    /// List marks, drawn and not copied: each its place, words, and size.
+    marks: Vec<(f32, f32, str)> = []
+    tall: f32 = 0.0
+    /// What it's set of: the text, and how wide.
+    of: Option<(str, f32)> = .None
+}
+
+/// A list or a quotation blocks are in: how far in its blocks start, where it began once one did, and whether it's a quotation.
+@derive(Copy) struct Inset { x: f32, top: Option<f32>, quote: bool }
+
+/// What sets a text: the window's fonts, how wide, and the space the next block keeps from the last.
+struct Setter { host: u64, wide: f32, p: Prose = Prose {}, y: f32 = 0.0, due: f32 = 0.0, begun: bool = false, insets: Vec<Inset> = [], mark: str = "" }
+
+/// Sets `text` as it is, its line breaks kept.
+fn Prose.lay(mut p: Prose, host: u64, text: str, wide: f32, hand: Hand) needs { ui.WindowHost, native.C } {
+    if p.of is .Some((was, at)) && was == text && at == wide { return }
+    let s = Setter { host, wide }
+    s.p.plain = text.clone()
+    s.flow(0.0, wide, [Span { from: 0, to: text.len(), hand }], hand.line)
+    s.p.tall = s.y
+    p = s.p
+    p.of = .Some((text.clone(), wide))
+}
+
+/// Sets `text` as Markdown.
+fn Prose.lay_marked(mut p: Prose, host: u64, text: str, wide: f32) needs { ui.WindowHost, native.C } {
+    if p.of is .Some((was, at)) && was == text && at == wide { return }
+    let s = Setter { host, wide }
+    md.parse_events(text, .Gfm) { batch, mut inlines => for i in 0..batch.events.len { s.block(batch, i, mut inlines) } }
+    s.p.tall = s.y
+    p = s.p
+    p.of = .Some((text.clone(), wide))
+}
+
+priv fn Setter.x(s: Setter) -> f32 { if s.insets.len() == 0 { 0.0 } else { s.insets[s.insets.len() - 1].x } }
+/// Starts a block `above` from the last, as margins meet: the larger counts.
+priv fn Setter.begin(mut s: Setter, above: f32) {
+    s.y += if s.begun { s.due.max(above) } else { 0.0 }
+    s.due = 0.0
+    if s.begun { s.p.plain.push("\n") }
+    s.begun = true
+    for i in 0..s.insets.len() { if s.insets[i].top is .None { s.insets[i].top = .Some(s.y) } }
+    if s.mark != "" {
+        let mark = std.mem.replace(mut s.mark, "")
+        s.p.marks.push((s.x() - 18.0, s.y, mark))
+    }
+}
+priv fn Setter.leave(mut s: Setter) {
+    let .Some(own) = s.insets.try_pop() else { return }
+    if own.quote { s.p.grounds.push(Ground { x: own.x - 14.0, y: own.top ?? s.y, w: 2.0, h: s.y - (own.top ?? s.y), line: true }) }
+    s.due = s.due.max(8.0)
+}
+
+priv fn Setter.block(mut s: Setter, batch: md.Batch, i: u64, mut inlines: md.Inlines) needs { ui.WindowHost, native.C } {
+    match batch.events[i] {
+        .Quote { count } => for _ in 0..count {
+            s.due = s.due.max(8.0)
+            s.insets.push(Inset { x: s.x() + 14.0, top: .None, quote: true })
+        }
+        .EndQuote { count } => for _ in 0..count { s.leave() }
+        .EndList { count, .. } => for _ in 0..count { s.leave() }
+        .Item { kind, position, task } => {
+            if position is .First { .. } {
+                s.due = s.due.max(8.0)
+                s.insets.push(Inset { x: s.x() + 20.0, top: .None, quote: false })
+            }
+            s.due = s.due.max(2.0)
+            s.mark = match task { .Unchecked => "☐", .Checked => "☑", .None => match kind { .Bullet => "•", .Ordered { start } => "$start." } }
+        }
+        .EndItem => s.due = s.due.max(2.0)
+        .Heading { level, text } => {
+            let own = if level < 3 { Hand { size: 14.0, face: ui.FACE_SEMIBOLD } } else { Hand { face: if level == 3 { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } } }
+            s.begin(if level < 3 { 16.0 } else if level == 3 { 12.0 } else { 0.0 })
+            s.words(text.slice(batch.text), mut inlines, own, false, s.x(), s.wide - s.x())
+            s.due = if level < 3 { 8.0 } else if level == 3 { 4.0 } else { 0.0 }
+        }
+        .Para { text, .. } => {
+            let around: f32 = if md.is_tight_para(batch.events, i) { 0.0 } else { 8.0 }
+            s.begin(around)
+            s.words(text.slice(batch.text), mut inlines, Hand {}, false, s.x(), s.wide - s.x())
+            s.due = around
+        }
+        .Rule => {
+            s.begin(12.0)
+            s.p.grounds.push(Ground { x: s.x(), y: s.y, w: s.wide - s.x(), h: 1.0, line: true })
+            s.y += 1.0
+            s.due = 12.0
+        }
+        .Code { text, .. } => {
+            s.begin(8.0)
+            let (x, top) = (s.x(), s.y)
+            s.y += 8.0
+            s.put(text.slice(batch.text), x + 8.0, s.wide - x - 16.0, Hand { face: ui.FACE_MONO })
+            s.y += 8.0
+            s.p.grounds.push(Ground { x, y: top, w: s.wide - x, h: s.y - top, line: false, radius: 6.0 })
+            s.due = 8.0
+        }
+        .Raw { text } => {
+            s.begin(0.0)
+            s.put(text.slice(batch.text), s.x(), s.wide - s.x(), Hand {})
+        }
+        .Table { text, layout } => {
+            s.begin(8.0)
+            let own = text.slice(batch.text)
+            s.row([c.cell for c in batch.columns[layout.start..layout.end]], own, mut inlines, true)
+            let at = layout.body
+            while at < own.len {
+                let end = std.bytes.find_byte(own, at, own.len, 10)
+                let cells: Vec<md.Span> = []
+                md.split_table_row(own[at..end], mut cells)
+                s.row([md.Span { start: c.start + at, end: c.end + at } for c in cells][..std.num.min(cells.len(), layout.end - layout.start)].to_vec(), own, mut inlines, false)
+                at = end + 1
+            }
+            s.p.grounds.push(Ground { x: s.x(), y: s.y, w: s.wide - s.x(), h: 1.0, line: true })
+            s.y += 1.0
+            s.due = 8.0
+        }
+    }
+}
+
+/// Sets bytes of a code or raw block as they are, but for the line break they end with.
+priv fn Setter.put(mut s: Setter, bytes: [u8], x: f32, wide: f32, hand: Hand) needs { ui.WindowHost, native.C } {
+    let text = std.text.from_utf8_lossy(bytes).clone()
+    if text.ends_with("\n") { text = text[..text.len() - 1].clone() }
+    let from = s.p.plain.len()
+    s.p.plain.push(text)
+    s.flow(x, wide, [Span { from, to: s.p.plain.len(), hand }], hand.line)
+}
+
+/// A table's row, its columns as wide as each other.
+priv fn Setter.row(mut s: Setter, cells: Vec<md.Span>, text: [u8], mut inlines: md.Inlines, head: bool) needs { ui.WindowHost, native.C } {
+    let (x, top) = (s.x(), s.y)
+    if cells.len() == 0 { return }
+    let wide = (s.wide - x) / cells.len().to_f32()
+    let low = top
+    if !head { s.p.plain.push("\n") }
+    for i in 0..cells.len() {
+        if i > 0 { s.p.plain.push("\t") }
+        s.y = top + 7.0
+        s.words(cells[i].slice(text), mut inlines, Hand { face: if head { ui.FACE_MEDIUM } else { ui.FACE_REGULAR } }, true, x + i.to_f32() * wide + 7.0, wide - 13.0)
+        low = low.max(s.y + 6.0)
+    }
+    s.y = low.max(top + 33.0)
+    s.p.grounds.push(Ground { x, y: top, w: s.wide - x, h: 1.0, line: true })
+    for i in 0..cells.len() + 1 { s.p.grounds.push(Ground { x: (x + i.to_f32() * wide).min(s.wide - 1.0), y: top, w: 1.0, h: s.y - top, line: true }) }
+}
+
+/// Sets words with what marks them.
+priv fn Setter.words(mut s: Setter, text: [u8], mut inlines: md.Inlines, hand: Hand, cell: bool, x: f32, wide: f32) needs { ui.WindowHost, native.C } {
+    let spans: Vec<Span> = []
+    let (plain, bold, link): (str, u64, str) = ("", 0, "")
+    let own = hand
+    let base = s.p.plain.len()
+    let said: Vec<(str, Hand, str)> = []
+    if cell { inlines.parse_cell(text) { e => heard(e, hand, mut own, mut bold, mut link, mut said) } } else { inlines.parse(text) { e => heard(e, hand, mut own, mut bold, mut link, mut said) } }
+    for (word, set, to) in said {
+        let from = base + plain.len()
+        plain.push(word)
+        spans.push(Span { from, to: base + plain.len(), hand: set, link: to.clone() })
+    }
+    s.p.plain.push(plain)
+    s.flow(x, wide, spans, hand.line)
+}
+/// Takes in one piece of a paragraph.
+priv fn heard(e: md.Inline, base: Hand, mut own: Hand, mut bold: u64, mut link: str, mut out: Vec<(str, Hand, str)>) {
+    match e {
+        .Text { text } | .Html { text } => out.push((std.text.from_utf8_lossy(text), own, link.clone()))
+        .Code { text } => out.push((std.text.from_utf8_lossy(text), Hand { face: ui.FACE_MONO, code: true, ..own }, link.clone()))
+        .Autolink { kind, text, safe } => {
+            let word = std.text.from_utf8_lossy(text)
+            out.push((word.clone(), Hand { tint: .Link, face: ui.FACE_MEDIUM, ..own }, if kind is .Www { "http://$word" } else if safe { word } else { "" }))
+        }
+        // The interface's fonts have no slanted face, so emphasis is heavier.
+        .Open { tag } => match tag {
+            .Del => own.struck = true
+            _ => {
+                bold += if tag is .Strong { 1000 } else { 1 }
+                own.face = if bold >= 1000 { ui.FACE_BOLD } else { ui.FACE_MEDIUM }
+            }
+        }
+        .Close { tag } => match tag {
+            .Del => own.struck = false
+            _ => {
+                bold -= if tag is .Strong { 1000 } else { 1 }
+                own.face = if bold >= 1000 { ui.FACE_BOLD } else if bold > 0 { ui.FACE_MEDIUM } else { base.face }
+            }
+        }
+        .Link { dest, safe, .. } | .Image { dest, safe, .. } => {
+            own.tint = .Link
+            link = if safe { std.text.from_utf8_lossy(dest) } else { "" }
+        }
+        .EndLink | .EndImage => {
+            own.tint = base.tint
+            link = ""
+        }
+        .Break { kind } => out.push((if kind is .Hard { "\n" } else { " " }, own, ""))
+    }
+}
+
+/// Sets `spans`, stretches of the text one after another, in lines `wide` long at most.
+priv fn Setter.flow(mut s: Setter, x: f32, wide: f32, spans: Vec<Span>, tall: f32) needs { ui.WindowHost, native.C } {
+    if spans.len() == 0 { return }
+    let (from, to) = (spans[0].from, spans[spans.len() - 1].to)
+    let text = s.p.plain[from..to].clone()
+    let breaks = [from + at for at in (try native.boundaries(text, .Line)).ok() ?? []]
+    let start = from
+    for part in text.split("\n") {
+        let end = start + part.len()
+        // Where each caret stop of the whole line is, with the space a code's ground keeps around it.
+        let (stops, across): (Vec<u64>, Vec<f32>) = ([start], [0.0f32])
+        let far: f32 = 0.0
+        let begins: Vec<f32> = []
+        for p in spans {
+            let (a, b) = (std.num.max(p.from, start), std.num.min(p.to, end))
+            begins.push(far + if p.hand.code { 4.0 } else { 0.0 })
+            if a >= b { continue }
+            let own = line(s.host, s.p.plain, a, b, p.hand.size, p.hand.face)
+            if p.hand.code { far += 4.0 }
+            for i in 1..own.stops.len() {
+                stops.push(own.stops[i])
+                across.push(far + own.across[i])
+            }
+            far = across[across.len() - 1] + if p.hand.code { 4.0 } else { 0.0 }
+        }
+        let (at, base): (u64, f32) = (0, 0.0)
+        loop {
+            // The last place the line may break and still fit, a word that fits nowhere broken anywhere.
+            let (fit, any): (Option<u64>, u64) = (.None, at + 1)
+            let last = stops.len() - 1
+            for i in at + 1..stops.len() {
+                let kept = i
+                while kept > at + 1 && s.p.plain.byte(stops[kept] - 1) == 32 { kept -= 1 }
+                if across[kept] - base > wide { break }
+                any = i
+                if i == last || breaks.contains(stops[i]) { fit = .Some(i) }
+            }
+            let next = if at >= last { last } else { fit ?? any }
+            for n in 0..spans.len() {
+                let p: view Span = spans[n]
+                let (a, b) = (std.num.max(p.from, stops[at]), std.num.min(p.to, stops[next]))
+                if a >= b { continue }
+                let own = Set { from: a, to: b, y: s.y, hand: p.hand, link: p.link.clone(), stops: [], across: [] }
+                // A stretch starts past the space around a code, not where what's before it ends.
+                for i in at..next + 1 { if stops[i] >= a && stops[i] <= b {
+                    own.stops.push(stops[i])
+                    own.across.push(x - base + if stops[i] == p.from { begins[n] } else { across[i] })
+                } }
+                if p.hand.code { s.p.grounds.push(Ground { x: own.across[0] - 4.0, y: s.y + 1.0, w: own.across[own.across.len() - 1] - own.across[0] + 8.0, h: tall - 2.0, line: false, radius: 4.0 }) }
+                s.p.sets.push(own)
+            }
+            // An empty line still takes a caret.
+            if stops[at] == stops[next] { s.p.sets.push(Set { from: stops[at], to: stops[at], y: s.y, hand: spans[0].hand, link: "", stops: [stops[at]], across: [x] }) }
+            s.y += tall
+            at = next
+            base = across[at]
+            if at >= last { break }
+        }
+        start = end + 1
+    }
+}
+
+/// Sets plain text with each line in the middle.
+fn Prose.lay_middle(mut p: Prose, host: u64, text: str, wide: f32, hand: Hand) needs { ui.WindowHost, native.C } {
+    if p.of is .Some((was, at)) && was == text && at == wide { return }
+    p.lay(host, text, wide, hand)
+    for i in 0..p.sets.len() {
+        let end = p.plain[p.sets[i].from..p.sets[i].to].trim_end().len() + p.sets[i].from
+        let far: f32 = 0.0
+        for j in 0..p.sets[i].stops.len() { if p.sets[i].stops[j] == end { far = p.sets[i].across[j] } }
+        p.sets[i].across = [x + (wide - far) / 2.0 for x in p.sets[i].across]
+    }
+}
+
+/// The offset nearest a point.
+fn Prose.hit(p: Prose, x: f32, y: f32) -> u64 {
+    let (out, far): (u64, f32) = (0, 1e9)
+    for set in p.sets {
+        let off = (set.y - y).max(y - set.y - set.hand.line).max(0.0) * 1000.0
+        for i in 0..set.stops.len() {
+            let away = off + std.f32.abs(set.across[i] - x)
+            if away < far {
+                far = away
+                out = set.stops[i]
+            }
+        }
+    }
+    out
+}
+/// The page linked to at a point.
+fn Prose.link(p: Prose, x: f32, y: f32) -> str {
+    for set in p.sets { if set.link != "" && y >= set.y && y < set.y + set.hand.line && x >= set.across[0] && x <= set.across[set.across.len() - 1] { return set.link.clone() } }
+    ""
+}
+
+/// The text, with `chosen` of it selected.
+fn Prose.draw(p: Prose, mut v: ui.View<Msg>, t: Theme, tint: Tint, chosen: scene.Range) {
+    for i in 0..p.grounds.len() {
+        let g = p.grounds[i]
+        v.col("g$i", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: g.x, top: g.y } }) { mut v => v.rect("in", ui.Box { w: .Fixed { pt: g.w }, h: .Fixed { pt: g.h }, style: v.style(ui.Style { bg: .Some(if g.line { t.border } else { t.well }), radius: g.radius }) }) }
+    }
+    for i in 0..p.marks.len() {
+        let (x, y, word) = p.marks[i].clone()
+        v.row("m$i", ui.Box { w: .Fixed { pt: x + 13.0 }, h: .Fixed { pt: y + 20.0 }, align: .Center, justify: .End, pad: ui.Insets { top: y } }) { mut v => v.text("text", word, ink(mut v, t.fg, font(12.0))) }
+    }
+    for i in 0..p.sets.len() {
+        let set: view Set = p.sets[i]
+        let (a, b) = (std.num.max(set.from, chosen.from), std.num.min(set.to, chosen.to))
+        let end = set.across[set.across.len() - 1]
+        if a < b {
+            let (x0, x1) = (set.across[0], end)
+            for j in 0..set.stops.len() {
+                if set.stops[j] <= a { x0 = set.across[j] }
+                if set.stops[j] <= b { x1 = set.across[j] }
+            }
+            patch(mut v, "s$i", x0, set.y, x1 - x0, set.hand.line, t.thin(t.primary, 0.3))
+        }
+        let color = match (if set.hand.tint is .Plain { tint } else { set.hand.tint }) { .Plain => t.fg, .Muted => t.muted, .Link => t.primary, .Danger => t.danger }
+        let piece = p.plain[set.from..set.to].trim_end().clone()
+        if piece == "" { continue }
+        v.row("l$i", ui.Box { w: .Hug, h: .Fixed { pt: set.y + set.hand.line }, align: .Center, pad: ui.Insets { left: set.across[0], top: set.y } }) { mut v => v.text("text", piece, ink(mut v, color, ui.Font.sized(set.hand.size, set.hand.face))) }
+        // A line isn't drawn under the space it ends with.
+        for j in 0..set.stops.len() { if set.stops[j] == set.from + piece.len() { end = set.across[j] } }
+        if set.link != "" { patch(mut v, "u$i", set.across[0], set.y + set.hand.line / 2.0 + set.hand.size / 2.0 + 1.0, end - set.across[0], 1.0, color) }
+        if set.hand.struck { patch(mut v, "d$i", set.across[0], set.y + set.hand.line / 2.0, end - set.across[0], 1.0, color) }
+    }
+}

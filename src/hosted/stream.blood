@@ -29,8 +29,14 @@ priv struct Ear {
 
 /// The model's reply to `t`, `told` as it comes, while `goes`. It's sent again only for as long as nothing of the reply came.
 pub fn Line.speak(l: Line, t: llm.Talk, net: native.Net, told: llm.Heard -> (), goes: () -> bool) -> llm.Spoken needs { native.C, std.sys.Clock, std.sys.Random } fails { Missed } {
-    let call = l.talk(t)?
     let ear = l.ear(t)
+    let came = l.listen(l.talk(t)?, net, mut ear, told, goes)?
+    if !goes() { fail Missed { why: .Failed, message: "stopped" } }
+    l.streams(came)?
+    ear.reply(told)?
+}
+/// Has `ear` hear the answer to `call` as it comes.
+priv fn Line.listen(l: Line, call: Call, net: native.Net, mut ear: Ear, told: llm.Heard -> (), goes: () -> bool) -> Came needs { native.C, std.sys.Clock, std.sys.Random } fails { Missed } {
     let lost: Option<Missed> = .None
     let came = call.stream(net, { r, bytes =>
         try {
@@ -40,9 +46,7 @@ pub fn Line.speak(l: Line, t: llm.Talk, net: native.Net, told: llm.Heard -> (), 
         .Some(lost is .None)
     }, goes)
     if lost is .Some(m) { fail m }
-    if !goes() { fail Missed { why: .Failed, message: "stopped" } }
-    l.streams(came)?
-    ear.reply(told)?
+    came
 }
 /// The reply to `t` in `c`, which came whole.
 pub fn Line.spoken(l: Line, t: llm.Talk, c: Came, told: llm.Heard -> ()) -> llm.Spoken fails { Missed } {

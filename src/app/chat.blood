@@ -1,0 +1,393 @@
+/// The agent's conversation about the open project: the user's messages in bubbles, the replies as Markdown with their thinking
+/// and tool calls folded beside them, and a box to write in that holds the model, how much it reasons, and New chat.
+namespace app
+
+enum Kind { Text, Thought { from: u64, to: Option<u64> }, Tool { name: str, over: bool } }
+/// What a turn of the agent's showed: words, or a fold with words in it.
+struct Shown { kind: Kind, text: str, why: str = "", open: bool = false, prose: Prose = Prose {}, reason: Prose = Prose {} }
+@derive(Eq) enum Fate { Running, Done, Cancelled, Failed(str) }
+struct Turn { user: bool, parts: Vec<Shown>, fate: Fate = .Done }
+
+/// Something in the transcript, from its top: a part, what a fold holds, why a call failed, or how a turn goes or ended.
+@derive(Copy, Eq) enum Item { Part, Inside, Reason, Note }
+@derive(Copy) struct Strip { turn: u64, part: u64, item: Item, top: f32, tall: f32 }
+/// What's selected of one text of the transcript.
+@derive(Copy) struct Marked { turn: u64, part: u64, item: Item, anchor: u64, caret: u64, held: bool }
+
+struct Chat {
+    turns: Vec<Turn> = []
+    prompt: str = ""
+    /// The run going on, and how many there were.
+    running: Option<u64> = .None
+    runs: u64 = 0
+    /// What the agent's thread is asked next.
+    asks: Vec<Ask> = []
+    strips: Vec<Strip> = []
+    tall: f32 = 0.0
+    /// How far it's scrolled, and whether it follows what comes, as it does until it's scrolled up from its end.
+    top: f32 = 0.0
+    follows: bool = true
+    /// Something came, or the panel was shown, since it was last scrolled to its end.
+    moved: bool = false
+    marked: Option<Marked> = .None
+    /// The message's caret moved since the window last drew.
+    typed: bool = false
+    /// The words of the notes under turns, how wide.
+    notes: Vec<Prose> = []
+    /// What the agent can do, shown before the first message.
+    about: Prose = Prose {}
+}
+
+enum ChatMsg {
+    Send
+    Stop
+    New
+    Fold { turn: u64, part: u64 }
+    /// On a text of the transcript.
+    Point { turn: u64, part: u64, item: Item, e: ui.InputEvent }
+    Model(str)
+    Reasoning(Option<llm.Reasoning>)
+}
+
+fn chat_in() -> ui.Id { told_in().child("chat") }
+
+/// The text or the thinking that goes on ends.
+priv fn Turn.settle(mut u: Turn, now: u64) { for i in 0..u.parts.len() { if u.parts[i].kind is .Thought { from, to } && to is .None { u.parts[i].kind = .Thought { from, to: .Some(now) } } } }
+
+/// Takes in what the run told. Text and thinking run on in their part, and text or a tool ends the thinking before it.
+fn State.spoke(mut s: State, turn: u64, move told: Spoke) needs { std.sys.Clock } {
+    // A run that was stopped tells nothing more.
+    if s.chat.running != .Some(turn) { return }
+    s.chat.moved = true
+    let now = std.sys.Clock.now()
+    let last = s.chat.turns.len() - 1
+    let n = s.chat.turns[last].parts.len()
+    match move told {
+        .Text(text) => if n > 0 && s.chat.turns[last].parts[n - 1].kind is .Text { s.chat.turns[last].parts[n - 1].text.push(text) } else {
+            s.chat.turns[last].settle(now)
+            s.chat.turns[last].parts.push(Shown { kind: .Text, text })
+        }
+        .Thought(text) => if n > 0 && s.chat.turns[last].parts[n - 1].kind is .Thought { to, .. } && to is .None { s.chat.turns[last].parts[n - 1].text.push(text) } else { s.chat.turns[last].parts.push(Shown { kind: .Thought { from: now, to: .None }, text }) }
+        .Started { tool, arguments } => {
+            s.chat.turns[last].settle(now)
+            s.chat.turns[last].parts.push(Shown { kind: .Tool { name: tool, over: false }, text: indented(scene.value_of(arguments), "") })
+        }
+        .Finished { tool, error } => {
+            let at: Option<u64> = .None
+            for i in 0..n { if s.chat.turns[last].parts[i].kind is .Tool { name, over } && name == tool && !over { at = .Some(i) } }
+            if at is .Some(i) {
+                s.chat.turns[last].parts[i].kind = .Tool { name: tool, over: true }
+                s.chat.turns[last].parts[i].why = error
+            }
+        }
+        .Answered(answer) => {
+            s.chat.turns[last].settle(now)
+            // A provider that doesn't stream tells its answer only at the end.
+            if ![p.kind is .Text for p in s.chat.turns[last].parts].contains(true) { s.chat.turns[last].parts.push(Shown { kind: .Text, text: answer }) }
+            s.chat.turns[last].fate = .Done
+            s.chat.running = .None
+        }
+        .Broke(why) => {
+            s.chat.turns[last].settle(now)
+            s.chat.turns[last].fate = .Failed(why)
+            s.chat.running = .None
+        }
+    }
+}
+/// JSON with a line for each member, two spaces in.
+priv fn indented(v: std.json.Value, by: str) -> str {
+    let deep = "$by  "
+    match v {
+        .Object { keys, values } => if keys.len() == 0 { "{}" } else { "{\n${std.text.join(["$deep${std.json.encode(keys[i].clone())}: ${indented(values[i], deep)}" for i in 0..keys.len()], ",\n")}\n$by}" }
+        .List { items } => if items.len() == 0 { "[]" } else { "[\n${std.text.join(["$deep${indented(items[i], deep)}" for i in 0..items.len()], ",\n")}\n$by]" }
+        _ => v.encode()
+    }
+}
+
+/// Runs the message on the project.
+fn State.send_message(mut s: State, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error } {
+    let message = s.chat.prompt.trim().clone()
+    if message == "" || s.chat.running is .Some(_) || s.open.len() == 0 { return }
+    let .Some(model) = s.speaks.model.clone() else { return }
+    s.finish()?
+    s.chat.runs += 1
+    s.chat.running = .Some(s.chat.runs)
+    s.chat.follows = true
+    s.chat.moved = true
+    s.chat.prompt = ""
+    if s.box_of(.Message) is .Some(i) { s.areas[i] = Area { place: .Message, text: "", focused: s.areas[i].focused, at: s.areas[i].at } }
+    s.chat.turns.push(Turn { user: true, parts: [Shown { kind: .Text, text: message.clone() }] })
+    s.chat.turns.push(Turn { user: false, parts: [], fate: .Running })
+    s.chat.asks.push(.Run { turn: s.chat.runs, prompt: message, document: agent.outline(s.open[0].session.project), model, reasoning: s.speaks.reasoning })
+}
+fn State.stop_agent(mut s: State, lanes: work.Lanes) needs { std.sys.Clock } {
+    if s.chat.running is .None { return }
+    lanes.hush(s.chat.runs)
+    s.chat.running = .None
+    let last = s.chat.turns.len() - 1
+    s.chat.turns[last].settle(std.sys.Clock.now())
+    s.chat.turns[last].fate = .Cancelled
+    s.chat.moved = true
+}
+/// Starts the conversation over: the run going stops, and the next begins a new one.
+fn State.new_chat(mut s: State, lanes: work.Lanes) needs { std.sys.Clock } {
+    s.stop_agent(lanes)
+    if s.chat.turns.len() > 0 { s.chat.asks.push(.Forget) }
+    s.chat.turns = []
+    s.chat.marked = .None
+    s.chat.follows = true
+}
+
+fn State.on_chat(mut s: State, lanes: work.Lanes, move msg: ChatMsg, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
+    match move msg {
+        .Send => s.send_message(mut c)?
+        .Stop => s.stop_agent(lanes)
+        .New => s.new_chat(lanes)
+        .Fold { turn, part } => if turn < s.chat.turns.len() && part < s.chat.turns[turn].parts.len() { s.chat.turns[turn].parts[part].open = !s.chat.turns[turn].parts[part].open }
+        .Point { turn, part, item, e } => s.point(turn, part, item, e)?
+        .Model(model) => {
+            s.picking = .None
+            s.speaks.model = .Some(model)
+            s.store(lanes)
+        }
+        .Reasoning(reasoning) => {
+            s.picking = .None
+            s.speaks.reasoning = reasoning
+            s.store(lanes)
+        }
+    }
+}
+/// The words of a text of the transcript.
+priv fn State.prose(s: State, turn: u64, part: u64, item: Item) -> view Prose { if item is .Note { s.chat.notes[turn] } else if item is .Reason { s.chat.turns[turn].parts[part].reason } else { s.chat.turns[turn].parts[part].prose } }
+/// Selects in a text of the transcript, copies from it, and opens its links.
+priv fn State.point(mut s: State, turn: u64, part: u64, item: Item, e: ui.InputEvent) needs { native.C } fails { native.Failed } {
+    if turn >= s.chat.turns.len() || !(item is .Note) && part >= s.chat.turns[turn].parts.len() { return }
+    let p: view Prose = s.prose(turn, part, item)
+    let at = p.hit(e.x, e.y)
+    let held = s.chat.marked
+    if held is .Some(m) && !(m.turn == turn && m.part == part && m.item == item) { held = .None }
+    let next = held
+    match e.kind {
+        .Down { button, clicks } => if button is .Left {
+            let r = if clicks == 2 { canvas.word_at(p.plain, at)? } else if clicks > 2 { canvas.paragraph_at(p.plain, at) } else { scene.Range { from: at, to: at } }
+            next = .Some(Marked { turn, part, item, anchor: r.from, caret: r.to, held: true })
+        }
+        .Move => if held is .Some(m) && m.held { next = .Some(Marked { caret: at, ..m }) }
+        .Up { .. } => if held is .Some(m) {
+            next = .Some(Marked { held: false, ..m })
+            if m.anchor == m.caret { native.browse(p.link(e.x, e.y)) }
+        }
+        .Key { key, .. } => if held is .Some(m) && key is .Char { ch } {
+            let own = p.plain[std.num.min(m.anchor, m.caret)..std.num.max(m.anchor, m.caret)].clone()
+            if latin(ch) == 'a' { next = .Some(Marked { anchor: 0, caret: p.plain.len(), ..m }) } else if own != "" { s.copied = .Some(own) }
+        }
+        _ => ()
+    }
+    s.chat.marked = next
+}
+
+priv const EDGES: f32 = 12.0
+priv const SMALL: Hand = Hand { size: 11.0, line: 16.0 }
+/// Sets what shows of it.
+priv fn Shown.lay(mut p: Shown, host: u64, user: bool, wide: f32) needs { ui.WindowHost, native.C } {
+    if p.kind is .Text { return if user { p.prose.lay(host, p.text, wide * 0.85 - 24.0, Hand {}) } else { p.prose.lay_marked(host, p.text, wide) } }
+    if !p.open { return }
+    if p.kind is .Tool { .. } { p.prose.lay(host, p.text, wide - 32.0, Hand { size: 10.0, line: 16.0, face: ui.FACE_MONO }) } else { p.prose.lay(host, p.text, wide - 16.0, SMALL) }
+    if p.why != "" { p.reason.lay(host, p.why, wide - 16.0, SMALL) }
+}
+/// Sets the transcript in the panel's width, and scrolls it to its end while it follows that.
+fn State.lay_chat(mut s: State, host: u64) needs { ui.WindowHost, native.C } {
+    if s.open.len() == 0 || !(s.panel is .Agent) || s.settings_at is .Some(_) { return }
+    if s.box_of(.Message) is .None { s.areas.push(Area { place: .Message, text: s.chat.prompt.clone() }) }
+    if s.box_of(.Message) is .Some(i) {
+        s.areas[i].lay(host, s.message_wide())
+        if std.mem.replace(mut s.chat.typed, false) {
+            let own: view Area = s.areas[i]
+            let at = own.line_of(own.shown_caret()).to_f32() * 20.0
+            s.reveals.push(Reveal { id: chat_in().child("compose").child("card").child("typed"), top: at, bottom: at + 24.0, room: own.height().min(160.0) })
+        }
+    }
+    let wide = s.room.side - 1.0 - 2.0 * EDGES
+    if s.chat.turns.len() == 0 { s.chat.about.lay_middle(host, s.words.t("agent.emptyDescription"), (s.room.side - 1.0 - 72.0).min(240.0), SMALL) }
+    let strips: Vec<Strip> = []
+    let y = EDGES
+    while s.chat.notes.len() < s.chat.turns.len() { s.chat.notes.push(Prose {}) }
+    for n in 0..s.chat.turns.len() {
+        if n > 0 { y += 16.0 }
+        let first = strips.len()
+        for i in 0..s.chat.turns[n].parts.len() {
+            if i > 0 { y += 8.0 }
+            s.chat.turns[n].parts[i].lay(host, s.chat.turns[n].user, wide)
+            let p: view Shown = s.chat.turns[n].parts[i]
+            let words = p.kind is .Text
+            let tall = if words { p.prose.tall + if s.chat.turns[n].user { 16.0 } else { 0.0 } } else { 20.0 }
+            strips.push(Strip { turn: n, part: i, item: .Part, top: y, tall })
+            y += tall
+            if words || !p.open { continue }
+            let inside = if p.kind is .Tool { .. } { (p.prose.tall + 16.0).min(160.0) } else { p.prose.tall }
+            strips.push(Strip { turn: n, part: i, item: .Inside, top: y + 4.0, tall: inside })
+            y += inside + 4.0
+            if p.why == "" { continue }
+            strips.push(Strip { turn: n, part: i, item: .Reason, top: y + 4.0, tall: p.reason.tall })
+            y += p.reason.tall + 4.0
+        }
+        let note = s.note_of(n)
+        if note == "" { continue }
+        if strips.len() > first { y += 8.0 }
+        s.chat.notes[n].lay(host, note, wide, if s.chat.turns[n].fate is .Failed(_) { Hand {} } else { SMALL })
+        strips.push(Strip { turn: n, part: 0, item: .Note, top: y, tall: s.chat.notes[n].tall })
+        y += s.chat.notes[n].tall
+    }
+    s.chat.strips = strips
+    s.chat.tall = y + EDGES
+    if std.mem.replace(mut s.chat.moved, false) && s.chat.follows && s.chat.turns.len() > 0 { s.reveals.push(Reveal { id: chat_in().child("turns"), top: s.chat.tall - 1.0, bottom: s.chat.tall, room: s.chat_room() }) }
+}
+/// Whether the transcript goes on following its end, by how far the user scrolled it.
+fn State.follow_chat(mut s: State, top: f32) {
+    if s.chat.top == top { return }
+    s.chat.top = top
+    s.chat.follows = s.chat.tall - top - s.chat_room() < 40.0
+}
+priv fn State.message_wide(s: State) -> f32 { s.room.side - 1.0 - 20.0 - 18.0 }
+priv fn State.message_tall(s: State) -> f32 { if s.box_of(.Message) is .Some(i) { s.areas[i].height().min(160.0) } else { 40.0 } }
+/// How high the transcript shows, over the box to write in.
+priv fn State.chat_room(s: State) -> f32 { (s.rows_tall() - s.message_tall() - 20.0 - 18.0 - 32.0).max(40.0) }
+/// What's said under a turn: that something is on its way when nothing shows going on, or how it ended without an answer.
+priv fn State.note_of(s: State, n: u64) -> str {
+    let u: view Turn = s.chat.turns[n]
+    match u.fate {
+        .Failed(why) => if why == "" { s.words.t("agent.failed") } else { why.clone() }
+        .Cancelled => s.words.t("agent.cancelled")
+        .Done => ""
+        .Running => {
+            let goes = u.parts.len() > 0 && match u.parts[u.parts.len() - 1].kind { .Text => true, .Thought { to, .. } => to is .None, .Tool { over, .. } => !over }
+            if goes { "" } else { s.words.t("agent.working") }
+        }
+    }
+}
+
+fn State.chat(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    v.col("chat", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let room = s.chat_room()
+        if s.chat.turns.len() == 0 {
+            v.col("empty", ui.Box { w: .Fill, h: .Fixed { pt: room }, align: .Center, justify: .Center, pad: ui.Insets.xy(36.0, 0.0) }) { mut v =>
+                icon(mut v, "icon", .Bot, 24.0, t.primary)
+                v.col("title", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 12.0 } }) { mut v => v.text_box("text", s.words.t("agent.emptyTitle"), .Fill, .Hug, ink(mut v, t.fg, ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center))) }
+                v.col("about", ui.Box { w: .Fixed { pt: (s.room.side - 1.0 - 72.0).min(240.0) }, h: .Hug, pad: ui.Insets { top: 6.0 } }) { mut v => v.stack("in", ui.Box { w: .Fill, h: .Fixed { pt: s.chat.about.tall } }) { mut v => s.chat.about.draw(mut v, t, .Muted, scene.Range { from: 0, to: 0 }) } }
+            }
+        } else {
+            let (from, to) = (s.chat.top - 200.0, s.chat.top + room + 200.0)
+            v.scroll("turns", ui.Box { w: .Fill, h: .Fixed { pt: room } }) { mut v =>
+                // Only what's near the shown part is built, each at its place under the one before.
+                let y: f32 = 0.0
+                for i in 0..s.chat.strips.len() {
+                    let own = s.chat.strips[i]
+                    if own.top + own.tall < from || own.top > to { continue }
+                    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: own.top - y + own.tall }, pad: ui.Insets { left: EDGES, right: EDGES, top: own.top - y } }) { mut v => s.strip(mut v, own) }
+                    y = own.top + own.tall
+                }
+                v.spacer("below", .Fill, .Fixed { pt: (s.chat.tall - y).max(0.0) })
+            }
+        }
+        v.col("compose", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(10.0) }) { mut v => s.write_in(mut v) }
+    }
+}
+
+/// A text of the transcript, `wide` and as high as it's set, selected in with the pointer.
+priv fn State.said(s: State, mut v: ui.View<Msg>, own: Strip, wide: f32, tint: Tint) {
+    let p: view Prose = s.prose(own.turn, own.part, own.item)
+    let (turn, part, item) = (own.turn, own.part, own.item)
+    let chosen = if s.chat.marked is .Some(m) && m.turn == turn && m.part == part && m.item == item { scene.Range { from: std.num.min(m.anchor, m.caret), to: std.num.min(std.num.max(m.anchor, m.caret), p.plain.len()) } } else { scene.Range { from: 0, to: 0 } }
+    v.stack("said", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: p.tall } }) { mut v => p.draw(mut v, s.theme, tint, chosen) }
+    v.on_input { move e =>
+        let taken = match e.kind {
+            .Down { button, .. } => button is .Left
+            .Move | .Up { .. } | .Cancel | .Leave => true
+            .Key { key, .. } => key is .Char { ch } && e.mods.cmd && !e.mods.shift && (latin(ch) == 'c' || latin(ch) == 'a')
+            _ => false
+        }
+        if taken { .Send(.Chat(.Point { turn, part, item, e })) } else { .Pass }
+    }
+    v.describe(0, p.plain)
+}
+
+priv fn State.strip(s: State, mut v: ui.View<Msg>, own: Strip) {
+    let t = s.theme
+    let wide = s.room.side - 1.0 - 2.0 * EDGES
+    if own.item is .Note { return s.said(mut v, own, wide, if s.chat.turns[own.turn].fate is .Failed(_) { .Danger } else { .Muted }) }
+    let u: view Turn = s.chat.turns[own.turn]
+    let p: view Shown = u.parts[own.part]
+    if u.user {
+        // The bubble is as wide as its longest line.
+        let far: f32 = 0.0
+        for set in p.prose.sets { far = far.max(set.across[set.across.len() - 1]) }
+        v.spacer("before", .Fill, .Fixed { pt: 1.0 })
+        v.col("bubble", ui.Box { w: .Fixed { pt: far.ceil() + 24.0 }, h: .Fixed { pt: own.tall }, pad: ui.Insets.xy(12.0, 8.0), style: v.style(ui.Style { bg: .Some(t.well), radius: 16.0 }) }) { mut v => s.said(mut v, own, far.ceil() + 1.0, .Plain) }
+        return
+    }
+    if own.item is .Reason { return v.col("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 16.0 } }) { mut v => s.said(mut v, own, wide - 16.0, .Danger) } }
+    if own.item is .Inside {
+        v.col("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 16.0 } }) { mut v =>
+            if p.kind is .Tool { .. } {
+                v.scroll("args", ui.Box { w: .Fill, h: .Fixed { pt: own.tall }, pad: ui.Insets.all(8.0), style: v.style(ui.Style { bg: .Some(t.well), radius: 6.0 }) }) { mut v => s.said(mut v, own, wide - 32.0, .Muted) }
+            } else { s.said(mut v, own, wide - 16.0, .Muted) }
+        }
+        return
+    }
+    let label = match p.kind {
+        .Text => return s.said(mut v, own, wide, .Plain)
+        .Thought { from, to } => if to is .Some(end) { s.words.with("agent.thought", "seconds", "${std.num.max((end - from + 500_000_000) / 1_000_000_000, 1)}") } else { s.words.t("agent.thinking") }
+        .Tool { name, over } => s.words.with(if !over { "agent.using" } else if p.why == "" { "agent.used" } else { "agent.toolFailed" }, "tool", name)
+    }
+    let color = if v.hover_within(v.scope_id().child("fold")) { t.fg } else { t.muted }
+    v.row("fold", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, max_w: wide, align: .Center, gap: 6.0 }) { mut v =>
+        v.on_click(.Chat(.Fold { turn: own.turn, part: own.part }))
+        v.describe(if p.open { ui.SELECTED } else { 0 }, label)
+        if p.kind is .Tool { over, .. } { icon(mut v, "icon", if !over { .LoaderCircle } else if p.why == "" { .Check } else { .X }, 12.0, if !over { t.muted } else if p.why == "" { ui.Color.from_rgb(if t.dark { 0x00d492 } else { 0x009966 }, 1.0) } else { t.danger }) }
+        let room = v.measure_text(label, font(11.0)).ceil() + 1.0
+        v.text_box("label", label, .Fixed { pt: room.min(wide - 40.0) }, .Fixed { pt: 14.0 }, ink(mut v, color, font(11.0)))
+        icon(mut v, "more", if p.open { .ChevronDown } else { .ChevronRight }, 12.0, color)
+    }
+}
+
+/// The box to write in, and what's under it.
+priv fn State.write_in(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let .Some(i) = s.box_of(.Message) else { return }
+    v.col("card", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.all(8.0), style: v.style(ui.Style { bg: .Some(t.canvas), border_w: 1.0, border: .Some(if s.areas[i].focused { t.primary } else { t.input }), radius: 16.0 }) }) { mut v =>
+        v.scroll("typed", ui.Box { w: .Fill, h: .Fixed { pt: s.message_tall() } }) { mut v => s.boxed(mut v, "message", i, s.words.t("agent.placeholder"), s.message_wide(), t.fg, t.input, 0.0, true) }
+        v.row("under", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 2.0 }) { mut v =>
+            let model = if s.speaks.model is .Some(own) { s.model_name(own) } else { s.words.t("inference.noModel") }
+            s.quiet_list(mut v, "model", .Voice, model, s.words.t("agent.model"))
+            s.quiet_list(mut v, "reasoning", .Thinking, s.words.t(reasoning_key(s.speaks.reasoning)), s.words.t("agent.reasoning"))
+            v.spacer("between", .Fill, .Fixed { pt: 1.0 })
+            let busy = s.chat.running is .Some(_)
+            round(mut v, t, "new", .SquarePen, 14.0, s.words.t("agent.newChat"), !busy && s.chat.turns.len() > 0, false, .Chat(.New))
+            if busy { round(mut v, t, "stop", .Square, 12.0, s.words.t("agent.cancel"), true, true, .Chat(.Stop)) } else { round(mut v, t, "send", .ArrowUp, 16.0, s.words.t("agent.send"), s.chat.prompt.trim() != "" && s.speaks.model is .Some(_), true, .Chat(.Send)) }
+        }
+    }
+}
+/// A name that opens a list to pick another from.
+priv fn State.quiet_list(s: State, mut v: ui.View<Msg>, key: str, what: Pick, name: str, label: str) {
+    let t = s.theme
+    let on = s.picking is .Some(p) && p.what == what
+    let color = if on || v.hover_within(v.scope_id().child(key)) { t.fg } else { t.muted }
+    let room = (v.measure_text(name, font(11.0)).ceil() + 1.0).min(((s.message_wide() - 72.0) / 2.0 - 32.0).min(110.0))
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: if on { .Some(t.well) } else { .None }, hover_bg: .Some(t.well) }) }) { mut v =>
+        v.text_box("name", name, .Fixed { pt: room }, .Fixed { pt: 14.0 }, ink(mut v, color, font(11.0)))
+        icon(mut v, "more", .ChevronDown, 14.0, color)
+    }
+    v.on_input { move e => if e.kind is .Down { button, .. } && button is .Left { .Send(.Drop(.Some(Picking { what, at: e.rect }))) } else { .Pass } }
+    v.describe(0, label)
+}
+/// A round button, filled when it's the one to press.
+priv fn round(mut v: ui.View<Msg>, t: Theme, key: str, i: Icon, size: f32, label: str, enabled: bool, filled: bool, move msg: Msg) {
+    let ground: Option<ui.Color> = if filled { .Some(t.primary) } else { .None }
+    let pad = (28.0 - size) / 2.0
+    v.stack(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, pad: ui.Insets.all(pad), style: v.style(ui.Style { radius: 14.0, bg: ground, hover_bg: if !enabled { ground } else if filled { .Some(ui.Color.over_srgb(t.primary, t.fg, 0.1)) } else { .Some(t.hover()) }, opacity: if enabled { 1.0 } else { 0.5 } }) }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        v.describe(if enabled { 0 } else { ui.DISABLED }, label)
+        icon(mut v, "icon", i, size, if filled { t.on_primary } else { t.muted })
+    }
+}

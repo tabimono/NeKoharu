@@ -27,7 +27,7 @@ priv fn Lanes.offered(l: Lanes, vendor: str) -> Vec<Offered> needs { native.C, s
     let net = native.Net.open()
     let listed: Option<Vec<hosted.Model>> = try l.accounts.models(net, catalog, vendor, { => l.open() })
     net.close()
-    [Offered { vendor: vendor.clone(), reference: m.reference(), name: m.name.clone() } for m in listed ?? []]
+    [Offered { vendor: vendor.clone(), reference: m.reference(), name: m.name.clone(), tools: m.tools } for m in listed ?? []]
 }
 
 fn Lanes.sign(l: Lanes, vendor: str, turn: u64) needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Process } {

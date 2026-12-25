@@ -2,9 +2,9 @@
 namespace app
 
 /// What's picked in a list opened from a setting.
-@derive(Copy, Eq) enum Pick { Language, Around, Detector, Recognizer, Inpainter, Fill, Translator, Reasoning, Target, Script, Font(scene.Kernel), Weight(scene.Kernel), Kernel, Family, Heft, Preset(Measure), Stand, Dots, Image }
+@derive(Copy, Eq) enum Pick { Language, Around, Detector, Recognizer, Inpainter, Fill, Translator, Voice, Reasoning, Thinking, Target, Script, Font(scene.Kernel), Weight(scene.Kernel), Kernel, Family, Heft, Preset(Measure), Stand, Dots, Image }
 /// Whether its list is a bar's, which drops under what opens it.
-fn Pick.on_bar(p: Pick) -> bool { p is .Fill || p is .Kernel || p is .Heft || p is .Preset(_) || p is .Stand || p is .Dots }
+fn Pick.on_bar(p: Pick) -> bool { p is .Fill || p is .Kernel || p is .Heft || p is .Preset(_) || p is .Stand || p is .Dots || p is .Thinking }
 
 /// A list open over the setting it's of, whose place in the window it keeps.
 @derive(Copy) struct Picking { what: Pick, at: ui.Rect }
@@ -41,31 +41,35 @@ fn State.lay_names(mut s: State, text: ui.engine.HostText) needs { ui.WindowHost
     }
 }
 
-/// The models, under who runs them, that match what's searched for.
+/// The models, under who runs them, that match what's searched for, the translator's or those the agent can work with.
 priv fn State.models(s: State) -> Vec<Row> {
     let needle = s.query.trim().lower()
-    let own = s.pipeline.translator.model.clone()
+    let own = s.model_picked()
     let rows: Vec<Row> = []
     // A model the settings hold that nobody has stays picked.
-    if s.model_name(own) == own && own.lower().contains(needle) {
+    if own != "" && s.model_name(own) == own && own.lower().contains(needle) {
         rows.push(Row { label: s.vendor_name(piece(own.split("/"), 0)) })
-        rows.push(Row { msg: .Some(.Model(own.clone())), label: own.clone(), picked: true })
+        rows.push(Row { msg: .Some(s.picks(own)), label: own.clone(), picked: true })
     }
     let headed = ""
     for e in llm.models() {
         if e.kind is .Reading { continue }
-        s.offer(mut rows, mut headed, needle, work.Offered { vendor: KOHARU, reference: "$KOHARU/${e.id}", name: e.name.clone() })
+        s.offer(mut rows, mut headed, needle, work.Offered { vendor: KOHARU, reference: "$KOHARU/${e.id}", name: e.name.clone(), tools: e.calls() })
     }
     for m in s.offered { s.offer(mut rows, mut headed, needle, m) }
     rows
 }
+priv fn State.for_agent(s: State) -> bool { s.picking is .Some(p) && p.what is .Voice }
+priv fn State.picks(s: State, reference: str) -> Msg { if s.for_agent() { .Chat(.Model(reference.clone())) } else { .Model(reference.clone()) } }
+priv fn State.model_picked(s: State) -> str { if s.for_agent() { s.speaks.model.clone() ?? "" } else { s.pipeline.translator.model.clone() } }
 /// The model's row, under its provider's heading, if it matches.
 priv fn State.offer(s: State, mut rows: Vec<Row>, mut headed: str, needle: str, m: work.Offered) {
     if !(m.name.lower().contains(needle) || m.reference.lower().contains(needle)) { return }
+    if s.for_agent() && !m.tools { return }
     if headed != m.vendor { rows.push(Row { label: s.vendor_name(m.vendor) }) }
     headed = m.vendor.clone()
     let (menu, own) = s.names_tall.lookup(m.name) ?? (15.0, 15.0)
-    rows.push(Row { msg: .Some(.Model(m.reference.clone())), label: m.name.clone(), picked: m.reference == s.pipeline.translator.model, tall: if s.picking is .Some(_) { own } else { menu } })
+    rows.push(Row { msg: .Some(s.picks(m.reference)), label: m.name.clone(), picked: m.reference == s.model_picked(), tall: if s.picking is .Some(_) { own } else { menu } })
 }
 priv fn State.languages(s: State) -> Vec<Row> {
     let needle = s.query.trim().lower()
@@ -82,7 +86,12 @@ priv fn State.rows_of(s: State, what: Pick) -> Vec<Row> needs { native.C } {
         .Recognizer => [Row { msg: .Some(.Pipeline(pipeline.PipelineConfig { recognizer: pipeline.RecognizerConfig { model: r }, ..p.clone() })), label: r.name(), picked: r == p.recognizer.model } for r in RECOGNIZERS]
         .Inpainter => [Row { msg: .Some(.Pipeline(pipeline.PipelineConfig { inpainter: pipeline.InpainterConfig { model: i, ..p.inpainter.clone() }, ..p.clone() })), label: i.name(), picked: i == p.inpainter.model } for i in INPAINTERS]
         .Fill => [Row { msg: .Some(.Pipeline(pipeline.PipelineConfig { inpainter: pipeline.InpainterConfig { fill: i, ..p.inpainter.clone() }, ..p.clone() })), label: i.name(), picked: i == p.inpainter.fill } for i in INPAINTERS]
-        .Translator => s.models()
+        .Translator | .Voice => s.models()
+        .Thinking => {
+            let all: Vec<Option<llm.Reasoning>> = [.None]
+            for r in REASONING { all.push(.Some(r)) }
+            [Row { msg: .Some(.Chat(.Reasoning(r))), label: s.words.t(reasoning_key(r)), picked: r == s.speaks.reasoning } for r in all]
+        }
         .Reasoning => {
             let all: Vec<Option<llm.Reasoning>> = [.None]
             for r in REASONING { all.push(.Some(r)) }
@@ -102,7 +111,7 @@ priv fn State.open_rows(s: State) -> Vec<Row> needs { native.C } {
     if s.picking is .Some(p) { return s.rows_of(p.what) }
     match s.choice { .Some(.Model) => s.models(), .Some(.Output) => s.languages(), _ => [] }
 }
-priv fn State.searches(s: State) -> bool { if s.picking is .Some(p) { p.what is .Translator || p.what is .Font(_) || p.what is .Family } else { true } }
+priv fn State.searches(s: State) -> bool { if s.picking is .Some(p) { p.what is .Translator || p.what is .Voice || p.what is .Font(_) || p.what is .Family } else { true } }
 
 /// Where a setting's list opens: its picked row over the setting's own box, as far as the window has room, and what's
 /// scrolled past above.
@@ -241,7 +250,7 @@ fn State.picker(s: State, mut v: ui.View<Msg>, p: Picking) needs { native.C } {
         let tall = if fonts { FONTS_TALL } else { LIST + 44.0 }
         // A bar's list drops under it, as wide as its longest row.
         let compact = p.what.on_bar()
-        let wide = if compact && !(p.what is .Fill) { p.at.w } else { p.at.w.max(176.0) }
+        let wide = if compact && !(p.what is .Fill) { p.at.w } else if p.what is .Voice { MENU_WIDTH } else { p.at.w.max(176.0) }
         let whole: f32 = 2.0 * EDGE
         if compact { for r in rows {
             wide = wide.max(v.measure_text(r.label, font(11.0)) + 28.0 + if r.i is .Some(_) || r.image != "" { 22.0 } else { 0.0 })
@@ -251,7 +260,7 @@ fn State.picker(s: State, mut v: ui.View<Msg>, p: Picking) needs { native.C } {
         let top = if compact { if below + whole > v.vp().h - 8.0 { p.at.y - 4.0 - whole } else { below } } else if s.searches() { if below + tall > v.vp().h && p.at.y - 4.0 - tall > 0.0 { p.at.y - 4.0 - tall } else { below } } else { placed(rows, p.at, v.vp()).0 - 5.0 }
         v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: p.at.x, top } }) { mut v =>
             v.col("card", ui.Box { w: .Fixed { pt: wide }, gap: 2.0, style: floating(mut v, t, 4.0) }) { mut v =>
-                if fonts { s.pick_font(mut v, p.what) } else if p.what is .Translator { s.pick_model(mut v) } else { s.list(mut v, "options", "", rows, if compact { 320.0 } else { placed(rows, p.at, v.vp()).1 }) }
+                if fonts { s.pick_font(mut v, p.what) } else if p.what is .Translator || p.what is .Voice { s.pick_model(mut v) } else { s.list(mut v, "options", "", rows, if compact { 320.0 } else { placed(rows, p.at, v.vp()).1 }) }
             }
         }
     }

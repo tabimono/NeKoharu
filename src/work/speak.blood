@@ -1,0 +1,93 @@
+/// The agent's model: one of Koharu's own, which the lane for words runs beside the pipeline's, or a provider's.
+namespace work
+
+/// What the agent's own model says to its thread: pieces of the reply as they come, then the reply, or, once it's only loaded,
+/// how many tokens it holds.
+enum Speech { Heard(llm.Heard), Over(Result<llm.Spoken, llm.Unanswered>), Holds(Result<i64, native.Failed>) }
+
+/// A model to talk with, for one thread. `close` it.
+pub struct Speaker {
+    reference: str
+    /// The way to a provider's.
+    line: Option<hosted.Line>
+    /// The tokens one of Koharu's own holds.
+    pub holds: i64
+    net: native.Net
+}
+pub fn Speaker.model(s: Speaker) -> Option<hosted.Model> { if s.line is .Some(l) { .Some(l.model.clone()) } else { .None } }
+pub fn Speaker.close(s: Speaker) needs { native.C } { s.net.close() }
+
+/// Turns of the agent's up to `turn` don't go on.
+pub fn Lanes.hush(l: Lanes, turn: u64) { l.hushed.store(turn, .SeqCst) }
+pub fn Lanes.speaks(l: Lanes, turn: u64) -> bool { l.hushed.load(.SeqCst) < turn }
+
+/// The model `reference` names, loaded or connected to.
+pub fn Lanes.speaker(l: Lanes, turn: u64, reference: str) -> Speaker needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed } {
+    let s = Speaker { reference: reference.clone(), line: .None, holds: 0, net: native.Net.open() }
+    try {
+        if reference.starts_with(KOHARU) {
+            l.order(.Words, .Speak { turn, reference: reference.clone(), talk: .None })
+            s.holds = match move (l.speech.recv() ?? .Heard(.Text(""))) {
+                .Holds(.Ok(n)) => n
+                .Holds(.Err(native.Failed { code, message })) => fail native.Failed { code, message: message.clone() }
+                _ => fail native.Failed { code: 1, message: "stopped" }
+            }
+        } else {
+            let catalog = hosted.Catalog.load()?
+            let line = l.accounts.connect(s.net, catalog, reference, { => l.speaks(turn) }) catch { accounts.Refused { message } => fail native.Failed { code: 1, message: message.clone() } }
+            line.model.limit = accounts.limit(line, s.net, catalog, { => l.speaks(turn) })
+            s.line = .Some(line)
+        }
+        s
+    } catch { native.Failed { code, message } => {
+        s.close()
+        fail native.Failed { code, message: message.clone() }
+    } }
+}
+/// Its reply to `talk`, `told` as it comes.
+pub fn Speaker.speak(s: Speaker, l: Lanes, turn: u64, talk: llm.Talk, told: llm.Heard -> ()) -> Result<llm.Spoken, llm.Unanswered> needs { native.C, std.sys.Clock, std.sys.Random } {
+    if s.line is .Some(line) {
+        return match try line.speak(talk, s.net, told, { => l.speaks(turn) }) {
+            .Ok(own) => .Ok(own)
+            .Err(hosted.Missed { why, message }) => .Err(llm.Unanswered { long: why == .TooLong, message: message.clone() })
+        }
+    }
+    l.order(.Words, .Speak { turn, reference: s.reference.clone(), talk: .Some(talk.clone()) })
+    loop {
+        match move (l.speech.recv() ?? break) {
+            .Heard(h) => told(h)
+            .Over(done) => return move done
+            .Holds(_) => ()
+        }
+    }
+    .Err(llm.Unanswered { long: false, message: "stopped" })
+}
+
+/// Does an order of the agent's, its model loaded with as many tokens as there's room for.
+fn Words.speak(mut w: Words, l: Lanes, mut store: runtime.Store, turn: u64, reference: str, talk: Option<llm.Talk>) needs { native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let ready: Result<(), native.Failed> = try { .Ok(w.voiced(l, mut store, turn, reference)?) } catch {
+        native.Failed { code, message } => .Err(native.Failed { code, message: message.clone() })
+        std.sys.IoError { kind, .. } => .Err(native.Failed { code: 1, message: "$kind" })
+    }
+    let .Some(own) = talk else {
+        l.say(.Holds(match ready { .Ok(_) => .Ok(w.voice[0].1.context), .Err(native.Failed { code, message }) => .Err(native.Failed { code, message: message.clone() }) }))
+        return
+    }
+    if ready is .Err(native.Failed { message, .. }) { return l.say(.Over(.Err(llm.Unanswered { long: false, message: message.clone() }))) }
+    l.say(.Over(try { .Ok(w.voice[0].1.speak(own, { h => l.say(.Heard(h.clone())) }, { => l.speaks(turn) })?) } catch {
+        llm.TooLong { message } => .Err(llm.Unanswered { long: true, message: message.clone() })
+        native.Failed { message, .. } => .Err(llm.Unanswered { long: false, message: message.clone() })
+    }))
+}
+priv fn Lanes.say(l: Lanes, move s: Speech) { let _ = l.speech.send(move s) }
+/// Loads `reference` as the agent's model, unless it is.
+priv fn Words.voiced(mut w: Words, l: Lanes, mut store: runtime.Store, turn: u64, reference: str) needs { native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
+    if w.voice.len() > 0 && w.voice[0].0 == reference { return }
+    w.hush()
+    if !l.speaks(turn) { fail native.Failed { code: 1, message: "stopped" } }
+    w.voice.push((reference.clone(), w.loaded(mut store, reference, true, 1 << 30, { t =>
+        l.tell(.Moved(t.clone()))
+        l.speaks(turn)
+    })?))
+}
+fn Words.hush(mut w: Words) needs { native.Llama } { while move w.voice.try_pop() is .Some((_, own)) { own.close() } }

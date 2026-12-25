@@ -117,6 +117,9 @@ enum Msg {
     Row(RowMsg)
     Show(Panel)
     Told(ToldMsg)
+    Chat(ChatMsg)
+    /// The agent's run told something.
+    Spoke
     Seek(SeekMsg)
     /// The history's window dragged this far from its corner, from this far, or closed; and the step gone to.
     Shift(Option<(Spot, Spot)>)
@@ -319,6 +322,10 @@ struct State {
     replace_wide: f32 = 0.0
     lit: Option<u64> = .None
     areas: Vec<Area> = []
+    chat: Chat = Chat {}
+    /// The agent's settings, and as the file has them.
+    speaks: AgentConfig = AgentConfig {}
+    spoken: AgentConfig = AgentConfig {}
     /// The providers and whether each is connected, and the models of those that are.
     vendors: Vec<(str, bool)> = []
     offered: Vec<work.Offered> = []
@@ -529,6 +536,7 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
         .Row(msg) => s.on_rows(lanes, move msg, mut c)?
         .Show(panel) => s.to_panel(panel)
         .Told(msg) => s.on_told(lanes, move msg, mut c)?
+        .Chat(msg) => s.on_chat(lanes, move msg, mut c)?
         .Seek(msg) => s.on_seek(move msg, mut c)?
         .Shift(to) => s.history = to
         .GoTo(step) => {
@@ -585,7 +593,7 @@ priv fn State.go(mut s: State, id: scene.Id) {
     s.open[0].canvas.cancel()
 }
 
-priv fn State.show(mut s: State, lanes: work.Lanes, name: str, move session: scene.Session, mut c: ui.Cmds<Msg>) needs { native.Sd, native.C } {
+priv fn State.show(mut s: State, lanes: work.Lanes, name: str, move session: scene.Session, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, native.Sd, native.C } {
     s.leave(lanes)
     let first = first_page(session.project)
     let project = Project { name: name.clone(), session: move session, page: first }
@@ -598,8 +606,9 @@ priv fn State.show(mut s: State, lanes: work.Lanes, name: str, move session: sce
 }
 
 /// Closes the project, and ends its runs.
-priv fn State.leave(mut s: State, lanes: work.Lanes) needs { native.Sd, native.C } {
+priv fn State.leave(mut s: State, lanes: work.Lanes) needs { std.sys.Clock, native.Sd, native.C } {
     s.stop(lanes)
+    s.new_chat(lanes)
     s.runs.all.clear()
     s.choice = .None
     s.actions = .None

@@ -286,7 +286,7 @@ fn State.sidebar(s: State, mut v: ui.View<Msg>) {
         rule(mut v, t, "rule", true)
         v.col("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-                for (panel, i, key) in [(Panel.Layers, Icon.Layers, "layers.title"), (Panel.Story, Icon.BookOpenText, "story.title")] {
+                for (panel, i, key) in [(Panel.Layers, Icon.Layers, "layers.title"), (Panel.Story, Icon.BookOpenText, "story.title"), (Panel.Agent, Icon.Bot, "agent.title")] {
                     let on = s.panel == panel
                     let color = if on { t.primary } else { t.muted }
                     v.col(key, ui.Box { w: .Hug, h: .Fill }) { mut v =>
@@ -296,14 +296,14 @@ fn State.sidebar(s: State, mut v: ui.View<Msg>) {
                             icon(mut v, "icon", i, 12.0, color)
                             v.text("name", s.words.t(key), ink(mut v, color, semibold(10.0)))
                         }
-                        // The key goes to the one of the two that isn't in front.
-                        if !on { s.tipped(mut v, s.words.t(key), s.shortcut(.Layers), true) }
+                        // The key goes to Layers, or to Story from there.
+                        if panel == (if s.panel is .Layers { Panel.Story } else { Panel.Layers }) { s.tipped(mut v, s.words.t(key), s.shortcut(.Layers), true) }
                         if on { v.rect("under", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: .Some(t.primary) }) }) }
                     }
                 }
             }
             rule(mut v, t, "line", false)
-            if s.panel is .Story { s.story(mut v) } else { s.layers(mut v) }
+            match s.panel { .Layers => s.layers(mut v), .Story => s.story(mut v), .Agent => s.chat(mut v) }
         }
     }
 }

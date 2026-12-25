@@ -7,6 +7,8 @@ struct Words {
     device: Option<runtime.Device> = .None
     /// Each model, by its name in the settings and whether it sees images.
     models: Vec<(str, bool, llm.Local)> = []
+    /// The agent's, by its name, while there is one.
+    voice: Vec<(str, llm.Local)> = []
     /// One once a page was translated.
     library: Vec<page.Library> = []
     /// Of the project translated last.
@@ -39,6 +41,7 @@ fn Words.settle(mut w: Words, config: Option<pipeline.PipelineConfig>) needs { n
 
 fn Words.close(move w: Words) needs { native.Llama, native.C, std.sys.Fs, std.sys.Process } {
     w.settle(.None)
+    w.hush()
     let Words { agent, .. } = move w
     agent.drain_with { move a => a.close() }
 }
@@ -47,19 +50,22 @@ fn Words.close(move w: Words) needs { native.Llama, native.C, std.sys.Fs, std.sy
 /// and with `eyes` its projector, if it reads images: where it is in `models`.
 priv fn Words.model(mut w: Words, l: Lanes, mut store: runtime.Store, job: Job, reference: str, eyes: bool, room: i64) -> u64 needs { native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
     for i in 0..w.models.len() { if w.models[i].0 == reference && w.models[i].1 == eyes { return i } }
+    w.models.push((reference.clone(), eyes, w.loaded(mut store, reference, eyes, room, { t => l.moved(t, job.run) })?))
+    w.models.len() - 1
+}
+fn Words.loaded(mut w: Words, mut store: runtime.Store, reference: str, eyes: bool, room: i64, moved: runtime.Transfer -> bool) -> llm.Local needs { native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
     let own = reference[KOHARU.len()..reference.len()].clone()
     let named = own.split(":")
     let size = if named.len() > 1 { named[1].clone() } else { "" }
     let .Some(entry) = llm.entry_of(named[0]) else { fail native.Failed { code: 1, message: "Koharu has no model ${named[0]}" } }
     let .Some(q) = entry.quantization(size) else { fail native.Failed { code: 1, message: "${named[0]} has no $size quantization" } }
     let sees = eyes && entry.projector != ""
-    if w.device is .None { w.device = .Some(store.llama({ t => l.moved(t, job.run) })?) }
+    if w.device is .None { w.device = .Some(store.llama({ t => moved(t) })?) }
     let files = q.files.clone()
     if sees { files.push(entry.projector.clone()) }
-    let at = store.files(runtime.Repository { id: entry.repository.clone(), commit: entry.commit.clone() }, files, { t => l.moved(t, job.run) })?
+    let at = store.files(runtime.Repository { id: entry.repository.clone(), commit: entry.commit.clone() }, files, { t => moved(t) })?
     let device: i32 = if w.device is .Some(d) { d.index } else { 0 }
-    w.models.push((reference.clone(), eyes, llm.load(entry, llm.Files { model: "$at/${files[0]}", projector: if sees { "$at/${entry.projector}" } else { "" }, device }, room)?))
-    w.models.len() - 1
+    llm.load(entry, llm.Files { model: "$at/${files[0]}", projector: if sees { "$at/${entry.projector}" } else { "" }, device }, room)?
 }
 
 /// It takes so long over a page that the other stages go on meanwhile, as they do beside a translation.

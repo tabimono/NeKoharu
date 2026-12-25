@@ -3,7 +3,7 @@
 /// Story shows. Editing a field edits its layer; focusing it selects the layer, showing its page first.
 namespace app
 
-@derive(Copy, Eq) enum Panel { Layers, Story }
+@derive(Copy, Eq) enum Panel { Layers, Story, Agent }
 
 /// A text of the project: its page's place and id, its number there, its layer, and what it says. A text layer has no source.
 struct Plain { page: u64, on: scene.Id, number: u64, layer: scene.Id, block: bool, source: str, words: str, sfx: bool, locked: bool, kind: str }
@@ -27,6 +27,7 @@ fn told_in() -> ui.Id { ui.key("root").child("editor").child("middle").child("si
 fn State.to_panel(mut s: State, panel: Panel) {
     if s.panel == panel { return }
     s.panel = panel
+    s.chat.moved = true
     s.unfocus()
     // What it shows first is the page's and the selection's.
     s.followed = []
@@ -84,7 +85,7 @@ priv fn State.tell(mut s: State) {
     let old: Map<Place, u64> = Map.new()
     for i in 0..s.areas.len() { let _ = old.replace(s.areas[i].place, i) }
     let next: Vec<Area> = []
-    for place in [Place.Find, Place.Replacement] { if old.get_cloned(place) is .Some(i) { next.push(s.areas[i].clone()) } }
+    for place in [Place.Find, Place.Replacement, Place.Message] { if old.get_cloned(place) is .Some(i) { next.push(s.areas[i].clone()) } }
     for p in s.plain {
         for source in [true, false] {
             if source && !p.block { continue }
@@ -101,7 +102,7 @@ priv fn State.tell(mut s: State) {
 const EDGE_TOLD: f32 = 4.0
 /// Sets the list's texts, and what Find found, where they go, and answers what's to be shown of them.
 fn State.lay_told(mut s: State, host: u64) needs { ui.WindowHost, native.C } {
-    if s.open.len() == 0 || s.panel is .Layers || s.settings_at is .Some(_) { return }
+    if s.open.len() == 0 || !(s.panel is .Story) || s.settings_at is .Some(_) { return }
     s.tell()
     if s.laid != .Some(s.room.side) {
         s.laid = .Some(s.room.side)
@@ -112,13 +113,13 @@ fn State.lay_told(mut s: State, host: u64) needs { ui.WindowHost, native.C } {
         s.replace_wide = s.room.side - 47.0 - acts[0] - acts[1]
         let wide = s.room.side - 41.0
         for i in 0..s.areas.len() {
-            let width = match s.areas[i].place { .Find => s.room.side - 118.0, .Replacement => s.replace_wide, _ => wide }
+            let width = match s.areas[i].place { .Find => s.room.side - 118.0, .Replacement => s.replace_wide, .Message => continue, _ => wide }
             s.areas[i].lay(host, width)
         }
         s.told = []
         let (at, top): (u64, f32) = (0, 0.0)
         // The boxes follow the texts, after Find's own.
-        let next: u64 = if s.box_of(.Find) is .Some(_) { 2 } else { 0 }
+        let next: u64 = if s.box_of(.Find) is .Some(_) { 2 } else { 0 } + if s.box_of(.Message) is .Some(_) { 1 } else { 0 }
         for id in s.open[0].session.project.order {
             let page = ToldPage { id, top, tall: 24.0, texts: [] }
             while at < s.plain.len() && s.plain[at].on == id {
