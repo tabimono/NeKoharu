@@ -137,6 +137,10 @@ fn State.hear(mut s: State, lanes: work.Lanes, mut c: ui.Cmds<Msg>) needs { nati
                 s.awaited -= 1
                 s.checked(move found, asked)
             }
+            .Renewed(reason) => {
+                s.awaited -= 1
+                s.renewed(reason, mut c)
+            }
             .Found { pages, reason } => s.found(move pages, reason, mut c)?
             .Placed { to, held, reason } => s.sent_to(lanes, to, held, reason)?
             .Exported { names, reason } => {

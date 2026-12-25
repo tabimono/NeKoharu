@@ -103,4 +103,6 @@ Tsurugi, NeKoharu before it, is a local-first manga translator: a native desktop
 - What the canvas shows without an edit, such as a value being tried, has to clear `Project.drawn`, or it isn't drawn until something else changes.
 - The look is Blood's own site's: near-black, blood red `#dc1f3a`, square corners, one monospaced face. Colours are in `src/app/theme.blood`; give no style a `radius`, except a marker over a picture.
 - The interface's fonts are `assets/fonts`, built into the program and written to the store for the window to open. A letter is 0.6 of its size wide, more than a system face's: measure a label or leave it room, and look at Russian, French and Spanish.
+- The app updates itself from GitHub's latest release (`src/work/release.blood`): it takes `Tsurugi-x86_64.AppImage` and `Tsurugi-setup.exe` by those names, with GitHub's own `digest`, so a release has both under them, and its tag is `v` and `VERSION` of `src/pipeline/stages.blood`. The user agent in `src/runtime` and Antigravity's `clientInfo` have the version too.
+- To try an update, build an older `VERSION` whose `LATEST` is a local server's `latest.json`. An AppImage in a sandbox without FUSE needs `APPIMAGE_EXTRACT_AND_RUN=1`.
 - What still says `koharu` has to: the `koharu/…` model references, the `koharu` attributes and `.khr` of projects, and upstream's repositories.

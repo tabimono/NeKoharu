@@ -1,14 +1,25 @@
-/// A newer version than this one, which GitHub tells.
+/// A newer version than this one, which GitHub tells, and its taking this one's place.
 namespace work
 
 priv const LATEST: str = "https://api.github.com/repos/tabimono/Tsurugi/releases/latest"
 
-@derive(Eq, std.Json) priv struct Published { tag_name: str, html_url: str, body: Option<str> = .None }
-/// A version, what's new in it, and the page it's downloaded from.
-@derive(Eq) pub struct Release { pub version: str, pub notes: str, pub page: str }
+@derive(Eq, std.Json) priv struct Published { tag_name: str, html_url: str, body: Option<str> = .None, assets: Vec<Asset> = [] }
+@derive(Eq, std.Json) priv struct Asset { name: str, browser_download_url: str, digest: Option<str> = .None }
+/// A version, what's new in it, the page it's downloaded from, and its file for this machine with the SHA-256 it has, unless
+/// this copy of the app can't be replaced with it.
+@derive(Eq) pub struct Release { pub version: str, pub notes: str, pub page: str, pub file: Option<(str, str)> }
+
+/// Where a newer version is downloaded to: over the AppImage this runs from, or, on Windows, the installer in the store.
+/// None when this is neither: a terminal inside another AppImage has that one's variables, so the program has to be in it.
+priv fn renewed_at(store: str) -> Option<str> needs { std.sys.Env, std.sys.Process } {
+    if runtime.windows() { return .Some("$store/update/Tsurugi-setup.exe") }
+    let (image, inside) = (std.sys.Env.var_non_empty("APPIMAGE")?, std.sys.Env.var_non_empty("APPDIR")?)
+    let own = (try std.sys.Process.self_path()).ok()?
+    if own.starts_with("$inside/") { .Some(image) } else { .None }
+}
 
 /// The newest version, if it's newer than this one; none too when GitHub can't be asked.
-fn newer() -> Option<Release> needs { native.C } {
+fn Lanes.newer(l: Lanes) -> Option<Release> needs { native.C } {
     let net = native.Net.open()
     let q = net.get(LATEST, [("User-Agent", "tsurugi/${pipeline.VERSION}"), ("Accept", "application/vnd.github+json")], 15_000)
     while q.progress() == .Running { net.wait(100) }
@@ -18,8 +29,39 @@ fn newer() -> Option<Release> needs { native.C } {
     let own: Published = (try std.json.decode<Published>(body)).ok()?
     let version = if own.tag_name.starts_with("v") { own.tag_name[1..].clone() } else { own.tag_name.clone() }
     if !later(version, pipeline.VERSION) || !own.html_url.starts_with("https://github.com/") { return .None }
-    .Some(Release { version, notes: own.body ?? "", page: own.html_url })
+    let name = if runtime.windows() { "Tsurugi-setup.exe" } else { "Tsurugi-x86_64.AppImage" }
+    let file: Option<(str, str)> = .None
+    for a in own.assets { if l.renewal is .Some(_) && a.name == name && a.digest is .Some(sum) && sum.starts_with("sha256:") { file = .Some((a.browser_download_url.clone(), sum[7..].clone())) } }
+    .Some(Release { version, notes: own.body ?? "", page: own.html_url, file })
 }
+
+/// Downloads `release` to its place, unless a stop comes first.
+pub fn Lanes.renew(l: Lanes, release: Release) { l.order(.Exports, .Renew { release: release.clone(), turn: l.renewing.load(.SeqCst) }) }
+pub fn Lanes.stop_renewing(l: Lanes) { let _ = l.renewing.fetch_add(1, .SeqCst) }
+priv fn Lanes.renews(l: Lanes, turn: u64) -> bool { l.open() && l.renewing.load(.SeqCst) == turn }
+fn Lanes.renewed(l: Lanes, mut store: runtime.Store, release: Release, turn: u64) -> str needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Some(to) = l.renewal else { return "" }
+    let .Some((url, sum)) = release.file else { return "" }
+    if !l.renews(turn) { return runtime.STOPPED }
+    // The dialog says why it failed.
+    let done: Result<(), native.Failed> = try store.renewal(url, sum, to) { t =>
+        l.tell(.Moved(if t.state is .Failed(_) { runtime.Transfer { state: .Failed(runtime.STOPPED), ..t.clone() } } else { t.clone() }))
+        l.renews(turn)
+    }
+    if done is .Err(e) { if l.renews(turn) { e.message.clone() } else { runtime.STOPPED } } else { "" }
+}
+/// Starts the version downloaded, which opens `file`, once this process is over. Windows' installer waits for that itself.
+pub fn Lanes.restart(l: Lanes, file: Option<str>) needs { std.sys.Process } fails { std.sys.IoError } {
+    let .Some(to) = l.renewal else { return }
+    let command = if runtime.windows() { std.sys.argv_command([to.clone()]) } else { std.sys.argv_command(["/bin/sh", "-c", WAIT, to.clone(), "${std.sys.Process.pid()}"]) }
+    if file is .Some(path) && !runtime.windows() { command.args.push(path.clone()) }
+    // NSIS finds an option's value in quotes of its own only.
+    if runtime.windows() { command.raw_win_args = .Some("/S /UPDATE${if file is .Some(path) { " /OPEN=\"${path.replace("/", "\\")}\"" } else { "" }}") }
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, detached: true, ..std.sys.SpawnOptions.piped() })?
+    // Only one that isn't started apart may refuse.
+    if move child.detach() is .Err(e) { (move e).child.abort() }
+}
+priv const WAIT: str = "own=$$1; shift; n=0; while [ $$n -lt 300 ] && kill -0 $$own 2>/dev/null; do sleep .1; n=$$((n+1)); done; exec \"$$0\" \"$$@\""
 /// Whether version `a` comes after `b`, each its numbers between dots.
 priv fn later(a: str, b: str) -> bool {
     let (x, y) = (numbers(a), numbers(b))

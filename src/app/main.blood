@@ -172,7 +172,9 @@ priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, talker: Talke
     pet.close()
     state.store(lanes)
     state.keep()
+    let file: Option<str> = if state.open.len() > 0 { .Some(state.open[0].session.path.clone()) } else { .None }
     state.end()
+    if state.restarts { try { lanes.restart(file)? } catch { e => std.sys.Stdio.eprintln("the new version can't be started: $e") } }
     state.rest(lanes, talker, gallery)
     0
 }
@@ -185,7 +187,7 @@ priv fn State.rest(mut s: State, lanes: work.Lanes, talker: Talker, gallery: wor
         for news in lanes.heard() {
             if news is .Ended { job, .. } { s.idle.push(job.lane()) }
             if news is .Fonts { .. } { s.fetching = false }
-            if news is .Families(_) || news is .Preview { .. } || news is .Hardware(_) || news is .Release { .. } { s.awaited -= 1 }
+            if news is .Families(_) || news is .Preview { .. } || news is .Hardware(_) || news is .Release { .. } || news is .Renewed(_) { s.awaited -= 1 }
             if news is .Placed { .. } || news is .Exported { .. } { s.sending = .None }
             if news is .Found { .. } { s.bringing.clear() }
             if news is .Providers { .. } || news is .Models(_) || news is .Settled { .. } { s.asking -= 1 }

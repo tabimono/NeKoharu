@@ -115,6 +115,30 @@ pub fn Store.pets(mut s: Store, tell: Transfer -> bool) -> str needs { native.C,
     remove_others(at)
     at
 }
+/// Downloads a program from `url` to `to`, in place of what's there, if its SHA-256 is `sum`.
+pub fn Store.renewal(mut s: Store, url: str, sum: str, to: str, tell: Transfer -> bool) needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed } {
+    let staged = "$to.new"
+    s.sent += 1
+    let id = s.sent
+    try {
+        std.sys.Fs.make_dir_all(folder_of(to))?
+        fetch(url, staged, id, tell)?
+        if std.enc.hex_str(std.crypto.sha256(std.sys.Fs.read(staged)?)) != sum { fail native.Failed { code: 1, message: "$url isn't the file that was published" } }
+        let own = std.sys.Fs.open(staged, .ReadWrite)?
+        defer { let _ = try std.sys.Fs.close(move own) }
+        std.sys.set_file_mode(own, 0o755)?
+        std.sys.Fs.rename(staged, to)?
+    } catch {
+        native.Failed { code, message } => {
+            let _ = try std.sys.Fs.remove(staged)
+            fail native.Failed { code, message: message.clone() }
+        }
+        std.sys.IoError { kind, .. } => {
+            let _ = try std.sys.Fs.remove(staged)
+            fail native.Failed { code: 1, message: "$to: $kind" }
+        }
+    }
+}
 /// The platform Koharu's releases name this one.
 priv fn platform() -> str { if windows() { "x86_64-pc-windows-msvc" } else { "x86_64-unknown-linux-gnu" } }
 /// How this platform names the library `name`.

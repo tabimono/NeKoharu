@@ -33,7 +33,7 @@ From the [latest release](https://github.com/tabimono/Tsurugi/releases/latest):
 - **Linux** x86-64, glibc 2.38 or newer: make `Tsurugi-x86_64.AppImage` executable and run it.
 - **Windows** 10 or newer, x64: run `Tsurugi-setup.exe`. It isn't signed, so SmartScreen may ask first: *More info*, then *Run anyway*.
 
-Models are downloaded when they are first used.
+Models are downloaded when they are first used. When there is a newer version, the app offers it and updates itself.
 
 ## Hardware
 

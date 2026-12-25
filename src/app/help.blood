@@ -1,14 +1,20 @@
 /// The Help menu: what Tsurugi is, and whether there's a newer version.
 namespace app
 
-/// What the check for a newer version found, or its dialog's end.
-enum Update { Latest, Newer(work.Release) }
+/// What the check for a newer version found.
+enum Update { Latest, Newer(work.Release, Renewal) }
+/// How far the newer version is: only told of, on its way, here, or why it can't be had.
+@derive(Eq) enum Renewal { Told, Coming, Here, Failed(str) }
 
 enum HelpMsg {
     About(bool)
     Check
     Close
     Visit(str)
+    /// Downloads the newer version, gives that up, and starts it in this one's place.
+    Renew
+    Leave
+    Restart
 }
 
 const HELP: [(str, str); 4] = [
@@ -21,7 +27,7 @@ priv const AUTHOR: str = "Mayo Takanashi"
 priv const ABOUT: f32 = 320.0
 priv const NOTES: f32 = 432.0
 
-fn State.on_help(mut s: State, lanes: work.Lanes, msg: HelpMsg) needs { native.C } {
+fn State.on_help(mut s: State, lanes: work.Lanes, msg: HelpMsg, mut c: ui.Cmds<Msg>) needs { native.C } {
     s.menu = .None
     match msg {
         .About(on) => s.about = on
@@ -30,6 +36,19 @@ fn State.on_help(mut s: State, lanes: work.Lanes, msg: HelpMsg) needs { native.C
         .Visit(url) => {
             s.update = .None
             native.browse(url)
+        }
+        .Renew => if s.update is .Some(.Newer(own, _)) {
+            lanes.renew(own)
+            s.awaited += 1
+            s.update = .Some(.Newer(own.clone(), .Coming))
+        }
+        .Leave => {
+            lanes.stop_renewing()
+            s.update = .None
+        }
+        .Restart => {
+            s.restarts = true
+            c.quit()
         }
     }
 }
@@ -41,7 +60,15 @@ fn State.check_newer(mut s: State, lanes: work.Lanes, asked: bool) {
 }
 fn State.checked(mut s: State, move found: Option<work.Release>, asked: bool) {
     s.checking = false
-    s.update = if move found is .Some(own) { .Some(.Newer(move own)) } else if asked { .Some(.Latest) } else { s.update.clone() }
+    s.update = if move found is .Some(own) { .Some(.Newer(move own, .Told)) } else if asked { .Some(.Latest) } else { s.update.clone() }
+}
+/// The newer version is here, or why not. The app restarts in it, unless that would end what runs.
+fn State.renewed(mut s: State, reason: str, mut c: ui.Cmds<Msg>) {
+    let .Some(.Newer(own, .Coming)) = s.update else { return }
+    if reason == runtime.STOPPED { return }
+    let idle = !s.running() && s.sending is .None && s.chat.running is .None && !s.importing()
+    s.update = .Some(.Newer(own.clone(), if reason == "" { .Here } else { .Failed(reason.clone()) }))
+    if reason == "" && idle { c.send(.Help(.Restart)) }
 }
 
 /// The most points across the app's picture is shown.
@@ -58,16 +85,17 @@ fn State.paint_logo(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, nati
 }
 
 /// Sets the new version's notes.
-fn State.lay_notes(mut s: State, host: u64) needs { ui.WindowHost, native.C } { if s.update is .Some(.Newer(own)) { s.notes.lay_marked(host, own.notes, NOTES - 72.0) } }
+fn State.lay_notes(mut s: State, host: u64) needs { ui.WindowHost, native.C } { if s.update is .Some(.Newer(own, _)) { s.notes.lay_marked(host, own.notes, NOTES - 72.0) } }
 
 /// What Tsurugi is, or what the check for a newer version found.
 fn State.help_card(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
-    let away: Msg = if s.about { .Help(.About(false)) } else { .Help(.Close) }
+    let coming = !s.about && s.update is .Some(.Newer(_, .Coming))
+    let away: Msg = if s.about { .Help(.About(false)) } else if coming { .Help(.Leave) } else { .Help(.Close) }
     v.stack("help", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, fade_enter: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, away.clone())
         v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0, 0.4)) }) })
-        v.on_click(away.clone())
+        if !coming { v.on_click(away.clone()) }
         v.decorative()
         v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.3, pad: ui.Insets.all(20.0) })
@@ -98,31 +126,60 @@ priv fn State.about_app(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-/// That there's a newer version, what's new in it, and where to get it; or that this one is the latest.
+/// That there's a newer version, what's new in it, and how far it is; or that this one is the latest.
 priv fn State.about_update(s: State, mut v: ui.View<Msg>, own: Update) {
     let t = s.theme
-    let (key, version, notes, page): (str, str, str, str) = match own { .Latest => ("updater.latest", pipeline.VERSION, "", ""), .Newer(r) => ("updater.available", r.version.clone(), r.notes.clone(), r.page.clone()) }
+    let (key, version, stage): (str, str, Renewal) = match own {
+        .Latest => ("updater.latest", pipeline.VERSION, .Told)
+        .Newer(r, stage) => (match stage { .Coming => "updater.downloading", .Failed(_) => "updater.error", _ => "updater.available" }, r.version.clone(), stage.clone())
+    }
+    let sign: Icon = if own is .Latest { .CircleCheck } else if stage is .Failed(_) { .CircleAlert } else { .Download }
     v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 16.0 }) { mut v =>
-        v.col("badge", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, pad: ui.Insets.all(10.0), style: v.style(ui.Style { bg: .Some(t.well) }) }) { mut v => icon(mut v, "icon", if page == "" { .CircleCheck } else { .Download }, 20.0, t.fg) }
+        v.col("badge", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, pad: ui.Insets.all(10.0), style: v.style(ui.Style { bg: .Some(t.well) }) }) { mut v => icon(mut v, "icon", sign, 20.0, if stage is .Failed(_) { t.danger } else { t.fg }) }
         v.col("about", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
             v.text("title", s.words.t("$key.title"), ink(mut v, t.fg, semibold(14.0)))
             // The version stands out, as the translations mark it.
             v.row("text", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 let n: u64 = 0
-                for part in s.words.with("$key.description", "version", version).replace("</strong>", "<strong>").split("<strong>") {
+                for part in s.words.with(if stage is .Coming { "$key.subtitle" } else { "$key.description" }, "version", version).replace("</strong>", "<strong>").split("<strong>") {
                     if part != "" { v.text("$n", part, ink(mut v, if n == 1 { t.fg } else { t.muted }, if n == 1 { medium(12.0) } else { font(12.0) })) }
                     n += 1
                 }
             }
         }
     }
-    if page != "" {
-        v.scroll("notes", ui.Box { w: .Fill, h: .Fixed { pt: 256.0 }, pad: ui.Insets.all(12.0), style: v.style(ui.Style { bg: .Some(t.well) }) }) { mut v =>
-            if notes.trim() == "" { v.text("none", s.words.t("updater.noNotes"), ink(mut v, t.muted, font(12.0))) } else { v.stack("said", ui.Box { w: .Fill, h: .Fixed { pt: s.notes.tall } }) { mut v => s.notes.draw(mut v, t, .Muted, scene.Range { from: 0, to: 0 }) } }
+    let .Newer(r, _) = own else {
+        v.row("buttons", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => plain_button(mut v, t, "later", s.words.t("updater.close"), .Help(.Close)) }
+        return
+    }
+    match stage {
+        .Coming => {
+            let a: view Activity = s.activity
+            v.col("coming", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                let width = NOTES - 40.0
+                v.stack("bar", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.well) }) }) { mut v =>
+                    v.rect("done", ui.Box { w: .Fixed { pt: (width * a.done).max(4.0) }, h: .Fill, style: v.style(ui.Style { bg: .Some(t.primary) }) })
+                }
+                v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.text_box("left", a.left, .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.muted, font(11.0)))
+                    v.text("right", a.right, ink(mut v, t.muted, font(11.0)))
+                }
+            }
+        }
+        .Failed(why) => v.text_box("why", why, .Fill, .Hug, ink(mut v, t.muted, font(11.0)))
+        _ => v.scroll("notes", ui.Box { w: .Fill, h: .Fixed { pt: 256.0 }, pad: ui.Insets.all(12.0), style: v.style(ui.Style { bg: .Some(t.well) }) }) { mut v =>
+            if r.notes.trim() == "" { v.text("none", s.words.t("updater.noNotes"), ink(mut v, t.muted, font(12.0))) } else { v.stack("said", ui.Box { w: .Fill, h: .Fixed { pt: s.notes.tall } }) { mut v => s.notes.draw(mut v, t, .Muted, scene.Range { from: 0, to: 0 }) } }
         }
     }
     v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
-        plain_button(mut v, t, "later", s.words.t(if page == "" { "updater.close" } else { "updater.later" }), .Help(.Close))
-        if page != "" { button(mut v, t, "get", s.words.t("updater.update"), true, false, .Hug, .Help(.Visit(page))) }
+        if stage is .Coming {
+            plain_button(mut v, t, "leave", s.words.t("common.cancel"), .Help(.Leave))
+            return
+        }
+        plain_button(mut v, t, "later", s.words.t("updater.later"), .Help(.Close))
+        if stage is .Failed(_) {
+            plain_button(mut v, t, "page", s.words.t("menu.github"), .Help(.Visit(r.page.clone())))
+            button(mut v, t, "again", s.words.t("updater.retry"), true, false, .Hug, .Help(.Renew))
+        } else { button(mut v, t, "get", s.words.t("updater.update"), true, false, .Hug, .Help(if stage is .Here { .Restart } else if r.file is .Some(_) { .Renew } else { .Visit(r.page.clone()) })) }
     }
 }

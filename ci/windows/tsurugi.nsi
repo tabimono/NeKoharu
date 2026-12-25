@@ -32,14 +32,20 @@ VIAddVersionKey LegalCopyright "MIT OR Apache-2.0"
 !insertmacro MUI_LANGUAGE "Russian"
 !insertmacro MUI_LANGUAGE "Japanese"
 
-; A program that runs can't be written over.
+; A program that runs can't be written over. One that updates itself ends in a moment.
 !macro closed un
 Function ${un}closed
+  StrCpy $1 0
   again:
   IfFileExists "$INSTDIR\tsurugi.exe" 0 free
   ClearErrors
   FileOpen $0 "$INSTDIR\tsurugi.exe" a
   IfErrors 0 shut
+  IfSilent 0 +5
+  IntCmp $1 120 +4
+  IntOp $1 $1 + 1
+  Sleep 250
+  Goto again
   MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Tsurugi is running: close it first." /SD IDCANCEL IDRETRY again
   Abort
   shut:
@@ -84,6 +90,17 @@ Section
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegDWORD HKCU "${KEY}" "EstimatedSize" $0
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+  ; The app that updated itself starts again, with the project it had.
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  IfErrors end
+  ${GetOptions} $0 "/OPEN=" $1
+  IfErrors 0 +3
+  Exec '"$INSTDIR\tsurugi.exe"'
+  Goto end
+  Exec '"$INSTDIR\tsurugi.exe" "$1"'
+  end:
 SectionEnd
 
 ; Projects, settings and models stay.

@@ -74,7 +74,7 @@ priv fn Running.start(p: Place, program: str, goes: () -> bool) -> Result<Runnin
     match move (try std.sys.spawn_io(command, std.sys.SpawnOptions { stderr: .Null, ..std.sys.SpawnOptions.piped() })) {
         .Ok(child) => {
             let r = Running { child: move child, folder, heard: std.bytes.Bytes.new() }
-            let hello = r.call("initialize", "{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"auth\":{\"terminal\":false}},\"clientInfo\":{\"name\":\"tsurugi\",\"version\":\"0.128.0\"}}", goes, { _ => .None })
+            let hello = r.call("initialize", "{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"auth\":{\"terminal\":false}},\"clientInfo\":{\"name\":\"tsurugi\",\"version\":\"0.129.0\"}}", goes, { _ => .None })
             if hello is .Err(b) {
                 r.close()
                 return .Err(b)

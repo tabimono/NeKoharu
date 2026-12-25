@@ -357,6 +357,8 @@ struct State {
     /// Whether what Tsurugi is shows, what a check for a newer version found, its notes as they're set, and whether one goes on.
     about: bool = false
     update: Option<Update> = .None
+    /// Whether the version that was downloaded starts once this one ends.
+    restarts: bool = false
     notes: Prose = Prose {}
     checking: bool = false
     logo_of: Option<ui.ImageId> = .None
@@ -620,7 +622,7 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
         .Chat(msg) => s.on_chat(lanes, move msg, mut c)?
         .Gallery(msg) => s.on_gallery(move msg)
         .Projects(text) => s.sought = text
-        .Help(msg) => s.on_help(lanes, msg)
+        .Help(msg) => s.on_help(lanes, msg, mut c)
         .Reader(msg) => s.on_reader(msg, mut c)?
         .Seek(msg) => s.on_seek(move msg, mut c)?
         .Shift(to) => s.history = to
