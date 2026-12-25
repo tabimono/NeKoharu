@@ -8,7 +8,7 @@ fn editor(s: State, mut v: ui.View<Msg>) needs { native.C } {
     let o: view Project = s.open[0]
     v.key(.Hotkey { id: ui.DROPPED }, ui.Mods {}, .Dropped)
     // What's open over the editor keeps the keys.
-    if s.menu is .None && s.choice is .None && s.importing_at is .None && s.actions is .None && s.card is .None && s.picking is .None && s.doomed_pages.len() == 0 {
+    if s.menu is .None && s.choice is .None && s.importing_at is .None && s.actions is .None && s.layer_menu is .None && s.card is .None && s.picking is .None && s.doomed_pages.len() == 0 {
         for (own, act) in [(Shortcut.Undo, Act.Undo), (Shortcut.Redo, Act.Redo), (Shortcut.SelectAll, Act.SelectAll), (Shortcut.Fit, Act.Fit), (Shortcut.ActualSize, Act.ActualSize), (Shortcut.ZoomIn, Act.ZoomIn), (Shortcut.ZoomOut, Act.ZoomOut), (Shortcut.Rulers, Act.Rulers), (Shortcut.Grid, Act.Grid), (Shortcut.Snap, Act.Snap), (Shortcut.Deselect, Act.Deselect)] { s.bind(mut v, own, .Act(act)) }
         if o.canvas.typing.len() == 0 {
             s.bind(mut v, .Paste, .Act(.Paste))
@@ -32,7 +32,7 @@ fn editor(s: State, mut v: ui.View<Msg>) needs { native.C } {
                 s.command_bar(mut v)
                 s.canvas(mut v)
             }
-            s.layers(mut v)
+            s.sidebar(mut v)
         }
         s.status(mut v)
     }
@@ -43,6 +43,8 @@ fn editor(s: State, mut v: ui.View<Msg>) needs { native.C } {
     if s.picking is .Some(p) { s.picker(mut v, p) }
     if s.tip is .Some(tip) { s.tip_card(mut v, tip) }
     if s.notice is .Some(text) { s.notice_card(mut v, text) }
+    if s.layer_menu is .Some((x, y, can)) { s.layers_menu(mut v, x, y, can) }
+    if s.grab is .Some(g) && g.moved { s.carried(mut v, g) }
     if s.importing_at is .Some((x, y)) { s.import_menu(mut v, x, y) }
     if s.actions is .Some((x, y, pages)) { s.page_menu(mut v, x, y, pages) }
     if s.doomed_pages.len() > 0 {
@@ -91,7 +93,7 @@ fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
     let entries: Vec<(str, str, Act, bool)> = match menu {
         .File | .Import => [("menu.useDefaultStyles", "", .UseStyles, true), ("menu.saveDefaultStyles", "", .SaveStyles, true), ("menu.closeProject", "", .CloseProject, true)]
         .Edit => [("menu.undo", s.shortcut(.Undo), .Undo, back), ("menu.redo", s.shortcut(.Redo), .Redo, on), ("menu.paste", s.shortcut(.Paste), .Paste, !s.importing()), ("menu.selectAllLayers", s.shortcut(.SelectAll), .SelectAll, true), ("menu.delete", s.shortcut(.Delete), .Delete, o.canvas.selection.len() > 0), ("menu.unloadModels", "", .Unload, true)]
-        .View => [("menu.zoomIn", s.shortcut(.ZoomIn), .ZoomIn, true), ("menu.zoomOut", s.shortcut(.ZoomOut), .ZoomOut, true), ("menu.fit", s.shortcut(.Fit), .Fit, true), ("menu.actualSize", s.shortcut(.ActualSize), .ActualSize, true), ("menu.original", s.shortcut(.Original), .Original, true), ("menu.rulers", s.shortcut(.Rulers), .Rulers, true), ("menu.grid", s.shortcut(.Grid), .Grid, true), ("menu.snapToGrid", s.shortcut(.Snap), .Snap, grid.shown)]
+        .View => [("menu.zoomIn", s.shortcut(.ZoomIn), .ZoomIn, true), ("menu.zoomOut", s.shortcut(.ZoomOut), .ZoomOut, true), ("menu.fit", s.shortcut(.Fit), .Fit, true), ("menu.actualSize", s.shortcut(.ActualSize), .ActualSize, true), ("menu.original", s.shortcut(.Original), .Original, true), ("menu.rulers", s.shortcut(.Rulers), .Rulers, true), ("menu.grid", s.shortcut(.Grid), .Grid, true), ("menu.snapToGrid", s.shortcut(.Snap), .Snap, grid.shown), ("menu.history", "", .History, true)]
     }
     v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Menu(.None))
@@ -110,11 +112,11 @@ fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
                     }
                 }
                 for (key, keys, act, can) in entries {
-                    if act is .UseStyles || act is .CloseProject || act is .Unload || act is .Rulers { v.col("above-$key", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => rule(mut v, t, "rule", false) } }
+                    if act is .UseStyles || act is .CloseProject || act is .Unload || act is .Rulers || act is .History { v.col("above-$key", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => rule(mut v, t, "rule", false) } }
                     let enabled = can && (s.settings_at is .None || act is .CloseProject || act is .UseStyles || act is .SaveStyles || act is .Unload)
                     v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: if enabled { .Some(t.hover()) } else { .None }, opacity: if enabled { 1.0 } else { 0.45 } }) }) { mut v =>
                         if enabled { v.on_click(.Act(act)) }
-                        let on = act is .Original && o.canvas.original || act is .Rulers && s.chosen.canvas.rulers || act is .Grid && grid.shown || act is .Snap && grid.snap
+                        let on = act is .Original && o.canvas.original || act is .Rulers && s.chosen.canvas.rulers || act is .Grid && grid.shown || act is .History && s.history is .Some(_) || act is .Snap && grid.snap
                         v.text_box("name", s.words.t(key), .Fill, .Hug, ink(mut v, t.fg, font(12.0)))
                         if on {
                             icon(mut v, "on", .Check, 14.0, t.fg)
@@ -230,7 +232,7 @@ priv fn State.page_menu(s: State, mut v: ui.View<Msg>, x: f32, y: f32, pages: Ve
         }
     }
 }
-priv fn entry(mut v: ui.View<Msg>, t: Theme, key: str, label: str, color: ui.Color, move msg: Msg) {
+fn entry(mut v: ui.View<Msg>, t: Theme, key: str, label: str, color: ui.Color, move msg: Msg) {
     v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
         v.on_click(move msg)
         v.text("label", label, ink(mut v, color, font(11.0)))
@@ -263,6 +265,7 @@ priv fn State.canvas(s: State, mut v: ui.View<Msg>) {
         }
         s.tool_bar(mut v)
         s.fill_bar(mut v)
+        if s.history is .Some((at, from)) { s.history_window(mut v, at, from) }
         s.activity_card(mut v)
     }
     v.on_input { move e =>
@@ -280,83 +283,6 @@ priv fn State.canvas(s: State, mut v: ui.View<Msg>) {
             .Text { text } => if typing { .Send(.Text(text)) } else { .Pass }
             .Composing { text, caret } => if typing { .Send(.Composing { text, caret }) } else { .Pass }
             .Blur => .Send(.KeyUp(.Space))
-            _ => .Pass
-        }
-    }
-}
-
-/// The page's layers, topmost first.
-priv fn State.layers(s: State, mut v: ui.View<Msg>) {
-    let t = s.theme
-    let o: view Project = s.open[0]
-    v.row("side", ui.Box { w: .Fixed { pt: s.room.side }, h: .Fill, style: v.style(ui.Style { bg: .Some(t.panel) }) }) { mut v =>
-        rule(mut v, t, "rule", true)
-        v.col("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v => v.text("title", s.words.t("layers.title"), ink(mut v, t.fg, semibold(12.0))) }
-            rule(mut v, t, "line", false)
-            let .Some(id) = o.page else { return }
-            let .Some(on) = o.session.project.page(id) else { return }
-            if on.layers.len() == 0 {
-                v.col("none", ui.Box { w: .Fill, pad: ui.Insets.all(16.0) }) { mut v => v.text("title", s.words.t("layers.empty"), ink(mut v, t.muted, font(11.0))) }
-                return
-            }
-            let texts: Vec<scene.Id> = []
-            lettered(on.layers, mut texts)
-            v.scroll("rows", ui.Box { w: .Fill, h: .Fill, gap: 1.0, pad: ui.Insets.all(6.0) }) { mut v => s.rows(mut v, on.layers, 0, texts) }
-        }
-    }
-}
-
-/// The page's texts, in the order they're drawn, which numbers them.
-priv fn lettered(layers: Vec<scene.Layer>, mut out: Vec<scene.Id>) {
-    for layer in layers {
-        if layer.kind() is .Text || layer.kind() is .Block { out.push(layer.head.id) }
-        lettered(layer.children, mut out)
-    }
-}
-
-priv fn State.rows(s: State, mut v: ui.View<Msg>, layers: Vec<scene.Layer>, depth: u64, texts: Vec<scene.Id>) {
-    for i in 0..layers.len() {
-        let layer: view scene.Layer = layers[layers.len() - 1 - i]
-        s.layer(mut v, layer, depth, texts)
-        s.rows(mut v, layer.children, depth + 1, texts)
-    }
-}
-
-priv fn State.layer(s: State, mut v: ui.View<Msg>, layer: scene.Layer, depth: u64, texts: Vec<scene.Id>) {
-    let t = s.theme
-    let id = layer.head.id
-    let picked = s.open[0].canvas.selection.contains(id)
-    let (i, kind): (Icon, str) = match layer.kind() {
-        .Group => (.Folder, "group")
-        .Image => (.Image, "image")
-        .Raster => (.Brush, "raster")
-        .Shape => (.Shapes, "shape")
-        .Text => (.Type, "text")
-        .Mask => (.SquareDashed, "mask")
-        .Panel => (.PanelsTopLeft, "panel")
-        .Balloon => (.MessageCircle, "balloon")
-        .Block => (.ScanText, "block")
-    }
-    let kind_name = s.words.t("layers.kinds.$kind")
-    let name = layer.head.name.clone()
-    let written = if layer.lettering() is .Some(text) { text.content.text().replace("\n", " ").trim().clone() } else { "" }
-    if name == "" { name = written }
-    if name == "" && (try texts.index_of(id)) is .Ok(n) { name = s.words.with("layers.textName", "index", "${n + 1}") }
-    if name == "" { name = kind_name.clone() }
-    let color = if picked { t.on_accent } else { t.fg }
-    v.row(id.text(), ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: depth.to_f32() * 10.0 + 8.0, right: 4.0 }, style: v.style(ui.Style { radius: 6.0, bg: if picked { .Some(t.accent) } else { .None }, hover_bg: .Some(if picked { t.accent } else { t.hover() }), opacity: if layer.head.visible { 1.0 } else { 0.5 } }) }) { mut v =>
-        icon(mut v, "icon", i, 14.0, if picked { t.on_accent } else { t.muted })
-        v.col("about", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-            v.text_box("name", name, .Fill, .Fixed { pt: 15.0 }, ink(mut v, color, medium(11.0)))
-            v.text_box("kind", kind_name, .Fill, .Hug, ink(mut v, t.muted, font(9.0)))
-        }
-        if layer.head.locked { icon(mut v, "lock", .Lock, 12.0, t.muted) }
-        icon_button(mut v, t, "eye", if layer.head.visible { .Eye } else { .EyeOff }, s.words.with(if layer.head.visible { "layers.hide" } else { "layers.show" }, "name", name), 26.0, false, t.muted, .Show(id))
-    }
-    v.on_input { move e =>
-        match e.kind {
-            .Down { button, clicks } => if !(button is .Left) { .Pass } else if clicks == 2 { .Send(.Letter(id)) } else { .Send(.Layer { id, add: e.mods.cmd || e.mods.shift }) }
             _ => .Pass
         }
     }

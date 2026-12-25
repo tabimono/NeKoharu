@@ -67,6 +67,7 @@ priv fn run(mut state: State, lanes: work.Lanes, move first: Option<Msg>) -> u8 
                 state.bring(sh, lanes, mut w)
                 state.size = w.draft.vp()
                 state.fonts_top = w.scroll_of(list_id(true))
+                state.rows_top = w.scroll_of(rows_id())
                 if state.wish(lanes) && !state.listening { w.send(.Hear) }
                 state.point_gpu(mut w)
                 state.lay_areas(sh.host_handle())

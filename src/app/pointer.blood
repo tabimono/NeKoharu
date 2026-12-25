@@ -135,10 +135,16 @@ priv fn State.letters_at(mut s: State, at: canvas.Sample, mut c: ui.Cmds<Msg>) -
 }
 
 /// Makes an edit of the canvas's, one undo step, and selects what it asks.
-priv fn State.edits(mut s: State, label: str, ops: Vec<scene.Op>, selects: Vec<str>) needs { native.C, std.sys.Clock, std.sys.Random } fails { scene.Error } {
+fn State.edits(mut s: State, label: str, ops: Vec<scene.Op>, selects: Vec<str>) needs { native.C, std.sys.Clock, std.sys.Random } fails { scene.Error } {
     let made = s.open[0].session.edit(label, ops.clone())?
     let picked: Vec<scene.Id> = [m.id for m in made if selects.contains(m.label)]
     if picked.len() > 0 { s.open[0].canvas.select(picked) }
+}
+/// Makes an edit of the panels', if it changes something.
+fn State.alter(mut s: State, label: str, ops: Vec<scene.Op>, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error } {
+    if ops.len() == 0 { return }
+    s.edits(label, ops, [])?
+    s.touched(mut c)
 }
 /// Does what the canvas asks.
 fn State.carry(mut s: State, lanes: work.Lanes, move asked: Vec<canvas.Effect>, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {

@@ -113,6 +113,20 @@ pub fn Session.redo(mut s: Session) -> bool needs { native.C } fails { Error } {
     true
 }
 
+/// Every step's label, oldest first, those redo would make again among them, and how many are made.
+pub fn Session.history(s: Session) -> (Vec<str>, u64) {
+    let out = [step.label.clone() for step in s.done]
+    for i in 0..s.undone.len() { out.push(s.undone[s.undone.len() - 1 - i].label.clone()) }
+    (out, s.done.len())
+}
+/// Takes back steps, or makes them again, until `step` of them are made; whether that changed anything.
+pub fn Session.go_to(mut s: Session, step: u64) -> bool needs { native.C } fails { Error } {
+    let from = s.done.len()
+    while s.done.len() > step && s.undo()? {}
+    while s.done.len() < step && s.redo()? {}
+    s.done.len() != from
+}
+
 /// An imported file's bytes.
 pub fn Session.file(s: Session, hash: Hash) -> Vec<u8> needs { native.C } fails { Error } { read_blob(s.db, hash)? }
 

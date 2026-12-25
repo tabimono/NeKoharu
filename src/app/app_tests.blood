@@ -10,3 +10,17 @@ test "a key typed over its dots stays the key" {
     assert undotted("abc", "••", 3) == "ac"
     assert undotted("abc", "", 0) == ""
 }
+
+priv fn id(n: u64) -> scene.Id { scene.Id.parse("00000000-0000-7000-8000-00000000000$n") ?? scene.Id.none() }
+priv fn one(n: u64, kind: scene.Kind, above: Vec<u64>, locked: bool) -> Entry { Entry { id: id(n), kind, visible: true, locked, above: above.clone() } }
+
+test "a drag in Layers puts them where they may go, and the menu acts on what a lock doesn't hold" {
+    // A panel holding a text, a locked raster, and a text.
+    let all: Vec<Entry> = [one(1, .Panel, [], false), one(2, .Text, [0], false), one(3, .Raster, [], true), one(4, .Text, [], false)]
+    assert moves(all, [id(4)], (id(1), .Inside)) is .Some(a) && a.len() == 1 && a[0] is .MoveLayer { parent, index, .. } && parent == id(1).text() && index == 1
+    assert moves(all, [id(2)], (id(4), .After)) is .Some(b) && b.len() == 1 && b[0] is .MoveLayer { parent, index, .. } && parent == "" && index == 3
+    assert moves(all, [id(4)], (id(3), .After)) is .Some(c) && c.len() == 0
+    assert moves(all, [id(1)], (id(2), .Before)) is .None && moves(all, [id(3)], (id(1), .Before)) is .None && moves(all, [id(4)], (id(3), .Inside)) is .None
+    let can = Actions.of(all, [id(1), id(2), id(3)])
+    assert can.remove == [id(1)] && can.lock == [id(1)] && can.unlock == [id(3)] && can.hide == [id(1), id(3)]
+}

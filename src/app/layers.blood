@@ -1,0 +1,455 @@
+/// The page's layers topmost first, as Photoshop's Layers panel lists them, each a row to select, show, lock, fade, delete, or
+/// drag into its place, a block's with its clean-up and its mask.
+namespace app
+
+const ROW: f32 = 37.0
+/// The editor under a row, and the space around them all.
+const UNDER: f32 = 28.0
+const AROUND_ROWS: f32 = 4.0
+/// How far a row is dragged before it moves.
+priv const SLACK: f32 = 4.0
+
+/// A layer among its page's, parents before their children, and those it's in, outermost first, by their places in the list.
+struct Entry { id: scene.Id, kind: scene.Kind, visible: bool, locked: bool, above: Vec<u64> }
+fn entries(layers: Vec<scene.Layer>) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    listed(layers, [], mut out)
+    out
+}
+priv fn listed(layers: Vec<scene.Layer>, above: Vec<u64>, mut out: Vec<Entry>) {
+    for layer in layers {
+        let own = above.clone()
+        own.push(out.len())
+        out.push(Entry { id: layer.head.id, kind: layer.kind(), visible: layer.head.visible, locked: layer.head.locked, above: above.clone() })
+        listed(layer.children, own, mut out)
+    }
+}
+priv fn place_of(all: Vec<Entry>, id: scene.Id) -> Option<u64> {
+    for i in 0..all.len() { if all[i].id == id { return .Some(i) } }
+    .None
+}
+/// Whether it or a layer it's in is locked.
+priv fn held(all: Vec<Entry>, i: u64) -> bool {
+    for a in all[i].above { if all[a].locked { return true } }
+    all[i].locked
+}
+/// Those of `picked`, in drawing order, that aren't in another of them.
+fn outermost(all: Vec<Entry>, picked: Vec<scene.Id>) -> Vec<scene.Id> { [e.id for e in all if picked.contains(e.id) && ![picked.contains(all[a].id) for a in e.above].contains(true)] }
+/// What deleting `picked` removes: the outermost of those the scene lets go: none that's locked, in a locked layer, or holding
+/// one, so a picked layer still goes when the group it's in can't.
+fn removable(all: Vec<Entry>, picked: Vec<scene.Id>) -> Vec<scene.Id> {
+    let own: Vec<scene.Id> = []
+    for i in 0..all.len() {
+        if !picked.contains(all[i].id) || held(all, i) { continue }
+        if [true for e in all if e.locked && e.above.contains(i)].len() == 0 { own.push(all[i].id) }
+    }
+    outermost(all, own)
+}
+
+/// The layers each item of the menu acts on, none where it has nothing to do. The scene refuses a whole edit over one layer
+/// whose lock stands in the way, so each leaves out what its edit couldn't change.
+struct Actions { blocks: Vec<scene.Id>, show: Vec<scene.Id>, hide: Vec<scene.Id>, lock: Vec<scene.Id>, unlock: Vec<scene.Id>, remove: Vec<scene.Id> }
+fn Actions.of(all: Vec<Entry>, picked: Vec<scene.Id>) -> Actions {
+    let top = outermost(all, picked)
+    let out = Actions { blocks: [], show: [], hide: [], lock: [], unlock: [], remove: removable(all, picked) }
+    for i in 0..all.len() {
+        let (e, own): (Entry, bool) = (all[i].clone(), picked.contains(all[i].id))
+        // The text blocks picked, or inside what is.
+        if e.kind is .Block && !held(all, i) && (own || [picked.contains(all[a].id) for a in e.above].contains(true)) { out.blocks.push(e.id) }
+        if own && !e.visible { out.show.push(e.id) }
+        // The outermost, since what's inside one is hidden and locked with it.
+        if top.contains(e.id) {
+            if e.visible { out.hide.push(e.id) }
+            if !held(all, i) { out.lock.push(e.id) }
+        }
+        // A parent before its children, whose locks come off only once its own has.
+        if own && e.locked && ![all[a].locked && !picked.contains(all[a].id) for a in e.above].contains(true) { out.unlock.push(e.id) }
+    }
+    out
+}
+
+/// Where a drag puts what it carries: before the row's layer in the scene, after it, which shows above it, or into it.
+@derive(Copy, Eq) enum Zone { Before, After, Inside }
+/// A press on a row, or the drag it became: the row's layer and how its click selects, the layers carried, in the scene's order,
+/// the pointer, and where it would put them.
+struct Grab { id: scene.Id, add: bool, range: bool, from: (f32, f32), at: (f32, f32), moved: bool = false, layers: Vec<scene.Id> = [], drop: Option<(scene.Id, Zone)> = .None }
+
+/// The moves putting `carried`, in their order, at `drop`, one after another, each index counting what it goes among as the
+/// moves before it left them; `None` where the scene wouldn't let them go: into themselves, under a locked layer, into a kind
+/// that can't hold them, or a locked one moving. None where nothing changes.
+fn moves(all: Vec<Entry>, carried: Vec<scene.Id>, drop: (scene.Id, Zone)) -> Option<Vec<scene.Op>> {
+    let to = place_of(all, drop.0)?
+    if carried.contains(drop.0) || [carried.contains(all[a].id) for a in all[to].above].contains(true) { return .None }
+    let parent: Option<u64> = if drop.1 is .Inside { .Some(to) } else if all[to].above.len() > 0 { .Some(all[to].above[all[to].above.len() - 1]) } else { .None }
+    if parent is .Some(p) && held(all, p) { return .None }
+    for id in carried {
+        let i = place_of(all, id)?
+        if held(all, i) || !scene.may_hold(if parent is .Some(p) { .Some(all[p].kind) } else { .None }, all[i].kind) || all[i].kind is .Mask { return .None }
+    }
+    let before = [e.id for e in all if if parent is .Some(p) { e.above.len() > 0 && e.above[e.above.len() - 1] == p } else { e.above.len() == 0 }]
+    let now = before.clone()
+    let out: Vec<scene.Op> = []
+    for n in 0..carried.len() {
+        now.retain { x => x != carried[n] }
+        let index = if n > 0 { (now.index_of(carried[n - 1]) ?? 0) + 1 } else if drop.1 is .Inside { now.len() } else { (now.index_of(drop.0) ?? 0) + if drop.1 is .After { 1 } else { 0 } }
+        let _ = try now.insert(index, carried[n])
+        out.push(.MoveLayer { layer: carried[n].text(), parent: if parent is .Some(p) { all[p].id.text() } else { "" }, index })
+    }
+    .Some(if now == before { [] } else { out })
+}
+
+/// What a row, its buttons, and the menu do.
+enum RowMsg {
+    Press { id: scene.Id, add: bool, range: bool, x: f32, y: f32 }
+    Carry { x: f32, y: f32 }
+    Drop
+    Quit
+    /// A block's clean-up or mask, picked for the brush, or with Shift, shown or hidden.
+    Piece { block: scene.Id, mask: bool, toggle: bool }
+    Fade { to: f32, done: bool }
+    /// The menu at a point of the window, over the layer there, or closed.
+    Menu(Option<(f32, f32, scene.Id)>)
+    Visible { ids: Vec<scene.Id>, on: bool }
+    Lock { ids: Vec<scene.Id>, on: bool }
+    Remove(Vec<scene.Id>)
+    Run { blocks: Vec<scene.Id>, stage: pipeline.Stage }
+}
+
+fn rows_id() -> ui.Id { ui.key("root").child("editor").child("middle").child("side").child("in").child("rows") }
+
+/// The rows' layers topmost first, each with its depth.
+priv fn shown_rows(layers: Vec<scene.Layer>) -> Vec<(scene.Id, u64)> {
+    let out: Vec<(scene.Id, u64)> = []
+    down(layers, 0, mut out)
+    out
+}
+priv fn down(layers: Vec<scene.Layer>, depth: u64, mut out: Vec<(scene.Id, u64)>) {
+    for i in 0..layers.len() {
+        let layer: view scene.Layer = layers[layers.len() - 1 - i]
+        out.push((layer.head.id, depth))
+        down(layer.children, depth + 1, mut out)
+    }
+}
+priv fn State.on_page(s: State) -> Option<view scene.Page> { s.open[0].session.project.page(s.open[0].page?) }
+
+/// Follows a selection made elsewhere: the one selected layer's editor opens, and the topmost selected row scrolls into view.
+fn State.follow(mut s: State) {
+    if s.open.len() == 0 || s.open[0].canvas.selection == s.followed { return }
+    s.followed = s.open[0].canvas.selection.clone()
+    s.unfolded = s.open[0].canvas.single()
+    s.fading = .None
+    let rows: Vec<(scene.Id, u64)> = if s.on_page() is .Some(on) { shown_rows(on.layers) } else { [] }
+    let picked = s.followed.clone()
+    if s.on_page() is .Some(on) { for (id, b) in on.blocks() { if picked.contains(b.cleanup.head.id) || picked.contains(b.mask.head.id) { picked.push(id) } } }
+    for i in 0..rows.len() { if picked.contains(rows[i].0) {
+        let top = AROUND_ROWS + i.to_f32() * ROW
+        s.reveals.push(Reveal { id: rows_id(), top, bottom: top + ROW + if s.unfolded == .Some(rows[i].0) { UNDER } else { 0.0 }, room: s.rows_tall() })
+        return
+    } }
+}
+/// How high the rows' room is.
+priv fn State.rows_tall(s: State) -> f32 { (s.size.h - s.room.top - s.room.bottom - 41.0).max(ROW) }
+
+/// The row under the pointer at `y` of the window, and how far down it the pointer is; none over an open editor.
+priv fn State.row_at(s: State, rows: Vec<(scene.Id, u64)>, y: f32) -> Option<(scene.Id, f32)> {
+    let at = y - s.room.top - 41.0 + s.rows_top - AROUND_ROWS
+    for (id, _) in rows {
+        if at < 0.0 { return .None }
+        if at < ROW { return .Some((id, at / ROW)) }
+        at -= ROW + if s.unfolded == .Some(id) { UNDER } else { 0.0 }
+    }
+    .None
+}
+
+/// Selects a row's layer as a click does: Ctrl toggles, and Shift selects from the last one picked; alone, a second click folds its
+/// editor.
+priv fn State.pick_row(mut s: State, id: scene.Id, add: bool, range: bool) {
+    let rows: Vec<scene.Id> = if s.on_page() is .Some(on) { [r.0 for r in shown_rows(on.layers)] } else { [] }
+    let picked = s.open[0].canvas.selection.clone()
+    if !add && !range {
+        s.pivot = .Some(id)
+        if picked == [id] { s.unfolded = if s.unfolded == .Some(id) { .None } else { .Some(id) } } else { s.open[0].canvas.select([id]) }
+        return
+    }
+    if range && s.pivot is .Some(from) && (try rows.index_of(from)) is .Ok(a) && (try rows.index_of(id)) is .Ok(b) {
+        if !add { picked.clear() }
+        for i in std.num.min(a, b)..std.num.max(a, b) + 1 { if !picked.contains(rows[i]) { picked.push(rows[i]) } }
+    } else {
+        s.pivot = .Some(id)
+        canvas.toggle(mut picked, id)
+    }
+    s.open[0].canvas.select(picked)
+}
+
+/// A patch of one value of a layer, in JSON.
+priv fn patched(id: scene.Id, json: str) -> scene.Op { .UpdateLayer { layer: id.text(), patch: scene.value_of(json) } }
+
+fn State.on_rows(mut s: State, lanes: work.Lanes, move msg: RowMsg, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
+    if s.open.len() == 0 { return }
+    match move msg {
+        .Press { id, add, range, x, y } => s.grab = .Some(Grab { id, add, range, from: (x, y), at: (x, y) })
+        .Carry { x, y } => {
+            let .Some(own) = s.grab else { return }
+            let g = own.clone()
+            g.at = (x, y)
+            let .Some(on) = s.on_page() else { return }
+            let all = entries(on.layers)
+            if !g.moved {
+                let off = ((x - g.from.0) * (x - g.from.0) + (y - g.from.1) * (y - g.from.1)).sqrt()
+                if off < SLACK || place_of(all, g.id) is .Some(i) && held(all, i) { return }
+                g.moved = true
+                // It carries every selected layer, with those inside it, when it starts on a selected row.
+                g.layers = if s.open[0].canvas.selection.contains(g.id) { outermost(all, s.open[0].canvas.selection) } else { [g.id] }
+            }
+            // A row's top or bottom quarter puts them above or below it, and a container's middle into it; another's halves, above
+            // or below.
+            g.drop = .None
+            if s.row_at(shown_rows(on.layers), y) is .Some((id, part)) && place_of(all, id) is .Some(i) {
+                let holds = all[i].kind is .Group || all[i].kind is .Panel || all[i].kind is .Balloon
+                let zone: Zone = if holds && part >= 0.25 && part <= 0.75 { .Inside } else if part < 0.5 { .After } else { .Before }
+                if moves(all, g.layers, (id, zone)) is .Some(_) { g.drop = .Some((id, zone)) }
+            }
+            s.grab = .Some(g)
+            // Past an end it scrolls on.
+            let (top, tall) = (s.room.top + 41.0, s.rows_tall())
+            if y < top + 20.0 { s.reveals.push(Reveal { id: rows_id(), top: (s.rows_top - 12.0).max(0.0), bottom: s.rows_top, room: tall }) }
+            if y > top + tall - 20.0 { s.reveals.push(Reveal { id: rows_id(), top: s.rows_top + tall, bottom: s.rows_top + tall + 12.0, room: tall }) }
+        }
+        .Drop => {
+            let .Some(g) = std.mem.replace(mut s.grab, .None) else { return }
+            s.finish()?
+            if !g.moved { return s.pick_row(g.id, g.add, g.range) }
+            if g.drop is .Some(drop) && s.on_page() is .Some(on) && moves(entries(on.layers), g.layers, drop) is .Some(ops) { s.alter("move_layer", ops, mut c)? }
+        }
+        .Quit => s.grab = .None
+        .Piece { block, mask, toggle } => {
+            s.finish()?
+            let .Some(on) = s.on_page() else { return }
+            let .Some(layer) = on.layer(block) else { return }
+            let .Block(b) = layer.content else { return }
+            let head = if mask { b.view().mask.head.clone() } else { b.view().cleanup.head.clone() }
+            if toggle { return s.alter("set_visibility", [patched(block, "{\"${if mask { "mask" } else { "cleanup" }}\":{\"visible\":${!head.visible}}}")], mut c)? }
+            s.pivot = .Some(block)
+            s.open[0].canvas.select([head.id])
+        }
+        .Fade { to, done } => {
+            s.fading = if done { .None } else { .Some(to) }
+            if done && s.unfolded is .Some(id) {
+                s.finish()?
+                let own: str = std.json.encode((to * 100.0).round().to_f64() / 100.0)
+                s.alter("set_visibility", [patched(id, "{\"opacity\":$own}")], mut c)?
+            }
+        }
+        .Menu(at) => {
+            s.layer_menu = .None
+            let .Some((x, y, id)) = at else { return }
+            s.finish()?
+            // One that isn't selected is selected first, as Photoshop's Layers panel does.
+            if !s.open[0].canvas.selection.contains(id) {
+                s.pivot = .Some(id)
+                s.open[0].canvas.select([id])
+            }
+            if s.on_page() is .Some(on) { s.layer_menu = .Some((x, y, Actions.of(entries(on.layers), s.open[0].canvas.selection))) }
+        }
+        .Visible { ids, on } => {
+            s.layer_menu = .None
+            s.finish()?
+            s.alter("set_visibility", [patched(id, "{\"visible\":$on}") for id in ids], mut c)?
+        }
+        .Lock { ids, on } => {
+            s.layer_menu = .None
+            s.finish()?
+            s.alter("set_locked", [patched(id, "{\"locked\":$on}") for id in ids], mut c)?
+        }
+        .Remove(ids) => {
+            s.layer_menu = .None
+            s.finish()?
+            s.alter("delete_layers", [scene.Op.RemoveLayer { layer: id.text() } for id in ids], mut c)?
+        }
+        .Run { blocks, stage } => {
+            s.layer_menu = .None
+            s.start(lanes, .Blocks(blocks), [stage])?
+        }
+    }
+}
+
+/// The right side: the panels, each at its full height.
+fn State.sidebar(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    v.row("side", ui.Box { w: .Fixed { pt: s.room.side }, h: .Fill, style: v.style(ui.Style { bg: .Some(t.panel) }) }) { mut v =>
+        rule(mut v, t, "rule", true)
+        v.col("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v => v.text("title", s.words.t("layers.title"), ink(mut v, t.fg, semibold(12.0))) }
+            rule(mut v, t, "line", false)
+            s.layers(mut v)
+        }
+    }
+}
+
+priv fn State.layers(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let .Some(on) = s.on_page() else { return note(mut v, t, s.words.t("inspector.selectPage")) }
+    if on.layers.len() == 0 { return note(mut v, t, s.words.t("layers.empty")) }
+    let (rows, all) = (shown_rows(on.layers), entries(on.layers))
+    v.scroll("rows", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(AROUND_ROWS) }) { mut v =>
+        for i in 0..rows.len() { if on.layer(rows[i].0) is .Some(layer) && place_of(all, rows[i].0) is .Some(at) { s.layer(mut v, layer, i, rows[i].1, all, at) } }
+    }
+}
+fn note(mut v: ui.View<Msg>, t: Theme, text: str) {
+    v.col("none", ui.Box { w: .Fill, pad: ui.Insets.xy(16.0, 32.0) }) { mut v => v.text_box("text", text, .Fill, .Hug, v.style(ui.Style { color: .Some(t.muted), font: font(10.0), text_align: .Some(.Center) })) }
+}
+
+/// What a layer is called: its own name, its words, or its kind; a text without any, by its row.
+priv fn State.layer_name(s: State, layer: scene.Layer, index: u64) -> str {
+    if layer.head.name != "" { return layer.head.name.clone() }
+    let words: Vec<str> = match layer.content {
+        .Text(text) => [text.view().content.text()]
+        .Block(b) => [if b.view().translation.get() is .Some(text) { text.content.text() } else { "" }, b.view().source.content.text()]
+        _ => return s.words.t("layers.kinds.${kind_word(layer.kind())}")
+    }
+    for own in words { if own.trim() != "" { return own.replace("\n", " ").trim().clone() } }
+    s.words.with("layers.textName", "index", "${index + 1}")
+}
+priv fn kind_word(k: scene.Kind) -> str { match k { .Group => "group", .Image => "image", .Raster => "raster", .Shape => "shape", .Text => "text", .Mask => "mask", .Panel => "panel", .Balloon => "balloon", .Block => "block" } }
+
+priv fn State.layer(s: State, mut v: ui.View<Msg>, layer: scene.Layer, index: u64, depth: u64, all: Vec<Entry>, at: u64) {
+    let t = s.theme
+    let id = layer.head.id
+    let picks: view Vec<scene.Id> = s.open[0].canvas.selection
+    let (cleanup, mask): (Option<scene.Head>, Option<scene.Head>) = if layer.content is .Block(b) { (.Some(b.view().cleanup.head.clone()), .Some(b.view().mask.head.clone())) } else { (.None, .None) }
+    let part_picked = cleanup is .Some(a) && picks.contains(a.id) || mask is .Some(b) && picks.contains(b.id)
+    let picked = picks.contains(id) || part_picked
+    let above = [all[a].locked for a in all[at].above].contains(true)
+    let open = s.unfolded == .Some(id)
+    let i: Icon = match layer.kind() { .Group => .Folder, .Image => .Image, .Raster => .Brush, .Shape => .Shapes, .Text => .Type, .Mask => .LayerMask, .Panel => .PanelsTopLeft, .Balloon => .MessageCircle, .Block => .Type }
+    let name = s.layer_name(layer, index)
+    let (carried, zone): (bool, Option<Zone>) = if s.grab is .Some(g) && g.moved { (g.layers.contains(id) || [g.layers.contains(all[a].id) for a in all[at].above].contains(true), if g.drop is .Some((to, zone)) && to == id { .Some(zone) } else { .None }) } else { (false, .None) }
+    let fill: Option<ui.Color> = if zone == .Some(.Inside) { .Some(t.thin(t.primary, 0.1)) } else if picked { .Some(t.accent) } else { .None }
+    let inside = zone == .Some(.Inside)
+    v.col(id.text(), ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: depth.to_f32() * 10.0, bottom: 1.0 }, style: v.style(ui.Style { opacity: if carried { 0.5 } else { 1.0 } }) }) { mut v =>
+        v.col("card", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { radius: 8.0, bg: fill, border_w: if inside { 1.0 } else { 0.0 }, border: if inside { .Some(t.primary) } else { .None } }) }) { mut v =>
+            if zone == .Some(.After) { s.landing(mut v, 0.0) }
+            v.row("row", ui.Box { w: .Fill, h: .Fixed { pt: ROW - 1.0 - if zone == .Some(.After) || zone == .Some(.Before) { 2.0 } else { 0.0 } }, align: .Center, gap: 2.0 }) { mut v =>
+                v.row("pick", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 8.0, hover_bg: .Some(if picked { t.accent } else { t.hover() }) }) }) { mut v =>
+                    icon(mut v, "icon", i, 14.0, t.muted)
+                    v.col("about", ui.Box { w: .Fill }) { mut v =>
+                        v.text_box("name", name, .Fill, .Fixed { pt: 16.0 }, ink(mut v, if picked { t.on_accent } else { t.fg }, medium(11.0)))
+                        v.text_box("kind", s.words.t("layers.kinds.${kind_word(layer.kind())}"), .Fill, .Fixed { pt: 12.0 }, ink(mut v, t.muted, font(9.0)))
+                    }
+                }
+                v.on_input { move e =>
+                    let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
+                    match e.kind {
+                        .Down { button, .. } => if button is .Right { .Send(.Row(.Menu(.Some((x, y, id))))) } else if button is .Left { .Send(.Row(.Press { id, add: e.mods.cmd || e.mods.ctrl, range: e.mods.shift, x, y })) } else { .Pass }
+                        .Move => if s.grab is .Some(_) { .Send(.Row(.Carry { x, y })) } else { .Pass }
+                        .Up { .. } => if s.grab is .Some(_) { .Send(.Row(.Drop)) } else { .Pass }
+                        .Cancel => .Send(.Row(.Quit))
+                        .Key { key, .. } => if key is .Escape && s.grab is .Some(_) { .Send(.Row(.Quit)) } else { .Pass }
+                        _ => .Pass
+                    }
+                }
+                v.describe(if picked { ui.SELECTED } else { 0 }, s.words.with("layers.edit", "name", name))
+                if cleanup is .Some(head) { s.piece(mut v, id, head, false, name, picks.contains(head.id)) }
+                if mask is .Some(head) { s.piece(mut v, id, head, true, name, picks.contains(head.id)) }
+                s.row_button(mut v, "lock", if layer.head.locked { .Lock } else { .LockOpen }, s.words.with(if layer.head.locked { "layers.unlock" } else { "layers.lock" }, "name", name), if layer.head.locked { 1.0 } else { 0.4 }, if above { .None } else { .Some(.Row(.Lock { ids: [id], on: !layer.head.locked })) })
+                s.tipped(mut v, s.words.t(if layer.head.locked { "layers.locked" } else { "layers.unlocked" }), "", true)
+                s.row_button(mut v, "eye", if layer.head.visible { .Eye } else { .EyeOff }, s.words.with(if layer.head.visible { "layers.hide" } else { "layers.show" }, "name", name), 1.0, .Some(.Row(.Visible { ids: [id], on: !layer.head.visible })))
+            }
+            if open { s.layer_editor(mut v, layer, name, depth, above || layer.head.locked, removable(all, [id]).len() > 0) }
+            if zone == .Some(.Before) { s.landing(mut v, 0.0) }
+        }
+    }
+}
+/// The line where a drag would put its layers.
+priv fn State.landing(s: State, mut v: ui.View<Msg>, pad: f32) { v.rect("landing", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: .Some(s.theme.primary), radius: 1.0 }) }) }
+/// A row's small button; without a message it's off.
+fn State.row_button(s: State, mut v: ui.View<Msg>, key: str, i: Icon, label: str, strength: f32, move msg: Option<Msg>) {
+    let t = s.theme
+    let on = msg is .Some(_)
+    v.stack(key, ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, style: v.style(ui.Style { radius: 6.0, hover_bg: if on { .Some(t.hover()) } else { .None }, opacity: if on { 1.0 } else { 0.5 } }) }) { mut v =>
+        if move msg is .Some(own) { v.on_click(own.clone()) }
+        v.describe(if on { 0 } else { ui.DISABLED }, label)
+        v.col("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(5.0), style: v.style(ui.Style { opacity: strength }) }) { mut v => icon(mut v, "icon", i, 14.0, t.muted) }
+    }
+}
+/// A block's clean-up or its mask, as Photoshop shows a layer's mask beside it: a click picks it for the brush, and Shift shows or
+/// hides it. Ringed while it's picked, and crossed out while it's hidden.
+priv fn State.piece(s: State, mut v: ui.View<Msg>, block: scene.Id, head: scene.Head, mask: bool, name: str, picked: bool) {
+    let t = s.theme
+    let part = s.words.t(if mask { "layers.parts.mask" } else { "layers.parts.cleanup" })
+    v.stack(if mask { "mask" } else { "cleanup" }, ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, style: v.style(ui.Style { radius: 6.0, bg: if picked { .Some(t.thin(t.primary, 0.15)) } else { .None }, hover_bg: .Some(if picked { t.thin(t.primary, 0.15) } else { t.hover() }), border_w: if picked { 1.0 } else { 0.0 }, border: if picked { .Some(t.primary) } else { .None } }) }) { mut v =>
+        v.col("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(5.0), style: v.style(ui.Style { opacity: if head.visible { 1.0 } else { 0.4 } }) }) { mut v => icon(mut v, "icon", if mask { .LayerMask } else { .Healing }, 14.0, if picked { t.primary } else { t.muted }) }
+        if !head.visible { v.col("off", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(4.0) }) { mut v => icon(mut v, "icon", .X, 16.0, t.danger) } }
+    }
+    v.on_input { move e => if e.kind is .Down { button, .. } && button is .Left { .Send(.Row(.Piece { block, mask, toggle: e.mods.shift })) } else { .Pass } }
+    v.describe(if picked { ui.SELECTED } else { 0 }, s.words.with("layers.parts.pick", "part", part).replace("{{name}}", name))
+    s.tipped(mut v, part, s.words.t("layers.parts.toggle"), true)
+}
+
+/// The open row's opacity, and its deletion.
+priv fn State.layer_editor(s: State, mut v: ui.View<Msg>, layer: scene.Layer, name: str, depth: u64, locked: bool, goes: bool) {
+    let t = s.theme
+    let label = s.words.t("inspector.opacity").upper()
+    let long = s.room.side - 1.0 - 2.0 * AROUND_ROWS - depth.to_f32() * 10.0 - 12.0 - v.measure_text(label, medium(8.0)) - 40.0 - if goes { 26.0 } else { 0.0 }
+    let at = s.fading ?? layer.head.opacity
+    v.row("editor", ui.Box { w: .Fill, h: .Fixed { pt: UNDER }, align: .Center, gap: 6.0, pad: ui.Insets { left: 6.0, right: 6.0, bottom: 4.0 } }) { mut v =>
+        v.text("label", label, ink(mut v, t.muted, medium(8.0)))
+        v.stack("slider", ui.Box { w: .Fixed { pt: long }, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { opacity: if locked { 0.5 } else { 1.0 } }) }) { mut v =>
+            v.col("track", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.well), radius: 2.0 }) }) }
+            v.row("filled", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                v.rect("line", ui.Box { w: .Fixed { pt: at * (long - 8.0) }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.primary), radius: 2.0 }) })
+                v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 4.0, border_w: 1.0, border: .Some(t.primary) }) })
+            }
+        }
+        v.describe(if locked { ui.DISABLED } else { 0 }, s.words.with("layers.opacityLabel", "name", name))
+        if !locked { v.on_drag { e => if e.kind is .Cancel { .Some(.Row(.Fade { to: layer.head.opacity, done: true })) } else { .Some(.Row(.Fade { to: (e.ratio_x() * 100.0).round() / 100.0, done: e.kind is .End })) } } }
+        v.text_box("percent", "${(at * 100.0).round().to_u64()}%", .Fixed { pt: 28.0 }, .Hug, v.style(ui.Style { color: .Some(t.muted), font: font(8.0), text_align: .Some(.Right) }))
+        if goes {
+            icon_button(mut v, t, "delete", .Trash2, s.words.with("layers.delete", "name", name), 20.0, false, t.muted, .Row(.Remove([layer.head.id])))
+            s.tipped(mut v, s.words.with("layers.delete", "name", name), "", true)
+        }
+    }
+}
+
+/// What a drag carries, beside the pointer: its top row's name, and how many more there are.
+fn State.carried(s: State, mut v: ui.View<Msg>, g: Grab) {
+    let t = s.theme
+    let .Some(on) = s.on_page() else { return }
+    let rows = shown_rows(on.layers)
+    let name = ""
+    for i in 0..rows.len() { if name == "" && g.layers.contains(rows[i].0) && on.layer(rows[i].0) is .Some(layer) { name = s.layer_name(layer, i) } }
+    if g.layers.len() > 1 { name = "$name +${g.layers.len() - 1}" }
+    v.col("chip-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: g.at.0 + 12.0, top: g.at.1 + 12.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        v.row("chip", ui.Box { w: .Hug, max_w: 224.0, h: .Fixed { pt: 26.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 6.0 }) }) { mut v => v.text("name", name, ink(mut v, t.fg, medium(11.0))) }
+    }
+}
+
+/// The rows' menu: the pipeline's stages on text blocks, then showing, hiding and locking, then deleting.
+fn State.layers_menu(s: State, mut v: ui.View<Msg>, x: f32, y: f32, can: Actions) {
+    let t = s.theme
+    let changes: Vec<(str, RowMsg)> = []
+    if can.show.len() > 0 { changes.push(("show", .Visible { ids: can.show.clone(), on: true })) }
+    if can.hide.len() > 0 { changes.push(("hide", .Visible { ids: can.hide.clone(), on: false })) }
+    if can.lock.len() > 0 { changes.push(("lock", .Lock { ids: can.lock.clone(), on: true })) }
+    if can.unlock.len() > 0 { changes.push(("unlock", .Lock { ids: can.unlock.clone(), on: false })) }
+    let tall = (if can.blocks.len() > 0 { 89.0f32 } else { 0.0 }) + changes.len().to_f32() * 28.0 + (if can.remove.len() > 0 { 33.0f32 } else { 0.0 }) + 6.0
+    v.stack("layers-menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Row(.Menu(.None)))
+        v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Row(.Menu(.None)))
+        v.decorative()
+        v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x.min(v.vp().w - 138.0), top: y.min(v.vp().h - tall - 8.0) } }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: 130.0 }, style: floating(mut v, t, 2.0) }) { mut v =>
+                if can.blocks.len() > 0 {
+                    for stage in pipeline.STAGES { if stage != .Detect { entry(mut v, t, stage.name(), s.words.t("navigator.run.${stage.name()}"), t.fg, .Row(.Run { blocks: can.blocks.clone(), stage })) } }
+                    v.col("under", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => rule(mut v, t, "rule", false) }
+                }
+                for (key, msg) in changes { entry(mut v, t, key, s.words.t("layers.actions.$key"), t.fg, .Row(msg.clone())) }
+                if can.remove.len() > 0 {
+                    v.col("between", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => rule(mut v, t, "rule", false) }
+                    entry(mut v, t, "delete", s.words.t("navigator.delete"), t.danger, .Row(.Remove(can.remove.clone())))
+                }
+            }
+        }
+    }
+}

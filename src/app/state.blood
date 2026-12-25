@@ -4,7 +4,7 @@ namespace app
 @derive(Copy, Eq) enum Menu { File, Import, Edit, View }
 
 /// What a menu's entry, or its keys, does.
-@derive(Copy, Eq) enum Act { CloseProject, Paste, Undo, Redo, Unload, UseStyles, SaveStyles, SelectAll, Delete, ZoomIn, ZoomOut, Fit, ActualSize, Original, Rulers, Grid, Snap, Deselect }
+@derive(Copy, Eq) enum Act { CloseProject, Paste, Undo, Redo, Unload, UseStyles, SaveStyles, SelectAll, Delete, ZoomIn, ZoomOut, Fit, ActualSize, Original, Rulers, Grid, Snap, Deselect, History }
 
 enum Msg {
     Named(str)
@@ -105,9 +105,10 @@ enum Msg {
     Browse(str)
     Copy(str)
     Dismiss(Failure)
-    Layer { id: scene.Id, add: bool }
-    Letter(scene.Id)
-    Show(scene.Id)
+    Row(RowMsg)
+    /// The history's window dragged this far from its corner, from this far, or closed; and the step gone to.
+    Shift(Option<(Spot, Spot)>)
+    GoTo(u64)
     Zoom(f32)
     /// On the canvas, in points from its corner.
     Down { x: f32, y: f32, hand: bool, clicks: u32, keys: canvas.Keys }
@@ -242,6 +243,17 @@ struct State {
     /// What the next fill draws, kept after one, as Photoshop keeps it, and where the dragged bar is.
     asked: str = ""
     hauled: Option<Spot> = .None
+    /// The selection as Layers last saw it, the layer whose editor is open there, the one a range is picked from, how far a drag
+    /// fades that one, what's dragged by its row, the menu of what to do with layers, and how far the rows are scrolled.
+    followed: Vec<scene.Id> = []
+    unfolded: Option<scene.Id> = .None
+    pivot: Option<scene.Id> = .None
+    fading: Option<f32> = .None
+    grab: Option<Grab> = .None
+    layer_menu: Option<(f32, f32, Actions)> = .None
+    rows_top: f32 = 0.0
+    /// How far the history's window is from its corner, while it shows, and was before the last drag.
+    history: Option<(Spot, Spot)> = .None
     lit: Option<u64> = .None
     areas: Vec<Area> = []
     /// The providers and whether each is connected, and the models of those that are.
@@ -315,6 +327,7 @@ fn on(mut s: State, lanes: work.Lanes, move msg: Msg, move c: ui.Cmds<Msg>) -> u
         e => s.fail("$e")
     }
     s.build()
+    s.follow()
     s.listen(mut cmds)
     s.keep_awake()
     s.told()
@@ -322,7 +335,7 @@ fn on(mut s: State, lanes: work.Lanes, move msg: Msg, move c: ui.Cmds<Msg>) -> u
     move cmds
 }
 
-priv fn Msg.on_panel(m: Msg) -> bool { m is .Act(_) || m is .Pick(_) || m is .Layer { .. } || m is .Show(_) || m is .Menu(_) }
+priv fn Msg.on_panel(m: Msg) -> bool { m is .Act(_) || m is .Pick(_) || m is .Row(.Drop) || m is .GoTo(_) || m is .Menu(_) }
 
 priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmds<Msg>) needs { native.Sd, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed, std.sys.IoError } {
     match move msg {
@@ -442,19 +455,11 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
             .Download(id) => s.downloads.retain { d => d.id != id }
             .Run(id) => s.runs.dismiss(id)
         }
-        .Layer { id, add } => {
+        .Row(msg) => s.on_rows(lanes, move msg, mut c)?
+        .Shift(to) => s.history = to
+        .GoTo(step) => {
             s.finish()?
-            if s.open.len() == 0 { return }
-            if !add { s.open[0].canvas.selection.clear() }
-            canvas.toggle(mut s.open[0].canvas.selection, id)
-            s.open[0].canvas.reveal(id)
-        }
-        .Letter(id) => s.letter(id, .None, 1, mut c)?
-        .Show(id) => {
-            s.finish()?
-            if s.open.len() == 0 { return }
-            s.open[0].session.change_layer("set_visible", id) { mut layer => layer.head.visible = !layer.head.visible }?
-            s.touched(mut c)
+            if s.open.len() > 0 && s.open[0].session.go_to(step)? { s.touched(mut c) }
         }
         .Zoom(percent) => if s.open.len() > 0 { s.open[0].canvas.view.zoom_to(percent.to_f64() / 100.0) }
         .Blink(beat) => {
@@ -564,11 +569,8 @@ priv fn State.act(mut s: State, lanes: work.Lanes, act: Act, mut c: ui.Cmds<Msg>
             s.open[0].canvas.select(all)
         }
         .Delete => if s.chosen.canvas.tool is .DirectSelect && s.open[0].canvas.delete_anchors() is .Some(made) { s.carry(lanes, made, mut c)? } else if s.open[0].page is .Some(id) && s.open[0].session.project.page(id) is .Some(on) {
-            let gone: Vec<scene.Id> = []
-            removable(on.layers, s.open[0].canvas.selection.clone(), mut gone)
-            if gone.len() == 0 { return }
-            let _ = s.open[0].session.edit("delete_layers", [scene.Op.RemoveLayer { layer: x.text() } for x in gone])?
-            s.touched(mut c)
+            let gone = removable(entries(on.layers), s.open[0].canvas.selection)
+            s.alter("delete_layers", [scene.Op.RemoveLayer { layer: x.text() } for x in gone], mut c)?
         }
         .ZoomIn => s.open[0].canvas.view.step(true)
         .ZoomOut => s.open[0].canvas.view.step(false)
@@ -582,6 +584,7 @@ priv fn State.act(mut s: State, lanes: work.Lanes, act: Act, mut c: ui.Cmds<Msg>
         .Rulers => s.chosen.canvas.rulers = !s.chosen.canvas.rulers
         .Grid => s.chosen.canvas.grid.shown = !s.chosen.canvas.grid.shown
         .Deselect => s.open[0].canvas.deselect()
+        .History => s.history = if s.history is .None { .Some((Spot { x: 0.0, y: 0.0 }, Spot { x: 0.0, y: 0.0 })) } else { .None }
         .Snap => if s.chosen.canvas.grid.shown { s.chosen.canvas.grid.snap = !s.chosen.canvas.grid.snap }
     }
 }
@@ -593,18 +596,6 @@ priv fn every(layers: Vec<scene.Layer>, mut out: Vec<scene.Id>) {
         every(layer.children, mut out)
     }
 }
-/// The outermost of `picked` that may go: none that's locked, in a locked layer, or holding one.
-priv fn removable(layers: Vec<scene.Layer>, picked: Vec<scene.Id>, mut out: Vec<scene.Id>) {
-    for layer in layers {
-        if layer.head.locked { continue }
-        if picked.contains(layer.head.id) && !locks(layer.children) { out.push(layer.head.id) } else { removable(layer.children, picked, mut out) }
-    }
-}
-priv fn locks(layers: Vec<scene.Layer>) -> bool {
-    for layer in layers { if layer.head.locked || locks(layer.children) { return true } }
-    false
-}
-
 /// The project changed: a page undo took away gives its place to another, and the rail's picture is drawn again.
 fn State.touched(mut s: State, mut c: ui.Cmds<Msg>) {
     let held = s.open[0].page is .Some(id) && s.open[0].session.project.page(id) is .Some(_)

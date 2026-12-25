@@ -216,7 +216,7 @@ priv fn take_at(mut layers: Vec<Layer>, path: [u64]) { if path.len() == 1 { let 
 priv fn replace_at(mut layers: Vec<Layer>, path: [u64], move layer: Layer) { if path.len() == 1 { layers[path[0]] = layer } else { replace_at(mut layers[path[0]].children, path[1..], move layer) } }
 
 /// That a `child` may sit in `parent`, a layer of that kind or the page.
-priv fn may_hold(parent: Option<Kind>, child: Kind) -> Option<str> {
+priv fn refused_in(parent: Option<Kind>, child: Kind) -> Option<str> {
     if parent is .Some(p) {
         if p == .Block || p == .Mask { return .Some("a block or a mask holds nothing") }
         let drawn = p == .Image || p == .Raster || p == .Shape || p == .Text
@@ -227,6 +227,9 @@ priv fn may_hold(parent: Option<Kind>, child: Kind) -> Option<str> {
     }
     if child == .Mask { .Some("a mask goes on a group, an image, a raster, a shape, or a text") } else { .None }
 }
+
+/// Whether a layer of kind `child` may sit in one of kind `parent`, or with none, on the page.
+pub fn may_hold(parent: Option<Kind>, child: Kind) -> bool { refused_in(parent, child) is .None }
 
 /// Readies a layer an op wrote: its texts' spans are joined however the op wrote them. A value JSON can't hold, such as a NaN,
 /// would leave a file that can't open, so it fails here.
@@ -309,7 +312,7 @@ priv fn run_op(s: Session, mut d: Draft, move op: Op) needs { native.C, std.sys.
                 kind = .Some(d.at(page, held.path.view_of())?.kind())
                 list = held.path
             }
-            if may_hold(kind, layer.kind()) is .Some(why) { fail d.wrong(why) }
+            if refused_in(kind, layer.kind()) is .Some(why) { fail d.wrong(why) }
             let length = d.length(page, list.view_of())?
             if index > length { fail d.wrong("index $index is past the end ($length)") }
             let made = layer
@@ -343,7 +346,7 @@ priv fn run_op(s: Session, mut d: Draft, move op: Op) needs { native.C, std.sys.
                 d.unlocked(h.page, h.path.view_of())?
                 kind = .Some(d.at(h.page, h.path.view_of())?.kind())
             }
-            if may_hold(kind, moved.kind()) is .Some(why) { fail d.wrong(why) }
+            if refused_in(kind, moved.kind()) is .Some(why) { fail d.wrong(why) }
             let _ = d.pages.modify(place.page) { mut p => take_at(mut p.layers, place.path.view_of()) }
             // Taking the layer out can shift its new parent's path.
             let list: Vec<u64> = if holder is .Some(h) && d.pages.get_view(place.page) is .Some(p) { p.position(h.id) } else { [] }

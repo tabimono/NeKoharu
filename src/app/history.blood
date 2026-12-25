@@ -1,0 +1,39 @@
+/// The project's undo history in a small window over the canvas, as Photoshop's History panel floats over the document: the
+/// project as it opened, then each step, oldest first, the current one highlighted and the ones redo would make again dimmed.
+namespace app
+
+priv const WIDE: f32 = 224.0
+priv const STEP: f32 = 25.0
+priv const MOST: f32 = 288.0
+
+fn State.history_window(s: State, mut v: ui.View<Msg>, at: Spot, from: Spot) {
+    let t = s.theme
+    let (steps, current) = s.open[0].session.history()
+    let tall = ((steps.len() + 1).to_f32() * STEP + 7.0).min(MOST)
+    let left = (s.room.width.to_f64() / s.room.scale).to_f32() - WIDE - 12.0 + at.x
+    v.col("history", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left.max(0.0), top: (if s.chosen.canvas.rulers { 28.0f32 } else { 12.0 } + at.y).max(0.0) } }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed { pt: WIDE }, style: v.style(ui.Style { bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 12.0, clip_children: true, shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.12 }) }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets { left: 8.0, right: 4.0 } }) { mut v =>
+                v.row("title", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                    icon(mut v, "icon", .History, 12.0, t.primary)
+                    v.text("name", s.words.t("history.title"), ink(mut v, t.fg, semibold(10.0)))
+                }
+                v.on_drag { e => .Some(.Shift(.Some(match e.kind { .Start => (at, at), .Cancel => (from, from), _ => (Spot { x: from.x + e.dx, y: from.y + e.dy }, from) }))) }
+                icon_button(mut v, t, "close", .X, s.words.t("history.close"), 24.0, false, t.muted, .Shift(.None))
+            }
+            rule(mut v, t, "line", false)
+            v.scroll("steps", ui.Box { w: .Fill, h: .Fixed { pt: tall }, gap: 1.0, pad: ui.Insets.all(4.0) }) { mut v =>
+                for i in 0..steps.len() + 1 {
+                    let name = if i == 0 { s.words.t("history.opened") } else { s.words.t("history.steps.${steps[i - 1]}") }
+                    let fill: Option<ui.Color> = if i == current { .Some(t.accent) } else { .None }
+                    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: STEP - 1.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: fill, hover_bg: .Some(if i == current { t.accent } else { t.hover() }) }) }) { mut v =>
+                        if i != current { v.on_click(.GoTo(i)) }
+                        v.text_box("name", name, .Fill, .Fixed { pt: 15.0 }, ink(mut v, if i > current { t.muted } else if i == current { t.on_accent } else { t.fg }, if i == current { medium(11.0) } else { font(11.0) }))
+                    }
+                }
+            }
+        }
+        // A press beside the steps isn't the canvas's.
+        v.on_input { move e => if e.kind is .Down { .. } || e.kind is .Wheel { .. } { .Take } else { .Pass } }
+    }
+}
