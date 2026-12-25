@@ -3,7 +3,7 @@ namespace app
 
 @derive(Copy, Eq) enum Tab { Appearance, Canvas, Keyboard, Hardware, Pipeline, Providers, Typesetting }
 /// A setting that's a number.
-@derive(Copy, Eq) enum Number { Dilation, Text, Onomatopoeia, Window, Gridline, Subdivisions }
+@derive(Copy, Eq) enum Number { Dilation, Text, Onomatopoeia, Window, Gridline, Subdivisions, Brush, Tolerance }
 
 priv const TABS: [(Tab, str, Icon); 7] = [(Tab.Appearance, "appearance", Icon.Palette), (Tab.Canvas, "canvas", Icon.Pencil), (Tab.Keyboard, "keyboard", Icon.Keyboard), (Tab.Hardware, "hardware", Icon.Gpu), (Tab.Pipeline, "pipeline", Icon.Cpu), (Tab.Providers, "providers", Icon.KeyRound), (Tab.Typesetting, "typesetting", Icon.Type)]
 priv const NAV: f32 = 256.0
@@ -121,17 +121,19 @@ fn State.on_settings(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.C
 }
 
 /// The least and the most a number can be, and what an arrow key changes it by.
-priv fn Number.range(n: Number) -> (f64, f64, f64) { match n { .Dilation => (0.0, 255.0, 1.0), .Window => (1.0, 4294967295.0, 1.0), .Gridline => (1.0, 10000.0, 1.0), .Subdivisions => (1.0, 100.0, 1.0), _ => (0.0, 1.0, 0.05) } }
+priv fn Number.range(n: Number) -> (f64, f64, f64) { match n { .Dilation => (0.0, 255.0, 1.0), .Window => (1.0, 4294967295.0, 1.0), .Gridline => (1.0, 10000.0, 1.0), .Subdivisions => (1.0, 100.0, 1.0), .Brush => (1.0, 100000.0, 1.0), .Tolerance => (0.0, 255.0, 1.0), _ => (0.0, 1.0, 0.05) } }
 priv fn State.value(s: State, n: Number) -> Option<f64> {
     let d: view pipeline.DetectorConfig = s.pipeline.detector
-    let held: Option<f32> = match n { .Gridline => return .Some(s.chosen.canvas.grid.every), .Subdivisions => return .Some(s.chosen.canvas.grid.subdivisions.to_f64()), .Window => return if s.server(COMPATIBLE).context_window is .Some(x) { .Some(x.to_f64()) } else { .None }, .Dilation => return if d.dilation is .Some(x) { .Some(x.to_f64()) } else { .None }, .Text => d.thresholds.text, .Onomatopoeia => d.thresholds.onomatopoeia }
+    let held: Option<f32> = match n { .Brush => return .Some(s.chosen.canvas.brush.diameter.round()), .Tolerance => return .Some(s.chosen.canvas.wand.tolerance.to_f64()), .Gridline => return .Some(s.chosen.canvas.grid.every), .Subdivisions => return .Some(s.chosen.canvas.grid.subdivisions.to_f64()), .Window => return if s.server(COMPATIBLE).context_window is .Some(x) { .Some(x.to_f64()) } else { .None }, .Dilation => return if d.dilation is .Some(x) { .Some(x.to_f64()) } else { .None }, .Text => d.thresholds.text, .Onomatopoeia => d.thresholds.onomatopoeia }
     // As written, in as many digits as a number shows.
     if held is .Some(x) { .Some((x.to_f64() * 1000.0).round() / 1000.0) } else { .None }
 }
-priv fn State.put(mut s: State, n: Number, value: Option<f64>) {
+fn State.put(mut s: State, n: Number, value: Option<f64>) {
     let small: Option<f32> = if value is .Some(x) { .Some(((x * 1000.0).round() / 1000.0).to_f32()) } else { .None }
     match n {
         .Window => s.serve(COMPATIBLE, accounts.Endpoint { context_window: if value is .Some(x) { .Some(x.to_i64()) } else { .None }, ..s.server(COMPATIBLE) })
+        .Brush => if value is .Some(x) { s.chosen.canvas.brush.diameter = x }
+        .Tolerance => if value is .Some(x) { s.chosen.canvas.wand.tolerance = x.to_u8() }
         .Gridline => if value is .Some(x) { s.chosen.canvas.grid.every = x }
         .Subdivisions => if value is .Some(x) { s.chosen.canvas.grid.subdivisions = x.to_u32() }
         .Dilation => s.pipeline.detector.dilation = if value is .Some(x) { .Some(x.to_u8()) } else { .None }
@@ -140,7 +142,7 @@ priv fn State.put(mut s: State, n: Number, value: Option<f64>) {
     }
 }
 /// What a number's field shows: what's being typed, while the setting is that, or the setting.
-priv fn State.written(s: State, n: Number) -> str {
+fn State.written(s: State, n: Number) -> str {
     let value = s.value(n)
     if s.draft is .Some((which, text)) && which == n {
         let own = (try std.num.parse_f64(text.trim().replace(",", "."))).ok()
@@ -293,7 +295,9 @@ priv fn State.appearance(s: State, mut v: ui.View<Msg>) {
 
 priv fn State.around(s: State, mut v: ui.View<Msg>) {
     s.section(mut v, "settings.canvas.background", "settings.canvas.backgroundDescription") { mut v =>
-        s.setting(mut v, "settings.canvas.color", "", true, false) { mut v => s.choice_box(mut v, .Around, s.words.t("settings.canvas.color"), s.words.t("settings.canvas.colors.${s.chosen.around.name()}"), "") }
+        s.setting(mut v, "settings.canvas.color", "", true, false) { mut v => s.choice_box(mut v, .Around, s.words.t("settings.canvas.color"), s.words.t("settings.canvas.colors.${s.chosen.around.name()}"), "")
+            if s.chosen.around is .Custom { s.color_well(mut v, .Around, s.words.t("settings.canvas.customColor")) }
+        }
     }
     s.section(mut v, "settings.canvas.grid", "settings.canvas.gridDescription") { mut v =>
         s.setting(mut v, "settings.canvas.spacing", "settings.canvas.spacingDescription", true, true) { mut v => s.pair(mut v, (.Gridline, "settings.canvas.gridlineEvery"), (.Subdivisions, "settings.canvas.subdivisions")) }

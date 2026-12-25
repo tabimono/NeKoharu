@@ -1,10 +1,21 @@
 /// Lucide's icons (ISC licence), as SVG path data on a 24×24 grid.
 namespace app
 
-@derive(Copy, Eq) enum Icon { Keyboard, Folder, FolderPlus, Plus, Trash2, MousePointer2, Type, Hand, Eye, EyeOff, Lock, Image, Shapes, PanelsTopLeft, MessageCircle, ScanText, Brush, SquareDashed, X, Bot, Sparkles, Play, Square, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Check, Settings, RotateCw, Search, Download, CircleAlert, FilePlus2, FolderOpen, MoreHorizontal, ArrowLeft, Palette, Pencil, Cpu, Sun, Moon, Monitor, KeyRound, Eraser, Gpu, Star, Italic, TriangleAlert, LoaderCircle }
+@derive(Copy, Eq) enum Icon { Lasso, WandSparkles, Pipette, Stamp, Link, Minus, Pin, GripVertical, Remove, Info, SplinePointer, Keyboard, Folder, FolderPlus, Plus, Trash2, MousePointer2, Type, Hand, Eye, EyeOff, Lock, Image, Shapes, PanelsTopLeft, MessageCircle, ScanText, Brush, SquareDashed, X, Bot, Sparkles, Play, Square, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Check, Settings, RotateCw, Search, Download, CircleAlert, FilePlus2, FolderOpen, MoreHorizontal, ArrowLeft, Palette, Pencil, Cpu, Sun, Moon, Monitor, KeyRound, Eraser, Gpu, Star, Italic, TriangleAlert, LoaderCircle }
 
 fn Icon.path(i: Icon) -> str {
     match i {
+        .Lasso => "M3.704 14.467a10 8 0 1 1 3.115 2.375 M7 22a5 5 0 0 1-2-3.994 M3 16a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"
+        .WandSparkles => "M21.64 3.64l-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72 M14 7l3 3 M5 6v4 M19 14v4 M10 2v2 M7 8H3 M21 16h-4 M11 3H9"
+        .Pipette => "M12 9l-8.414 8.414A2 2 0 0 0 3 18.828v1.344a2 2 0 0 1-.586 1.414A2 2 0 0 1 3.828 21h1.344a2 2 0 0 0 1.414-.586L15 12 M18 9l.4.4a1 1 0 1 1-3 3l-3.8-3.8a1 1 0 1 1 3-3l.4.4 3.4-3.4a1 1 0 1 1 3 3z M2 22l.414-.414"
+        .Stamp => "M14 13V8.5C14 7 15 7 15 5a3 3 0 0 0-6 0c0 2 1 2 1 3.5V13 M20 15.5a2.5 2.5 0 0 0-2.5-2.5h-11A2.5 2.5 0 0 0 4 15.5V17a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1z M5 22h14"
+        .Link => "M11 6l1.5-1.5a5 5 0 0 1 8.415 3.51A5 5 0 0 1 19.5 11.5L18 13 M13 18l-1.5 1.5a5 5 0 0 1-8.415-3.51A5 5 0 0 1 4.5 12.5L6 11 M9 15l6-6"
+        .Minus => "M5 12h14"
+        .Pin => "M12 17v5 M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
+        .GripVertical => "M8 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M8 5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M8 19a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M14 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M14 5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M14 19a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"
+        .SplinePointer => "M12.034 12.681a.498.498 0 0 1 .647-.647l9 3.5a.5.5 0 0 1-.033.943l-3.444 1.068a1 1 0 0 0-.66.66l-1.067 3.443a.5.5 0 0 1-.943.033z M5 17A12 12 0 0 1 17 5 M17 5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M3 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"
+        .Info => "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0 M12 16v-4 M12 8h.01"
+        .Remove => "M5.722 14.914L14.914 5.722A2 2 0 0 1 17.743 5.722L21.278 9.257A2 2 0 0 1 21.278 12.086L12.086 21.278A2 2 0 0 1 9.257 21.278L5.722 17.743A2 2 0 0 1 5.722 14.914z M8.197 12.439L14.561 18.803 M12.439 8.197L18.803 14.561 M12.086 13.500h.01 M13.500 12.086h.01 M13.500 14.914h.01 M14.914 13.500h.01 M5 1.5v5 M2.5 4h5"
         .Gpu => "M2 17h18a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H2 M2 21V3 M7 17v3a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1v-3 M14 11a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M6 11a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"
         .RotateCw => "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8 M21 3v5h-5"
         .Star => "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.12 2.12 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.12 2.12 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.12 2.12 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.12 2.12 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.12 2.12 0 0 0 1.597-1.16z"

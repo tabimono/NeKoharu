@@ -3,19 +3,13 @@ namespace app
 
 fn mods_of(m: ui.Mods) -> canvas.Keys { canvas.Keys { shift: m.shift, ctrl: m.cmd, alt: m.opt, logo: m.ctrl } }
 
-/// The tools, each with its shortcut, its icon and its name.
-priv const TOOLS: [(Shortcut, canvas.Tool, Icon, str); 4] = [
-    (Shortcut.Select, canvas.Tool.Select, Icon.MousePointer2, "tools.select"), (Shortcut.Text, canvas.Tool.Text, Icon.Type, "tools.text")
-    (Shortcut.Pan, canvas.Tool.Pan, Icon.Hand, "tools.pan"), (Shortcut.Rotate, canvas.Tool.Rotate, Icon.RotateCw, "tools.rotate")
-]
-
 fn editor(s: State, mut v: ui.View<Msg>) needs { native.C } {
     let t = s.theme
     let o: view Project = s.open[0]
     v.key(.Hotkey { id: ui.DROPPED }, ui.Mods {}, .Dropped)
     // What's open over the editor keeps the keys.
-    if s.menu is .None && s.choice is .None && s.importing_at is .None && s.actions is .None && s.doomed_pages.len() == 0 {
-        for (own, act) in [(Shortcut.Undo, Act.Undo), (Shortcut.Redo, Act.Redo), (Shortcut.SelectAll, Act.SelectAll), (Shortcut.Fit, Act.Fit), (Shortcut.ActualSize, Act.ActualSize), (Shortcut.ZoomIn, Act.ZoomIn), (Shortcut.ZoomOut, Act.ZoomOut), (Shortcut.Rulers, Act.Rulers), (Shortcut.Grid, Act.Grid), (Shortcut.Snap, Act.Snap)] { s.bind(mut v, own, .Act(act)) }
+    if s.menu is .None && s.choice is .None && s.importing_at is .None && s.actions is .None && s.card is .None && s.picking is .None && s.doomed_pages.len() == 0 {
+        for (own, act) in [(Shortcut.Undo, Act.Undo), (Shortcut.Redo, Act.Redo), (Shortcut.SelectAll, Act.SelectAll), (Shortcut.Fit, Act.Fit), (Shortcut.ActualSize, Act.ActualSize), (Shortcut.ZoomIn, Act.ZoomIn), (Shortcut.ZoomOut, Act.ZoomOut), (Shortcut.Rulers, Act.Rulers), (Shortcut.Grid, Act.Grid), (Shortcut.Snap, Act.Snap), (Shortcut.Deselect, Act.Deselect)] { s.bind(mut v, own, .Act(act)) }
         if o.canvas.typing.len() == 0 {
             s.bind(mut v, .Paste, .Act(.Paste))
             if s.comparing is .None { s.bind(mut v, .Original, .Act(.Original)) }
@@ -24,6 +18,10 @@ fn editor(s: State, mut v: ui.View<Msg>) needs { native.C } {
                 v.key(.Backspace, ui.Mods {}, .Act(.Delete))
             }
             for (own, tool, _, _) in TOOLS { s.bind(mut v, own, .Pick(tool)) }
+            if !(s.chosen.canvas.tool is .MagicWand) {
+                s.bind(mut v, .SmallerBrush, .Resize(false))
+                s.bind(mut v, .BiggerBrush, .Resize(true))
+            }
         }
     }
     v.col("editor", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -41,6 +39,10 @@ fn editor(s: State, mut v: ui.View<Msg>) needs { native.C } {
     if s.menu is .Some(menu) { s.dropped(mut v, menu) }
     if s.choice is .Some(choice) { s.choices(mut v, choice) }
     if s.gpu_card { s.gpu_about(mut v) }
+    if s.card is .Some((card, at)) { s.card_beside(mut v, card, at) }
+    if s.picking is .Some(p) { s.picker(mut v, p) }
+    if s.tip is .Some(tip) { s.tip_card(mut v, tip) }
+    if s.notice is .Some(text) { s.notice_card(mut v, text) }
     if s.importing_at is .Some((x, y)) { s.import_menu(mut v, x, y) }
     if s.actions is .Some((x, y, pages)) { s.page_menu(mut v, x, y, pages) }
     if s.doomed_pages.len() > 0 {
@@ -255,21 +257,11 @@ priv fn State.canvas(s: State, mut v: ui.View<Msg>) {
     let o: view Project = s.open[0]
     let typing = o.canvas.typing.len() > 0
     let (nudges, comparing) = (s.chosen.canvas.tool is .Select && o.canvas.selection.len() > 0, s.comparing is .Some(_))
-    let inset: f32 = if s.chosen.canvas.rulers { 28.0 } else { 12.0 }
     v.stack("canvas", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.canvas), clip_children: true }) }) { mut v =>
         if o.page is .Some(_) && ui.ExternalSlot.new(o.slot) is .Some(slot) {
             v.image("page", ui.Size { w: (s.room.width.to_f64() / s.room.scale).to_f32(), h: (s.room.height.to_f64() / s.room.scale).to_f32() }, ui.ImageId.external(slot))
         }
-        v.col("tools", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: inset, top: inset } }) { mut v =>
-            v.col("card", ui.Box { w: .Fixed { pt: 44.0 }, gap: 4.0, pad: ui.Insets.all(6.0), style: v.style(ui.Style { bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 10.0, shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.12 }) }) { mut v =>
-                for (_, tool, i, key) in TOOLS {
-                    // The view's tools apart from the page's.
-                    if tool is .Pan { v.row("line", ui.Box { w: .Fill, h: .Fixed { pt: 9.0 }, align: .Center, justify: .Center }) { mut v => v.rect("rule", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.border) }) }) } }
-                    icon_button(mut v, t, key, i, s.words.t(key), 32.0, s.chosen.canvas.tool == tool, t.muted, .Pick(tool))
-                    if tool is .Rotate { v.on_input { move e => if e.kind is .Down { clicks, .. } && clicks == 2 { .Send(.Upright) } else { .Pass } } }
-                }
-            }
-        }
+        s.tool_bar(mut v)
         s.activity_card(mut v)
     }
     v.on_input { move e =>

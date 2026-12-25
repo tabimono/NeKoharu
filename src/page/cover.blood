@@ -86,3 +86,14 @@ fn Winding.take(mut w: Winding, even_odd: bool, mut under: Vec<u8>) {
         w.sums[row + w.width + 1] = 0.0
     }
 }
+
+/// The coverage of `path`, filled, over the whole pixels it touches of a page of `size`; `None` when it touches none.
+pub fn covered(path: geom.Path, size: scene.Size) -> Option<(scene.Rect, Vec<u8>)> {
+    let .Some(rect) = scene.Rect.covering(path.bounds(), size) else { return .None }
+    let (width, height) = (rect.width.to_u64(), rect.height.to_u64())
+    let w = Winding.new(width, height)
+    w.fill(path.flatten(STRAY), 0.0 - rect.x.to_f64(), 0.0 - rect.y.to_f64())
+    let out: Vec<u8> = Vec.filled(width * height, 0)
+    w.take(false, mut out)
+    .Some((rect, out))
+}

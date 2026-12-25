@@ -44,3 +44,44 @@ test "typing edits and undoes by runs" {
         assert t.selected_text() == ""
     }
 }
+
+/// `old` joined with the square from `from` to `to`.
+priv fn squared(old: Vec<Area>, from: f64, to: f64, by: Join) -> Vec<Area> {
+    let size = scene.Size { width: 100, height: 100 }
+    if Area.marked(old, page.covered(geom.Path.rect(geom.Rect { x0: from, y0: from, x1: to, y1: to }), size), by, size) is .Some(a) { [a] } else { [] }
+}
+
+test "a marquee marks an area, Shift adds to it, Alt takes from it, and a click drops it" {
+    let area = squared([], 10.0, 50.0, .Replace)
+    assert area[0].bounds == scene.Rect { x: 10, y: 10, width: 40, height: 40 }
+    assert area[0].edge.bounds() == geom.Rect { x0: 10.5, y0: 10.5, x1: 49.5, y1: 49.5 }
+    area = squared(area, 60.0, 80.0, .Add)
+    assert area[0].bounds == scene.Rect { x: 10, y: 10, width: 70, height: 70 }
+    area = squared(area, 40.0, 90.0, .Subtract)
+    assert area[0].bounds == scene.Rect { x: 10, y: 10, width: 40, height: 40 }
+    let mask = area[0].cropped()
+    assert mask[10 * 40 + 10] == 255 && mask[35 * 40 + 35] == 0
+    assert squared(area, 5.0, 5.0, .Replace).len() == 0
+}
+
+test "the wand keeps to what joins the clicked pixel" {
+    // Two dark columns with a light one between.
+    let page: Vec<u8> = []
+    for _ in 0..4 { for v in [10u8, 200, 12] { for _ in 0..3 { page.push(v) }
+        page.push(255) } }
+    let own = near(page, 3, 4, 0, 1, Wand {})
+    assert own[0] == 255 && own[1] == 0 && own[2] == 0
+    let all = near(page, 3, 4, 0, 1, Wand { contiguous: false })
+    assert all[0] == 255 && all[1] == 0 && all[2] == 255
+}
+
+test "a pen's stroke is as wide as it presses" {
+    let s = Stroke { tool: .Draw, points: [], target: .None, grey: false, outline: geom.Path {}, cloning: [] }
+    for (x, pressure) in [(10.0f64, 0.25f64), (30.0, 0.5), (50.0, 1.0), (70.0, 1.0)] {
+        s.moved(20.0, Sample { page: geom.Point { x, y: 50.0 }, screen: geom.Point { x, y: 50.0 }, pressure })
+    }
+    let .Some((rect, on)) = page.covered(s.outline, scene.Size { width: 100, height: 100 }) else { return assert false }
+    assert on[((50 - rect.y) * rect.width.to_i32() + 10 - rect.x).to_u64()] == 255
+    assert on[((55 - rect.y) * rect.width.to_i32() + 10 - rect.x).to_u64()] == 0
+    assert on[((58 - rect.y) * rect.width.to_i32() + 50 - rect.x).to_u64()] == 255
+}

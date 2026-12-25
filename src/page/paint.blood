@@ -19,8 +19,8 @@ pub enum Part {
     Ground(scene.Rgba)
     /// A page, from page pixels as the drawing takes them.
     Page(Frame)
-    /// It only where `clip`, on the page, covers it; `key` names that path among all drawn.
-    Through { frame: Frame, clip: geom.Path, key: str }
+    /// It moved `by`, only where `clip`, on the page, covers it; `key` names that path among all drawn.
+    Through { frame: Frame, by: geom.Point, clip: geom.Path, key: str }
     /// `tint` over `area` of the page, but where `clear` draws.
     Isolate { area: geom.Rect, tint: scene.Rgba, clear: Option<Frame> }
     /// Others drawn as one, so where they overlap shows no more than either.
@@ -65,12 +65,14 @@ priv fn Renderer.parts(mut r: Renderer, mut p: Painter, parts: Vec<Part>) needs 
         match m {
             .Ground(color) => p.out.push(native.Command { op: .Fill, rect: p.clip, color: tint(color) })
             .Page(frame) => r.nodes(mut p, frame.nodes)?
-            .Through { frame, clip, key } => {
+            .Through { frame, by, clip, key } => {
                 let map = affine(p.to_output)
                 let rect = expanded(p.to_output.map_rect(clip.bounds())).intersect(p.clip)
                 if rect.is_empty() { continue }
                 p.out.push(native.Command { op: .Push, rect })
-                r.nodes(mut p, frame.nodes)?
+                let moved = Painter { to_output: p.to_output.after(geom.Affine.translate(by.x, by.y)), clip: p.clip, out: std.mem.replace(mut p.out, []) }
+                r.nodes(mut moved, frame.nodes)?
+                p.out = std.mem.replace(mut moved.out, [])
                 p.out.push(native.Command { op: .Push, rect })
                 r.line(mut p, clip, map, key, .Some(scene.Rgba { r: 1.0, g: 1.0, b: 1.0 }), .None, .None)
                 p.out.push(native.Command { op: .Pop, rect, compose: 1 })

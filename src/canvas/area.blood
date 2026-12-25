@@ -1,0 +1,114 @@
+/// The area the marquee, the lasso and the magic wand mark on the page, as Photoshop's selection is: a byte a page pixel saying
+/// how far each is in, which a new shape replaces, adds to, or takes from, and whose edge shows as marching ants. A fill
+/// redraws it.
+namespace canvas
+
+/// How a new shape joins the area, as the key held at its press picks with Photoshop's selection tools.
+@derive(Copy, Eq) enum Join { Replace, Add, Subtract }
+fn Keys.join(k: Keys) -> Join { if k.shift { .Add } else if k.alt { .Subtract } else { .Replace } }
+
+pub struct Area {
+    /// Over the whole page.
+    mask: pix.Grid<u8>
+    /// Where it isn't 0.
+    pub bounds: scene.Rect
+    /// Where it's more in than out, through its pixels' centres, on the page.
+    edge: geom.Path
+}
+
+/// A shape's coverage of the page pixels it holds joined to `old` on a page of `size`; `None` once nothing is left, as when a
+/// click marks nothing on its own, which deselects, as a click with Photoshop's marquee does.
+fn Area.marked(old: Vec<Area>, shape: Option<(scene.Rect, Vec<u8>)>, by: Join, size: scene.Size) -> Option<Area> {
+    let (w, h) = (size.width.to_u64(), size.height.to_u64())
+    let mask: pix.Grid<u8> = pix.Grid.filled(w, h, 0)
+    if by != .Replace && old.len() > 0 && old[0].mask.w == w && old[0].mask.h == h { mask = old[0].mask.clone() }
+    if shape is .Some((rect, covered)) {
+        let (left, top, wide) = (rect.x.to_u64(), rect.y.to_u64(), rect.width.to_u64())
+        for i in 0..covered.len() {
+            let (at, amount) = ((top + i / wide) * w + left + i % wide, covered[i])
+            let was = mask.data[at]
+            mask.data[at] = if by is .Subtract { ((was.to_u32() * (255 - amount.to_u32()) + 127) / 255).to_u8() } else { std.num.max(was, amount) }
+        }
+    }
+    let (x0, y0, x1, y1): (u64, u64, u64, u64) = (w, h, 0, 0)
+    for y in 0..h { for x in 0..w {
+        if mask.data[y * w + x] == 0 { continue }
+        x0 = std.num.min(x0, x)
+        x1 = std.num.max(x1, x + 1)
+        y0 = std.num.min(y0, y)
+        y1 = y + 1
+    } }
+    if x0 >= x1 { return .None }
+    // Traced inside a pixel of space: an outer border starts only past a pixel that's out.
+    let room: pix.Grid<u8> = pix.Grid.filled(x1 - x0 + 2, y1 - y0 + 2, 0)
+    for y in y0..y1 { for x in x0..x1 { if mask.data[y * w + x] > 127 { room.data[(y - y0 + 1) * room.w + x - x0 + 1] = 1 } } }
+    let edge = geom.Path {}
+    for border in pix.contours(room) {
+        let first = true
+        for at in border.points {
+            let p = geom.Point { x: x0.to_f64() + at.x.to_f64() - 0.5, y: y0.to_f64() + at.y.to_f64() - 0.5 }
+            edge.els.push(if first { .Move(p) } else { .Line(p) })
+            first = false
+        }
+        edge.els.push(.Close)
+    }
+    .Some(Area { mask, bounds: scene.Rect { x: x0.to_i32(), y: y0.to_i32(), width: (x1 - x0).to_u32(), height: (y1 - y0).to_u32() }, edge })
+}
+
+/// Its mask over its bounds, as inpainting takes it.
+pub fn Area.cropped(a: Area) -> Vec<u8> {
+    let b = a.bounds
+    let part = a.mask.crop(b.x.to_u64(), b.y.to_u64(), b.width.to_u64(), b.height.to_u64())
+    part.data
+}
+
+/// What a marquee or a lasso through `points` marks: the rectangle from the first to the last, or the path through them all,
+/// closed.
+fn marks(lasso: bool, points: Vec<geom.Point>) -> geom.Path {
+    if !lasso { return geom.Path.rect(geom.Rect.of(points[0], points[points.len() - 1])) }
+    let out = geom.Path {}
+    for i in 0..points.len() { out.els.push(if i == 0 { .Move(points[i]) } else { .Line(points[i]) }) }
+    out.els.push(.Close)
+    out
+}
+
+/// Each pixel of a page in as far as its colour is near the pixel at (`x`, `y`)'s: near when no channel is further than the
+/// tolerance, GIMP's composite criterion; anti-aliased, it fades out to half again as far, as GIMP's fuzzy select does.
+/// Contiguous keeps only what joins the pixel through its four neighbours. `page` is RGBA with premultiplied alpha, seen over
+/// the page's white.
+fn near(page: Vec<u8>, w: u64, h: u64, x: u64, y: u64, with: Wand) -> Vec<u8> {
+    let tolerance = with.tolerance.to_f32()
+    let amounts: Vec<u8> = []
+    for d in 0..256 {
+        let far = d.to_f32()
+        amounts.push(if with.antialias && tolerance > 0.0 { (((1.5 - far / tolerance) * 2.0).max(0.0).min(1.0) * 255.0).round().to_u8() } else if far <= tolerance { 255 } else { 0 })
+    }
+    let own = (y * w + x) * 4
+    let seed: [i32; 3] = [seen(page, own, 0), seen(page, own, 1), seen(page, own, 2)]
+    let out: Vec<u8> = Vec.filled(w * h, 0)
+    for at in 0..w * h {
+        let far: i32 = 0
+        for channel in 0..3 { far = std.num.max(far, (seen(page, at * 4, channel) - seed[channel]).abs()) }
+        out[at] = amounts[far.to_u64()]
+    }
+    if !with.contiguous { return out }
+    let joined: Vec<bool> = Vec.filled(w * h, false)
+    let left: Vec<u64> = [y * w + x]
+    joined[y * w + x] = true
+    while left.len() > 0 {
+        let .Some(at) = left.try_pop() else { break }
+        let column = at % w
+        if column > 0 { reach(out, at - 1, mut joined, mut left) }
+        if column + 1 < w { reach(out, at + 1, mut joined, mut left) }
+        if at >= w { reach(out, at - w, mut joined, mut left) }
+        if at + w < w * h { reach(out, at + w, mut joined, mut left) }
+    }
+    for at in 0..w * h { if !joined[at] { out[at] = 0 } }
+    out
+}
+priv fn seen(page: Vec<u8>, at: u64, channel: u64) -> i32 { page[at + channel].to_i32() + 255 - page[at + 3].to_i32() }
+priv fn reach(near: Vec<u8>, at: u64, mut joined: Vec<bool>, mut left: Vec<u64>) {
+    if near[at] == 0 || joined[at] { return }
+    joined[at] = true
+    left.push(at)
+}

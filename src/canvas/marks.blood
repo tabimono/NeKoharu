@@ -92,6 +92,40 @@ fn Pen.marquee(p: Pen, rect: geom.Rect, mut out: Vec<page.Part>) {
     ringed(rect.corners().to_vec(), p.map, p.thin, p.color, mut out)
 }
 
+/// A page path as marching ants, as Photoshop draws a selection's edge: black dashes over white, so it shows on any page. `key`
+/// names the path among all drawn.
+fn Pen.ants(p: Pen, path: geom.Path, key: str, mut out: Vec<page.Part>) {
+    let map = scene.Projection.of(p.map)
+    out.push(.Line { path: path.clone(), map, key: key.clone(), fill: .None, stroke: .Some((p.scale, WHITE)), dash: .None })
+    out.push(.Line { path: path.clone(), map, key: key.clone(), fill: .None, stroke: .Some((p.scale, BLACK)), dash: .Some((4.0 * p.scale, 4.0 * p.scale)) })
+}
+/// The brush's ring at `at` in the output, `radius` of its pixels wide: white in a black ring, so it shows on any page.
+fn Pen.ring(p: Pen, at: geom.Point, radius: f64, mut out: Vec<page.Part>) {
+    let map = scene.Projection.of(geom.Affine.translate(at.x.round(), at.y.round()))
+    for (r, color) in [(radius + p.scale, BLACK), (radius, WHITE)] {
+        out.push(.Line { path: geom.Path.circle(geom.Point { x: 0.0, y: 0.0 }, r), map, key: "ring $r", fill: .None, stroke: .Some((p.scale, color)), dash: .None })
+    }
+}
+/// A cross at the page point `at`, as Photoshop marks the point its clone stamp copies.
+fn Pen.crosshair(p: Pen, at: geom.Point, mut out: Vec<page.Part>) {
+    let (on, arm) = (p.map.map(at), HANDLE * p.scale)
+    for (width, color) in [(3.0 * p.scale, BLACK), (p.scale, WHITE)] {
+        out.push(line(geom.Point { x: on.x - arm, y: on.y }, geom.Point { x: on.x + arm, y: on.y }, width, color))
+        out.push(line(geom.Point { x: on.x, y: on.y - arm }, geom.Point { x: on.x, y: on.y + arm }, width, color))
+    }
+}
+/// A stroke as it goes: the copy the clone stamp's makes, under what will cover it, with a cross where it copies from; the draw
+/// tool's in its colour; another's, or one on a mask, in the selection's.
+fn Stroke.preview(s: Stroke, p: Pen, key: str, color: scene.Rgba, mut out: Vec<page.Part>) {
+    if s.cloning.len() > 0 {
+        let from = s.cloning[0]
+        out.push(.Through { frame: from.page.clone(), by: from.offset.times(-1.0), clip: s.outline.clone(), key: key.clone() })
+        out.push(.Through { frame: from.over.clone(), by: geom.Point { x: 0.0, y: 0.0 }, clip: s.outline.clone(), key: key.clone() })
+        return p.crosshair(s.points[s.points.len() - 1].page.plus(from.offset), mut out)
+    }
+    out.push(.Line { path: s.outline.clone(), map: scene.Projection.of(p.map), key: key.clone(), fill: .Some(if s.tool is .Draw && !s.grey { color } else { scene.Rgba { a: 0.4, ..p.color } }), stroke: .None, dash: .None })
+}
+
 /// Photoshop's grid over the page: a hairline every subdivision, fainter but at a gridline. A level whose lines would come
 /// closer than `DENSEST` isn't drawn.
 fn gridded(view: View, grid: Grid, mut out: Vec<page.Part>) {
@@ -196,6 +230,7 @@ priv fn Canvas.ruled(mut c: Canvas, mut lib: page.Library, colors: Colors, mut o
     selection: Vec<scene.Id>
     hover: Option<scene.Id>
     step: u64
+    marked: u64
     typed: Option<(scene.Id, u64)>
     blinks: bool
     pointer: Option<geom.Point>
@@ -204,10 +239,13 @@ priv fn Canvas.ruled(mut c: Canvas, mut lib: page.Library, colors: Colors, mut o
 pub fn Canvas.look(c: Canvas, with: Settings, colors: Colors, blinks: bool) -> Look {
     Look {
         page: c.frame[0].page, revision: c.frame[0].revision, view: c.view, with, colors, original: c.original, selection: c.selection.clone()
-        hover: c.hover, step: c.step, typed: if c.typing.len() > 0 { .Some((c.typing[0].layer, c.typing[0].version)) } else { .None }, blinks
-        pointer: if c.pointer is .Some(at) && c.view.rulers { .Some(at.screen) } else { .None }
+        hover: c.hover, step: c.step, marked: c.marked, typed: if c.typing.len() > 0 { .Some((c.typing[0].layer, c.typing[0].version)) } else { .None }, blinks
+        pointer: if c.pointer is .Some(at) && (c.view.rulers || c.ringed(with)) { .Some(at.screen) } else { .None }
     }
 }
+
+/// Whether the brush's ring follows the pointer.
+priv fn Canvas.ringed(c: Canvas, with: Settings) -> bool { with.tool.is_brush() || c.gesture is .Stroke(_) }
 
 /// What the canvas draws, bottom first: the workspace, the page, the grid, what the gesture previews, the selection's outlines
 /// and handles, following a drag, the hover, the text typed into, and over everything the rulers.
@@ -224,6 +262,8 @@ pub fn Canvas.parts(mut c: Canvas, mut r: page.Renderer, with: Settings, colors:
             t.preview(r, mut preview)
         }
         .Marquee { start, current, .. } => pen.marquee(geom.Rect.of(start, current), mut preview)
+        .Mark { lasso, points, .. } => pen.ants(marks(lasso, points), "mark ${c.step}", mut preview)
+        .Stroke(s) => s.preview(pen, "stroke ${c.step}", with.brush.color, mut preview)
         _ => ()
     }
     if typed is .Some(id) { shown = frame.without([id]) }
@@ -241,6 +281,7 @@ pub fn Canvas.parts(mut c: Canvas, mut r: page.Renderer, with: Settings, colors:
             out.push(if cleanup is .Some(under) { .Isolate { area: whole, tint: scene.Rgba { r: 1.0, g: 0.0, b: 0.0, a: 0.5019608 }, clear: frame.cover(under) } } else { .Isolate { area: whole, tint: faint(GREY, 0.6), clear: frame.alone(id) } })
         }
     }
+    if c.area.len() > 0 { pen.ants(c.area[0].edge, "area ${c.marked}", mut out) }
     out.append_move(preview)
     let selected = [id for id in c.selection if isolated != .Some(id) && typed != .Some(id)]
     for (id, path) in c.outlines { if selected.contains(id) { pen.outline(path, mut out) } }
@@ -258,6 +299,7 @@ pub fn Canvas.parts(mut c: Canvas, mut r: page.Renderer, with: Settings, colors:
     if picked == 1 { pen.handles(marked[0], c.view, mut out) }
     for on in marked { pen.overflow(on, mut out) }
     if c.typing.len() > 0 { c.typing[0].marks(pen, blinks, mut out) }
+    if c.ringed(with) && c.pointer is .Some(at) { pen.ring(at.screen, with.brush.diameter * c.view.zoom * 0.5, mut out) }
     if c.view.rulers { c.ruled(mut r.library, colors, mut out)? }
     out
 }

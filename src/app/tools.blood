@@ -1,0 +1,380 @@
+/// The canvas's tools with the active one's options, the colour wells, and the names that show over what the pointer is on.
+namespace app
+
+/// The tools, each with its shortcut, its icon and its name.
+const TOOLS: [(Shortcut, canvas.Tool, Icon, str); 12] = [
+    (Shortcut.Select, canvas.Tool.Select, Icon.MousePointer2, "tools.select"), (Shortcut.Marquee, canvas.Tool.Marquee, Icon.SquareDashed, "tools.marquee")
+    (Shortcut.Lasso, canvas.Tool.Lasso, Icon.Lasso, "tools.lasso"), (Shortcut.MagicWand, canvas.Tool.MagicWand, Icon.WandSparkles, "tools.magic_wand"), (Shortcut.Text, canvas.Tool.Text, Icon.Type, "tools.text")
+    (Shortcut.Draw, canvas.Tool.Draw, Icon.Brush, "tools.draw"), (Shortcut.Eraser, canvas.Tool.Eraser, Icon.Eraser, "tools.eraser"), (Shortcut.ColorPicker, canvas.Tool.ColorPicker, Icon.Pipette, "tools.color_picker")
+    (Shortcut.Remove, canvas.Tool.Remove, Icon.Remove, "tools.remove"), (Shortcut.CloneStamp, canvas.Tool.CloneStamp, Icon.Stamp, "tools.clone_stamp"), (Shortcut.Pan, canvas.Tool.Pan, Icon.Hand, "tools.pan")
+    (Shortcut.Rotate, canvas.Tool.Rotate, Icon.RotateCw, "tools.rotate")
+]
+
+/// A colour that's picked in a well: the brush's, or the one around the page.
+@derive(Copy, Eq) enum Well { Brush, Around }
+/// What opens beside a button: a colour's picker, or a tool's options.
+@derive(Copy, Eq) enum Card { Color(Well), Brush, Wand }
+
+/// The name of what the pointer is on, with its key, and where that is; it shows right of it, or under it.
+@derive(Eq) struct Tip { label: str, key: str = "", at: ui.Rect, under: bool = false }
+
+/// A colour as its hue in degrees, its saturation and its value, which keep the hue of a grey.
+@derive(Copy, Eq) struct Hsv { h: f32 = 0.0, s: f32 = 0.0, v: f32 = 0.0 }
+fn Hsv.of(c: scene.Rgba) -> Hsv {
+    let (most, least) = (c.r.max(c.g).max(c.b), c.r.min(c.g).min(c.b))
+    let span = most - least
+    let h = if span == 0.0 { 0.0 } else if most == c.r { (c.g - c.b) / span } else if most == c.g { 2.0 + (c.b - c.r) / span } else { 4.0 + (c.r - c.g) / span }
+    Hsv { h: (if h < 0.0 { h + 6.0 } else { h }) * 60.0, s: if most == 0.0 { 0.0 } else { span / most }, v: most }
+}
+fn Hsv.color(c: Hsv) -> scene.Rgba {
+    scene.Rgba { r: c.channel(5.0), g: c.channel(3.0), b: c.channel(1.0) }
+}
+priv fn Hsv.channel(c: Hsv, n: f32) -> f32 {
+    let k = (n + c.h / 60.0) % 6.0
+    // To whole levels, as a hex code holds them.
+    ((c.v - c.v * c.s * k.min(4.0 - k).min(1.0).max(0.0)) * 255.0).round() / 255.0
+}
+/// `c` as an uppercase hex code, its alpha left out.
+fn hex(c: scene.Rgba) -> str {
+    let digits: [u8] = "0123456789ABCDEF"
+    let out: Vec<u8> = ['#']
+    for v in [c.r, c.g, c.b] {
+        let level = (v * 255.0).round().max(0.0).min(255.0).to_u64()
+        out.push(digits[level / 16])
+        out.push(digits[level % 16])
+    }
+    std.text.from_utf8(out) ?? ""
+}
+/// The colour a hex code of three or six digits names.
+fn colored(text: str) -> Option<scene.Rgba> {
+    let digits: Vec<u32> = []
+    for ch in text.chars() {
+        if ch == '#' && digits.len() == 0 { continue }
+        digits.push(if ch >= '0' && ch <= '9' { ch - '0' } else if ch >= 'a' && ch <= 'f' { ch - 'a' + 10 } else if ch >= 'A' && ch <= 'F' { ch - 'A' + 10 } else { return .None })
+    }
+    if digits.len() == 3 { digits = [digits[i / 2] for i in 0..6] }
+    if digits.len() != 6 { return .None }
+    let part: Vec<f32> = [(digits[i * 2] * 16 + digits[i * 2 + 1]).to_f32() / 255.0 for i in 0..3]
+    .Some(scene.Rgba { r: part[0], g: part[1], b: part[2] })
+}
+fn shown(c: scene.Rgba) -> ui.Color { ui.Color.from_rgb(((c.r * 255.0).round().to_u32() << 16) | ((c.g * 255.0).round().to_u32() << 8) | (c.b * 255.0).round().to_u32(), 1.0) }
+
+fn State.well(s: State, w: Well) -> scene.Rgba { match w { .Brush => s.chosen.canvas.brush.color, .Around => s.chosen.custom } }
+priv fn State.dye(mut s: State, w: Well, c: scene.Rgba) { match w { .Brush => s.chosen.canvas.brush.color = c, .Around => s.chosen.custom = c } }
+/// Puts a colour at the front of the last eight chosen, as Clip Studio Paint's Color History palette keeps them.
+priv fn State.remember(mut s: State, c: scene.Rgba) {
+    let own = hex(c)
+    s.chosen.colors.retain { x => x != own }
+    let _ = try s.chosen.colors.insert(0, own)
+    s.chosen.colors.truncate(8)
+}
+/// A colour joins the last ones when its picker closes on it, so the drags and the keystrokes that led there don't fill them.
+priv fn State.close_card(mut s: State) {
+    if s.card is .Some((.Color(w), _)) && s.well(w) != s.opened { s.remember(s.well(w)) }
+    s.card = .None
+    s.hex = .None
+}
+/// A colour the canvas gave: the well that asked for it takes it and gives back the tool, or the brush does.
+fn State.picked(mut s: State, c: scene.Rgba) {
+    s.remember(c)
+    if s.sampling is .Some((w, tool)) {
+        s.sampling = .None
+        s.dye(w, c)
+        if s.chosen.canvas.tool is .ColorPicker { s.chosen.canvas.tool = tool }
+    } else { s.chosen.canvas.brush.color = c }
+}
+
+/// The largest brush the slider reaches: 128 up to pages 2048 wide, and in proportion past that.
+fn State.widest(s: State) -> f64 { (if s.open.len() > 0 { s.open[0].canvas.view.page.width.to_f64() / 2048.0 } else { 1.0 }.max(1.0) * 128.0).round() }
+/// How far [ and ] step the brush, by the size it's at, as users find Photoshop's.
+priv fn stepped(size: f64, up: bool) -> f64 {
+    let step = 100.0f64
+    for (below, by) in [(300.0f64, 50.0f64), (200.0, 25.0), (100.0, 10.0), (50.0, 5.0), (10.0, 1.0)] { if size < below || !up && size == below { step = by } }
+    (if up { size + step } else { size - step }).max(1.0)
+}
+
+fn State.on_tools(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
+    match move msg {
+        .Tip(tip) => s.tip = tip
+        .Card(card) => {
+            s.tip = .None
+            s.close_card()
+            if card is .Some((.Color(w), _)) {
+                s.opened = s.well(w)
+                s.hsv = Hsv.of(s.opened)
+            }
+            s.card = card
+        }
+        .Tint { to, done } => {
+            s.hsv = to
+            s.hex = .None
+            if done && s.card is .Some((.Color(w), _)) { s.dye(w, to.color()) }
+        }
+        .Hex(text) => {
+            s.hex = .Some(text.clone())
+            if colored(text) is .Some(own) && s.card is .Some((.Color(w), _)) {
+                s.hsv = Hsv.of(own)
+                s.dye(w, own)
+            }
+        }
+        .Sample => if s.card is .Some((.Color(w), _)) {
+            s.close_card()
+            s.sampling = .Some((w, s.chosen.canvas.tool))
+            s.chosen.canvas.tool = .ColorPicker
+        }
+        .Slide { which, to } => {
+            s.draft = .None
+            s.put(which, .Some(to))
+        }
+        .Contiguous => s.chosen.canvas.wand.contiguous = !s.chosen.canvas.wand.contiguous
+        .Antialias => s.chosen.canvas.wand.antialias = !s.chosen.canvas.wand.antialias
+        .Aligned => s.chosen.canvas.aligned = !s.chosen.canvas.aligned
+        .Resize(up) => s.chosen.canvas.brush.diameter = stepped(s.chosen.canvas.brush.diameter, up)
+        .Noticed(n) => if n == s.notices { s.notice = .None }
+        _ => ()
+    }
+}
+/// Says why a press did nothing, for a while.
+fn State.notify(mut s: State, n: canvas.Notice, mut c: ui.Cmds<Msg>) {
+    s.notice = .Some(match n { .EraserNeedsRaster => s.words.t("canvas.notice.eraser_needs_raster"), .CloneNeedsSource => s.words.with("canvas.notice.clone_needs_source", "alt", "Alt") })
+    s.notices += 1
+    c.after(std.time.millis(5000), .Noticed(s.notices))
+}
+
+/// Shows the name of the node just drawn while the pointer is on it.
+fn State.tipped(s: State, mut v: ui.View<Msg>, label: str, key: str, under: bool) {
+    v.on_input { move e =>
+        match e.kind {
+            .Move => {
+                let tip = Tip { label: label.clone(), key: key.clone(), at: e.rect, under }
+                if s.card is .None && s.tip != .Some(tip.clone()) { .Send(.Tip(.Some(move tip))) } else { .Pass }
+            }
+            .Leave => if s.tip is .Some(_) { .Send(.Tip(.None)) } else { .Pass }
+            .Down { .. } => .Pass
+            _ => .Pass
+        }
+    }
+}
+fn State.tip_card(s: State, mut v: ui.View<Msg>, tip: Tip) {
+    let t = s.theme
+    let key = if tip.key == "" { "" } else { tip.key.clone() }
+    let wide = v.measure_text(tip.label, font(12.0)) + if key == "" { 0.0 } else { 8.0 + v.measure_text(key, font(12.0)) } + 24.0
+    let (left, top) = if tip.under { ((tip.at.x + (tip.at.w - wide) / 2.0).min(v.vp().w - wide - 6.0).max(6.0), tip.at.y + tip.at.h + 6.0) } else { (tip.at.x + tip.at.w + 6.0, tip.at.y + (tip.at.h - 28.0) / 2.0) }
+    v.col("tip-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        v.row("tip", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(t.fg), radius: 6.0 }) }) { mut v =>
+            v.text("label", tip.label, ink(mut v, t.canvas, font(12.0)))
+            if key != "" { v.text("key", key, ink(mut v, ui.Color.over_srgb(t.fg, t.canvas, 0.6), font(12.0))) }
+        }
+    }
+}
+
+/// The tools down the canvas's left side, and under them the active one's options, as Photoshop's options bar has them.
+fn State.tool_bar(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let with = s.chosen.canvas
+    let inset: f32 = if with.rulers { 28.0 } else { 12.0 }
+    v.col("tools", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: inset, top: inset } }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed { pt: 44.0 }, pad: ui.Insets.xy(4.0, 6.0), align: .Center, style: v.style(ui.Style { bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 16.0, shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.12 }) }) { mut v =>
+            for (own, tool, i, key) in TOOLS {
+                // The view's tools apart from the page's.
+                if tool is .Pan { v.row("line", ui.Box { w: .Fill, h: .Fixed { pt: 9.0 }, align: .Center, justify: .Center }) { mut v => v.rect("rule", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.border) }) }) } }
+                icon_button(mut v, t, key, i, s.words.t(key), 34.0, with.tool == tool, t.muted, .Pick(tool))
+                if tool is .Rotate { v.on_input { move e => if e.kind is .Down { clicks, .. } && clicks == 2 { .Send(.Upright) } else { .Pass } } } else { s.tipped(mut v, s.words.t(key), s.shortcut(own), false) }
+            }
+            v.spacer("gap", .Fill, .Fixed { pt: 4.0 })
+            rule(mut v, t, "options", false)
+            v.spacer("under", .Fill, .Fixed { pt: 6.0 })
+            if with.tool is .MagicWand {
+                s.sized(mut v, .Wand, "${with.wand.tolerance}", s.words.with("tools.toleranceValue", "tolerance", "${with.wand.tolerance}"), s.words.with("tools.toleranceValue", "tolerance", "${with.wand.tolerance}")) { mut v => icon(mut v, "icon", .WandSparkles, 18.0, t.muted) }
+            } else {
+                // The clone stamp copies its colours from the page.
+                if !(with.tool is .CloneStamp) { s.color_well(mut v, .Brush, s.words.t("colorPicker.brushColor")) }
+                let size = with.brush.diameter.round().to_u64()
+                // The tip grows with the size, up to its box at the page's largest brush.
+                let tip = (2.0 + 16.0 * with.brush.diameter / s.widest()).max(2.0).min(18.0).to_f32()
+                s.sized(mut v, .Brush, "$size", s.words.with("tools.brushSizePixels", "size", "$size"), s.words.with("tools.brushSizeShort", "size", "$size")) { mut v =>
+                    v.col("box", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center }) { mut v => v.rect("dot", ui.Box { w: .Fixed { pt: tip }, h: .Fixed { pt: tip }, style: v.style(ui.Style { bg: .Some(t.muted), radius: tip / 2.0 }) }) }
+                }
+                if with.tool is .CloneStamp {
+                    icon_button(mut v, t, "aligned", .Link, s.words.t("tools.aligned"), 32.0, with.aligned, t.muted, .Aligned)
+                    v.describe(if with.aligned { ui.CHECKED } else { 0 }, s.words.t("tools.aligned"))
+                    s.tipped(mut v, s.words.t("tools.aligned"), "", false)
+                }
+            }
+        }
+        // A press between the buttons isn't the canvas's.
+        v.on_input { move e => if e.kind is .Down { .. } || e.kind is .Wheel { .. } { .Take } else { .Pass } }
+    }
+}
+/// A button that opens a tool's options, with its number under what `body` draws.
+@inline
+priv fn State.sized(s: State, mut v: ui.View<Msg>, card: Card, number: str, label: str, tip: str, body: |mut ui.View<Msg>| -> ()) {
+    let t = s.theme
+    v.col("size", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 46.0 }, align: .Center, justify: .Center, gap: 4.0, style: v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+        body(mut v)
+        v.text("number", number, ink(mut v, t.muted, medium(11.0)))
+    }
+    s.opens(mut v, card, label, tip)
+}
+/// A press on the node just drawn, or Enter on it, opens `card` beside it.
+priv fn State.opens(s: State, mut v: ui.View<Msg>, card: Card, label: str, name: str) {
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button, .. } if button is .Left => .Send(.Card(.Some((card, e.rect))))
+            .Key { key, .. } if key is .Enter || key is .Space => .Send(.Card(.Some((card, e.rect))))
+            .Move => {
+                let tip = Tip { label: name.clone(), at: e.rect }
+                if s.card is .None && s.tip != .Some(tip.clone()) { .Send(.Tip(.Some(move tip))) } else { .Pass }
+            }
+            .Leave => if s.tip is .Some(_) { .Send(.Tip(.None)) } else { .Pass }
+            _ => .Pass
+        }
+    }
+    v.describe(0, label)
+}
+/// A colour's swatch, which opens its picker, as Photoshop's toolbar shows its foreground colour.
+fn State.color_well(s: State, mut v: ui.View<Msg>, w: Well, label: str) {
+    let t = s.theme
+    v.col("well", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 6.0 }) }) { mut v =>
+        v.col("edge", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: v.style(ui.Style { radius: 6.0, pad: ui.Insets.all(1.0), bg: .Some(ui.Color.over_srgb(t.panel, t.fg, 0.4)) }) }) { mut v =>
+            v.col("rim", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { radius: 5.0, pad: ui.Insets.all(1.0), bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)) }) }) { mut v => v.rect("color", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { radius: 4.0, bg: .Some(shown(if s.card is .Some((.Color(on), _)) && on == w { s.hsv.color() } else { s.well(w) })) }) }) }
+        }
+    }
+    s.opens(mut v, .Color(w), label, label)
+}
+
+const SQUARE: (f32, f32) = (216.0, 176.0)
+const HUES: f32 = 24.0
+
+/// What's open beside a button.
+fn State.card_beside(s: State, mut v: ui.View<Msg>, card: Card, at: ui.Rect) {
+    let t = s.theme
+    let (wide, high): (f32, f32) = match card { .Color(_) => (240.0, 24.0 + SQUARE.1 + HUES + 44.0 + if s.chosen.colors.len() > 0 { 32.0 } else { 0.0 }), .Brush => (192.0, 78.0), .Wand => (208.0, 130.0) }
+    let own = if card is .Color(_) { at.y } else { at.y + (at.h - high) / 2.0 }
+    let top = own.min(v.vp().h - high - 8.0).max(8.0)
+    let left = if at.x + at.w + 8.0 + wide > v.vp().w - 8.0 { at.x - 8.0 - wide } else { at.x + at.w + 8.0 }
+    v.stack("beside", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Card(.None))
+        v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Card(.None))
+        v.decorative()
+        v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top } }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: wide }, h: .Hug, gap: 10.0, style: floating(mut v, t, if card is .Color(_) { 12.0 } else { 10.0 }) }) { mut v =>
+                match card {
+                    .Color(_) => s.picker_of(mut v)
+                    .Brush => s.measure(mut v, .Brush, "tools.brushSize", ("tools.decreaseBrushSize", "tools.increaseBrushSize"), s.chosen.canvas.brush.diameter, 1.0, s.widest(), 170.0)
+                    .Wand => {
+                        s.measure(mut v, .Tolerance, "tools.tolerance", ("tools.decreaseTolerance", "tools.increaseTolerance"), s.chosen.canvas.wand.tolerance.to_f64(), 0.0, 255.0, 186.0)
+                        s.check(mut v, "tools.contiguous", s.chosen.canvas.wand.contiguous, .Contiguous)
+                        s.check(mut v, "tools.antialias", s.chosen.canvas.wand.antialias, .Antialias)
+                    }
+                }
+            }
+        }
+    }
+}
+/// A box to tick, with its name.
+priv fn State.check(s: State, mut v: ui.View<Msg>, key: str, on: bool, move msg: Msg) {
+    let t = s.theme
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, align: .Center, gap: 8.0 }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if on { ui.CHECKED } else { 0 }, s.words.t(key))
+        v.col("box", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 4.0, border_w: 1.0, border: .Some(if on { t.primary } else { t.input }), bg: .Some(if on { t.primary } else { t.field() }) }) }) { mut v => if on { icon(mut v, "tick", .Check, 12.0, t.on_primary) } }
+        v.text("label", s.words.t(key), ink(mut v, t.fg, font(11.0)))
+    }
+}
+/// A number with its name, its field between less and more, and its slider.
+priv fn State.measure(s: State, mut v: ui.View<Msg>, n: Number, key: str, ends: (str, str), value: f64, least: f64, most: f64, wide: f32) {
+    let t = s.theme
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 12.0 }) { mut v =>
+        v.text_box("name", s.words.t(key), .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.fg, medium(11.0)))
+        v.row("number", ui.Box { w: .Fixed { pt: 80.0 }, h: .Fixed { pt: 28.0 }, align: .Center, style: v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(t.input), bg: .Some(t.field()) }) }) { mut v =>
+            icon_button(mut v, t, "less", .Minus, s.words.t(ends.0), 24.0, false, t.muted, .Step { which: n, by: -1.0 })
+            let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), color: .Some(t.fg), caret_ink: .Some(t.fg), font: font(12.0), text_align: .Some(.Center) })
+            v.field("value", "", s.written(n), ui.FieldSpec { h: .Fixed { pt: 24.0 }, style: field }) { move text => .Number { which: n, text } }
+            v.on_key(.Up, ui.Mods {}, .Step { which: n, by: 1.0 })
+            v.on_key(.Down, ui.Mods {}, .Step { which: n, by: -1.0 })
+            icon_button(mut v, t, "more", .Plus, s.words.t(ends.1), 24.0, false, t.muted, .Step { which: n, by: 1.0 })
+        }
+    }
+    let ratio = ((value - least) / (most - least)).max(0.0).min(1.0).to_f32()
+    v.stack("slider", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 18.0 } }) { mut v =>
+        v.col("track", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.well), radius: 2.0 }) }) }
+        v.col("filled", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fixed { pt: 5.0 + ratio * (wide - 10.0) }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.primary), radius: 2.0 }) }) }
+        v.row("thumb", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: ratio * (wide - 10.0) } }) { mut v => v.rect("dot", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 5.0, border_w: 1.0, border: .Some(t.primary) }) }) }
+    }
+    v.describe(0, s.words.t(key))
+    v.on_drag { e => if e.kind is .Start || e.kind is .Move { .Some(.Slide { which: n, to: (least + e.ratio_x().to_f64() * (most - least)).round() }) } else { .None } }
+}
+
+/// A colour's picker: its saturation across and its value up in a square, its hue under that, its hex code, the canvas's
+/// eyedropper, and the last colours chosen.
+priv fn State.picker_of(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let own = s.hsv
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    v.col("both", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { radius: 8.0, clip_children: true }) }) { mut v =>
+        v.stack("square", ui.Box { w: .Fixed { pt: SQUARE.0 }, h: .Fixed { pt: SQUARE.1 } }) { mut v =>
+            v.image("colors", ui.Size { w: SQUARE.0, h: SQUARE.1 }, s.square)
+            v.col("at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: (own.s * SQUARE.0 - 8.0).max(0.0).min(SQUARE.0 - 16.0), top: ((1.0 - own.v) * SQUARE.1 - 8.0).max(0.0).min(SQUARE.1 - 16.0) } }) { mut v => v.rect("dot", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { radius: 8.0, border_w: 2.0, border: .Some(white), bg: .Some(shown(own.color())), shadow_blur: 4.0, shadow_dy: 1.0, shadow_alpha: 0.3 }) }) }
+        }
+        v.on_drag { e => if e.kind is .Cancel { .None } else { .Some(.Tint { to: Hsv { h: own.h, s: e.ratio_x(), v: 1.0 - e.ratio_y() }, done: e.kind is .End }) } }
+        v.stack("hue", ui.Box { w: .Fixed { pt: SQUARE.0 }, h: .Fixed { pt: HUES } }) { mut v =>
+            v.image("colors", ui.Size { w: SQUARE.0, h: HUES }, s.hues)
+            v.col("at", ui.Box { w: .Hug, h: .Fill, justify: .Center, pad: ui.Insets { left: (own.h / 360.0 * SQUARE.0 - 8.0).max(0.0).min(SQUARE.0 - 16.0) } }) { mut v => v.rect("dot", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { radius: 8.0, border_w: 2.0, border: .Some(white), bg: .Some(shown(Hsv { h: own.h, s: 1.0, v: 1.0 }.color())), shadow_blur: 4.0, shadow_dy: 1.0, shadow_alpha: 0.3 }) }) }
+        }
+        v.on_drag { e => if e.kind is .Cancel { .None } else { .Some(.Tint { to: Hsv { h: (e.ratio_x() * 360.0).min(359.9), s: own.s, v: own.v }, done: e.kind is .End }) } }
+    }
+    v.row("code", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0 }) { mut v =>
+        let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), radius: 8.0, color: .Some(t.fg), caret_ink: .Some(t.fg), font: ui.Font.sized(11.0, ui.FACE_MONO), pad: ui.Insets.xy(8.0, 7.0) })
+        v.field("hex", s.words.t("colorPicker.hexCode"), s.hex ?? hex(own.color()), ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: field }) { move text => .Hex(text) }
+        if s.open.len() > 0 && s.settings_at is .None {
+            v.col("sample", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(t.input), bg: .Some(t.field()), hover_bg: .Some(t.hover()) }) }) { mut v =>
+                v.on_click(.Sample)
+                v.describe(0, s.words.t("colorPicker.sampleCanvas"))
+                icon(mut v, "icon", .Pipette, 16.0, t.fg)
+            }
+        }
+    }
+    if s.chosen.colors.len() == 0 { return }
+    v.row("recent", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 4.0 }) { mut v =>
+        for code in s.chosen.colors {
+            v.rect(code, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(ui.Color.from_rgb(0x000000, 0.15)), bg: .Some(shown(colored(code) ?? scene.Rgba { r: 0.0, g: 0.0, b: 0.0 })) }) })
+            v.on_click(.Hex(code.clone()))
+            v.describe(0, s.words.with("colorPicker.recentColor", "color", code))
+        }
+    }
+}
+
+/// Uploads the picker's pictures: every hue once, and the square of the hue that's picked. They're drawn as sRGB, as a page's
+/// colours are, which the window's own gradients aren't.
+fn State.paint_picker(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
+    if !(s.card is .Some((.Color(_), _))) { return }
+    if s.hues == ui.ImageId.none() {
+        let row: Vec<u8> = []
+        for i in 0..360 { pixel(Hsv { h: i.to_f32(), s: 1.0, v: 1.0 }.color(), mut row) }
+        s.hues = sh.upload_image(row, 360, 1)
+    }
+    if s.squared == .Some(s.hsv.h) { return }
+    if s.square != ui.ImageId.none() { sh.release_image(s.square) }
+    s.squared = .Some(s.hsv.h)
+    let (w, h): (u64, u64) = (72, 64)
+    let data: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for y in 0..h { for x in 0..w { pixel(Hsv { h: s.hsv.h, s: x.to_f32() / 71.0, v: 1.0 - y.to_f32() / 63.0 }.color(), mut data) } }
+    s.square = sh.upload_image(data, w, h)
+}
+priv fn pixel(c: scene.Rgba, mut out: Vec<u8>) {
+    for v in [c.r, c.g, c.b, 1.0] { out.push((v * 255.0).round().to_u8()) }
+}
+
+/// Why a press did nothing, in the window's corner.
+fn State.notice_card(s: State, mut v: ui.View<Msg>, text: str) {
+    let t = s.theme
+    v.col("notice-place", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(16.0), style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        v.row("notice", ui.Box { w: .Fixed { pt: 384.0 }, h: .Hug, align: .Center, gap: 12.0, style: v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 16.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets.all(16.0) }) }) { mut v =>
+            icon(mut v, "icon", .Info, 16.0, t.fg)
+            v.text_box("text", text, .Fill, .Hug, ink(mut v, t.fg, medium(14.0)))
+            icon_button(mut v, t, "close", .X, s.words.t("activity.dismiss"), 24.0, false, t.muted, .Noticed(s.notices))
+        }
+    }
+}

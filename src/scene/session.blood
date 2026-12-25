@@ -123,6 +123,27 @@ pub fn Session.tile(s: Session, picture: Id, format: PixelFormat, x: i32, y: i32
     .Some(Tile { x, y, pixels: unpacked(read_blob(s.db, hash)?, format)? })
 }
 
+/// A picture's pixels over `rect` of its own coordinates, 0 where it holds none.
+pub fn Session.pixels(s: Session, picture: Id, format: PixelFormat, rect: Rect) -> Vec<u8> needs { native.C } fails { Error } {
+    let (bytes, width) = (format.bytes(), rect.width.to_u64())
+    let out: Vec<u8> = Vec.filled(width * rect.height.to_u64() * bytes, 0)
+    if out.len() == 0 { return out }
+    let (left, top) = (rect.x.to_i64(), rect.y.to_i64())
+    let (right, bottom) = (left + rect.width.to_i64(), top + rect.height.to_i64())
+    for ty in tile_at(top)..tile_at(bottom - 1) + 1 { for tx in tile_at(left)..tile_at(right - 1) + 1 {
+        let .Some(tile) = s.tile(picture, format, tx.to_i32(), ty.to_i32())? else { continue }
+        let (x0, y0) = (tx * 64, ty * 64)
+        let from = std.num.max(x0, left)
+        let length = (std.num.min(x0 + 64, right) - from).to_u64() * bytes
+        for y in std.num.max(y0, top)..std.num.min(y0 + 64, bottom) {
+            let source = ((y - y0) * 64 + from - x0).to_u64() * bytes
+            let target = ((y - top).to_u64() * width + (from - left).to_u64()) * bytes
+            for i in 0..length { out[target + i] = tile.pixels[source + i] }
+        }
+    } }
+    out
+}
+
 /// The layer at `path`, changed by `f`.
 priv fn change_at(mut layers: Vec<Layer>, path: [u64], f: (mut Layer) -> () fails E) fails E {
     if path.len() == 1 { f(mut layers[path[0]])? } else { change_at(mut layers[path[0]].children, path[1..], f)? }

@@ -18,6 +18,9 @@ enum Gesture {
     /// A selection rectangle, from where it started to where it is, on the page.
     Marquee { start: geom.Point, current: geom.Point, additive: bool }
     Transform(Transform)
+    /// A marquee's or a lasso's shape, in page points, and how it joins the area as the pointer lifts.
+    Mark { lasso: bool, points: Vec<geom.Point>, join: Join }
+    Stroke(Stroke)
 }
 
 pub struct Canvas {
@@ -38,6 +41,11 @@ pub struct Canvas {
     /// Whether the page shows its scan alone.
     pub original: bool = false
     pub pointer: Option<Sample> = .None
+    /// One while the marquee, the lasso or the magic wand marked some of the page, and a count of its changes.
+    pub area: Vec<Area> = []
+    marked: u64 = 0
+    /// Where the clone stamp copies from, until another page shows.
+    source: Option<Source> = .None
     gesture: Gesture = .None
     /// Counts the gesture's steps, for what's drawn to follow.
     step: u64 = 0
@@ -60,6 +68,8 @@ pub fn Canvas.show(mut c: Canvas, r: page.Renderer, move frame: page.Frame, on: 
     if c.frame.len() == 0 || c.frame[0].page != frame.page {
         c.selection.clear()
         c.hover = .None
+        c.source = .None
+        c.deselect()
     }
     c.controls = controls(r, frame, on)
     c.outlines.clear()
@@ -123,8 +133,22 @@ pub fn Canvas.cancel(mut c: Canvas) {
     c.step += 1
 }
 
-/// A press, `hand` for one that pans whatever the tool. Its text is typed into by the app, which asks `typable` first.
-pub fn Canvas.down(mut c: Canvas, r: page.Renderer, with: Settings, at: Sample, hand: bool) -> Vec<Effect> {
+/// Drops the area, as Photoshop's Deselect does.
+pub fn Canvas.deselect(mut c: Canvas) {
+    if c.area.len() == 0 { return }
+    c.area.clear()
+    c.marked += 1
+}
+priv fn Canvas.mark(mut c: Canvas, shape: Option<(scene.Rect, Vec<u8>)>, join: Join, size: scene.Size) {
+    let next = Area.marked(c.area, shape, join, size)
+    c.area.clear()
+    if move next is .Some(area) { c.area.push(area) }
+    c.marked += 1
+}
+
+/// A press on the page `on`, `hand` for one that pans whatever the tool. Its text is typed into by the app, which asks `typable`
+/// first.
+pub fn Canvas.down(mut c: Canvas, mut r: page.Renderer, with: Settings, on: scene.Page, at: Sample, hand: bool) -> Vec<Effect> needs { native.C } fails { native.Failed } {
     c.pointer = .Some(at)
     c.step += 1
     if c.view.on_ruler(at.screen) || c.frame.len() == 0 { return [] }
@@ -138,9 +162,36 @@ pub fn Canvas.down(mut c: Canvas, r: page.Renderer, with: Settings, at: Sample, 
             c.gesture = .Turn { from: off.y.atan2(off.x), turn: c.view.turn }
         }
         .Select => c.pick(r, at)
+        .Marquee | .Lasso => c.gesture = .Mark { lasso: with.tool is .Lasso, points: [at.page], join: at.keys.join() }
+        .ColorPicker => return c.sampled(mut r, at.page)?
+        // It marks at its press, as Photoshop's does, by the page without its lettering, so a translation cuts no hole in a
+        // balloon's white.
+        .MagicWand => {
+            let (x, y) = (at.page.x.floor(), at.page.y.floor())
+            let (w, h) = (on.size.width, on.size.height)
+            if x < 0.0 || y < 0.0 || x >= w.to_f64() || y >= h.to_f64() { return [] }
+            let whole = scene.Rect { x: 0, y: 0, width: w, height: h }
+            let pixels = r.pixels(c.frame[0].unlettered(), whole)?
+            c.mark(.Some((whole, near(pixels, w.to_u64(), h.to_u64(), x.to_u64(), y.to_u64(), with.wand))), at.keys.join(), on.size)
+        }
+        .CloneStamp => {
+            if !at.keys.alt { return c.stroke(.CloneStamp, with, on, at) }
+            c.source = .Some(Source { at: at.page })
+        }
+        .Draw | .Eraser | .Remove => return c.stroke(with.tool, with, on, at)
         _ => ()
     }
     []
+}
+
+/// The page's own colour at `at`, as Photoshop's eyedropper samples the image rather than the screen, over the page's white;
+/// nothing off the page.
+priv fn Canvas.sampled(c: Canvas, mut r: page.Renderer, at: geom.Point) -> Vec<Effect> needs { native.C } fails { native.Failed } {
+    let size = c.frame[0].size
+    if !geom.Rect.sized(0.0, 0.0, size.width.to_f64(), size.height.to_f64()).contains(at) { return [] }
+    let p = r.pixels(c.frame[0], scene.Rect { x: at.x.to_i32(), y: at.y.to_i32(), width: 1, height: 1 })?
+    let white = 1.0 - p[3].to_f32() / 255.0
+    [.Color(scene.Rgba { r: p[0].to_f32() / 255.0 + white, g: p[1].to_f32() / 255.0 + white, b: p[2].to_f32() / 255.0 + white })]
 }
 
 /// A press with the select tool: on a handle it resizes, turns, skews or distorts its layer, and one inside a selected layer
@@ -231,16 +282,30 @@ pub fn Canvas.moved(mut c: Canvas, r: page.Renderer, with: Settings, at: Sample)
             t.moved(c.view, with.grid, at)
             Gesture.Transform(t)
         }
+        .Mark { lasso, points, join } => {
+            if !lasso { points.truncate(1) }
+            if points[points.len() - 1] != at.page { points.push(at.page) }
+            Gesture.Mark { lasso, points, join }
+        }
+        .Stroke(s) => {
+            s.moved(with.brush.diameter, at)
+            Gesture.Stroke(s)
+        }
     }
 }
 
 /// The press lifted at `at`.
-pub fn Canvas.up(mut c: Canvas, r: page.Renderer, with: Settings, on: scene.Page, at: Sample) -> Vec<Effect> {
+pub fn Canvas.up(mut c: Canvas, mut r: page.Renderer, with: Settings, held: scene.Session, on: scene.Page, at: Sample) -> Vec<Effect> needs { native.C } fails { scene.Error, native.Failed } {
     if c.gesture is .None { return [] }
     if !(c.gesture is .Type) { c.moved(r, with, at) }
     c.step += 1
     match move std.mem.replace(mut c.gesture, .None) {
         .Transform(t) => t.finish(on)
+        .Stroke(s) => s.finish(mut r, c.frame[0], held, on, with.brush.color)?
+        .Mark { lasso, points, join } => {
+            c.mark(page.covered(marks(lasso, points), on.size), join, on.size)
+            []
+        }
         .Marquee { start, current, additive } => {
             let rect = geom.Rect.of(start, current)
             if !additive { c.selection.clear() }
@@ -280,6 +345,8 @@ pub fn Canvas.cursor(c: Canvas, with: Settings, hand: bool) -> Cursor {
         .Type => return .Text
         .Marquee { .. } => return .Arrow
         .Transform(t) => return t.cursor()
+        .Mark { .. } => return .Crosshair
+        .Stroke(_) => return .Hidden
     }
     let .Some(at) = c.pointer else { return .Arrow }
     if c.view.on_ruler(at.screen) { return .Arrow }

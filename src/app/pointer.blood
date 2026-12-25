@@ -45,7 +45,9 @@ fn State.on_canvas(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) needs { nat
             // The bridge of a second button joins nothing to a drag under way.
             if s.open[0].canvas.busy() || s.open[0].canvas.view.on_ruler(at.screen) { return }
             if !hand && !s.space && !(with.tool is .Pan | .Rotate) && s.letters_at(at, mut c)? { return }
-            let made = s.open[0].canvas.down(s.renderer[0], s.chosen.canvas, at, hand || s.space)
+            let .Some(id) = s.open[0].page else { return }
+            let .Some(on) = s.open[0].session.project.page(id) else { return }
+            let made = s.open[0].canvas.down(mut s.renderer[0], s.chosen.canvas, on, at, hand || s.space)?
             s.carry(made, mut c)?
         }
         .Move { x, y, keys } => {
@@ -57,7 +59,13 @@ fn State.on_canvas(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) needs { nat
         .Up { x, y, keys } => {
             let .Some(id) = s.open[0].page else { return }
             let .Some(on) = s.open[0].session.project.page(id) else { return }
-            let made = s.open[0].canvas.up(s.renderer[0], with, on, s.open[0].canvas.sample(x, y, keys, 1))
+            // Out of the project while it reads that.
+            let own = std.mem.replace(mut s.open[0].canvas, canvas.Canvas {})
+            let made = try { own.up(mut s.renderer[0], with, s.open[0].session, on, own.sample(x, y, keys, 1))? } catch { e => {
+                s.open[0].canvas = move own
+                fail e
+            } }
+            s.open[0].canvas = move own
             s.carry(made, mut c)?
         }
         .Cancel => s.open[0].canvas.cancel()
@@ -132,7 +140,8 @@ priv fn State.carry(mut s: State, move asked: Vec<canvas.Effect>, mut c: ui.Cmds
                 s.touched(mut c)
             }
             .Diameter(size) => s.chosen.canvas.brush.diameter = size
-            .Color(color) => s.chosen.canvas.brush.color = color
+            .Color(color) => s.picked(color)
+            .Notice(notice) => s.notify(notice, mut c)
             .Tool(tool) => s.chosen.canvas.tool = tool
             _ => ()
         }

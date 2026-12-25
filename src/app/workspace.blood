@@ -3,18 +3,21 @@ namespace app
 
 @derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") enum Look { Light, Dark, System }
 /// The colour around the page, as Photoshop's canvas color: the theme's, or a gray.
-@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") enum Around { Default, Black, DarkGray, MediumGray, LightGray }
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") enum Around { Default, Black, DarkGray, MediumGray, LightGray, Custom }
 
 const LOOKS: [Look; 3] = [Look.Light, Look.Dark, Look.System]
-const AROUND: [Around; 5] = [Around.Default, Around.Black, Around.DarkGray, Around.MediumGray, Around.LightGray]
+const AROUND: [Around; 6] = [Around.Default, Around.Black, Around.DarkGray, Around.MediumGray, Around.LightGray, Around.Custom]
 fn Look.name(l: Look) -> str { match l { .Light => "light", .Dark => "dark", .System => "system" } }
-fn Around.name(a: Around) -> str { match a { .Default => "default", .Black => "black", .DarkGray => "darkGray", .MediumGray => "mediumGray", .LightGray => "lightGray" } }
+fn Around.name(a: Around) -> str { match a { .Default => "default", .Black => "black", .DarkGray => "darkGray", .MediumGray => "mediumGray", .LightGray => "lightGray", .Custom => "custom" } }
 
 @derive(Eq, std.Json) struct Workspace {
     look: Look = .System
     /// None for the desktop's.
     language: Option<str> = .None
     around: Around = .Default
+    custom: scene.Rgba = scene.Rgba { r: 0.5019608, g: 0.5019608, b: 0.5019608 }
+    /// The last colours chosen, newest first, which every well shows.
+    colors: Vec<str> = []
     whole: bool = true
     /// The font families starred, by the name they're matched by, and whether the font list shows only them.
     favorites: Vec<str> = []
@@ -56,6 +59,7 @@ fn State.ground(s: State) -> scene.Rgba {
         .DarkGray => 64.0
         .MediumGray => 128.0
         .LightGray => 192.0
+        .Custom => return s.chosen.custom
     }
     gray(v)
 }

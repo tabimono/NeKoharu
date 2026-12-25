@@ -4,7 +4,7 @@ namespace app
 @derive(Copy, Eq) enum Menu { File, Import, Edit, View }
 
 /// What a menu's entry, or its keys, does.
-@derive(Copy, Eq) enum Act { CloseProject, Paste, Undo, Redo, Unload, UseStyles, SaveStyles, SelectAll, Delete, ZoomIn, ZoomOut, Fit, ActualSize, Original, Rulers, Grid, Snap }
+@derive(Copy, Eq) enum Act { CloseProject, Paste, Undo, Redo, Unload, UseStyles, SaveStyles, SelectAll, Delete, ZoomIn, ZoomOut, Fit, ActualSize, Original, Rulers, Grid, Snap, Deselect }
 
 enum Msg {
     Named(str)
@@ -16,6 +16,19 @@ enum Msg {
     Menu(Option<Menu>)
     Act(Act)
     Pick(canvas.Tool)
+    /// What the pointer came over or left, and what opens beside a button.
+    Tip(Option<Tip>)
+    Card(Option<(Card, ui.Rect)>)
+    /// The open picker's colour, taken once a drag ends, or typed as a hex code; or the canvas gives it.
+    Tint { to: Hsv, done: bool }
+    Hex(str)
+    Sample
+    Slide { which: Number, to: f64 }
+    Contiguous
+    Antialias
+    Aligned
+    Resize(bool)
+    Noticed(u64)
     /// The view upright again.
     Upright
     /// The page at this place in the rail: alone, added to those chosen or taken out of them, or with all up to it.
@@ -206,6 +219,21 @@ struct State {
     /// What the lane for files isn't through with, but fonts of a page.
     awaited: u64 = 0
     picking: Option<Picking> = .None
+    tip: Option<Tip> = .None
+    card: Option<(Card, ui.Rect)> = .None
+    /// The colour in the open picker, what it opened with, and its hex code while it's typed.
+    hsv: Hsv = Hsv {}
+    opened: scene.Rgba = scene.Rgba { r: 0.0, g: 0.0, b: 0.0 }
+    hex: Option<str> = .None
+    /// The well that takes the next colour picked on the canvas, and the tool that comes back then.
+    sampling: Option<(Well, canvas.Tool)> = .None
+    /// The picker's pictures, and the hue the square is of.
+    square: ui.ImageId = ui.ImageId.none()
+    squared: Option<f32> = .None
+    hues: ui.ImageId = ui.ImageId.none()
+    /// Why a press on the canvas did nothing, and how many of these there were.
+    notice: Option<str> = .None
+    notices: u64 = 0
     lit: Option<u64> = .None
     areas: Vec<Area> = []
     /// The providers and whether each is connected, and the models of those that are.
@@ -316,6 +344,7 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
         }
         .Pick(tool) => {
             s.finish()?
+            s.sampling = .None
             s.chosen.canvas.tool = tool
             s.open[0].canvas.back = .None
         }
@@ -430,7 +459,8 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
         other => {
             let own = other is .Settings(_) || other is .Drop(_) || other is .Light(_) || other is .Look(_) || other is .Script(_) || other is .Style { .. } || other is .Restore(_) || other is .Restored || other is .Favorite(_) || other is .OnlyFavorites || other is .Record(_) || other is .Assign { .. } || other is .MoveKey(_) || other is .ResetKeys || other is .Language(_) || other is .Around(_) || other is .Pipeline(_) || other is .Advanced || other is .Number { .. } || other is .Step { .. } || other is .Keep(_) || other is .Area { .. }
             let provider = other is .Type(_) || other is .Commit || other is .Forget(_) || other is .SignIn(_) || other is .SignOut(_) || other is .StopSignIn || other is .Browse(_)
-            if own { s.on_settings(lanes, move other, mut c)? } else if provider { s.on_providers(lanes, move other, mut c) } else { s.on_canvas(move other, mut c)? }
+            let tool = other is .Tip(_) || other is .Card(_) || other is .Tint { .. } || other is .Hex(_) || other is .Sample || other is .Slide { .. } || other is .Contiguous || other is .Antialias || other is .Aligned || other is .Resize(_) || other is .Noticed(_)
+            if tool { s.on_tools(move other, mut c) } else if own { s.on_settings(lanes, move other, mut c)? } else if provider { s.on_providers(lanes, move other, mut c) } else { s.on_canvas(move other, mut c)? }
         }
     }
 }
@@ -536,6 +566,7 @@ priv fn State.act(mut s: State, lanes: work.Lanes, act: Act, mut c: ui.Cmds<Msg>
         }
         .Rulers => s.chosen.canvas.rulers = !s.chosen.canvas.rulers
         .Grid => s.chosen.canvas.grid.shown = !s.chosen.canvas.grid.shown
+        .Deselect => s.open[0].canvas.deselect()
         .Snap => if s.chosen.canvas.grid.shown { s.chosen.canvas.grid.snap = !s.chosen.canvas.grid.snap }
     }
 }

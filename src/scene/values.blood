@@ -69,6 +69,14 @@ pub struct Offset { pub x: i32, pub y: i32 }
 @derive(Copy, Eq, std.Json) @std.Json(deny_unknown_fields)
 pub struct Rect { pub x: i32, pub y: i32, pub width: u32, pub height: u32 }
 
+/// The whole pixels of a `size` page `r` touches; `None` when it touches none.
+pub fn Rect.covering(r: geom.Rect, size: Size) -> Option<Rect> {
+    let (x0, y0) = (r.x0.floor().max(0.0), r.y0.floor().max(0.0))
+    let (x1, y1) = (r.x1.ceil().min(size.width.to_f64()), r.y1.ceil().min(size.height.to_f64()))
+    if x1 > x0 && y1 > y0 { .Some(Rect { x: x0.to_i32(), y: y0.to_i32(), width: (x1 - x0).to_u32(), height: (y1 - y0).to_u32() }) } else { .None }
+}
+/// Page pixels in the own coordinates of a layer at `offset`.
+pub fn Rect.within(r: Rect, offset: Offset) -> Rect { Rect { x: r.x - offset.x, y: r.y - offset.y, ..r } }
 pub fn Rect.geom(r: Rect) -> geom.Rect { geom.Rect.sized(r.x.to_f64(), r.y.to_f64(), r.width.to_f64(), r.height.to_f64()) }
 
 /// A rectangle in page pixels, for text frames.

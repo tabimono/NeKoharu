@@ -539,7 +539,7 @@ priv fn picture_in(layers: Vec<Layer>, id: Id) -> Option<Picture> {
 }
 
 /// The tile `at` lies in, along either axis.
-priv fn tile_at(at: i64) -> i64 { if at >= 0 { at / 64 } else { (at - 63) / 64 } }
+fn tile_at(at: i64) -> i64 { if at >= 0 { at / 64 } else { (at - 63) / 64 } }
 priv fn Draft.paint(mut d: Draft, s: Session, layer: str, rect: Rect, pixels: Vec<u8>) needs { native.C } fails { Error } {
     let id = d.resolve(layer)?
     let .Some(page) = d.holder(s, id) else { fail Error.NotFound("layer $id") }

@@ -1,0 +1,230 @@
+/// The brush tools, draw, eraser, remove and clone stamp: a stroke's outline, which the preview and the coverage both fill, and
+/// paint, copies and erasure on a raster's straight-alpha pixels.
+namespace canvas
+
+/// Where the clone stamp copies from: the page point an Alt-click set, and, with Aligned on, the offset the first stroke after
+/// it took, which later strokes keep, as Photoshop's does.
+@derive(Copy) struct Source { at: geom.Point, kept: Option<geom.Point> = .None }
+
+/// A stroke through the pointer's samples, onto `target` or, with none, where its tool paints then.
+struct Stroke {
+    tool: Tool
+    /// One a page point.
+    points: Vec<Sample>
+    target: Option<scene.Id>
+    /// Whether the target is a mask, which takes coverage, not colour.
+    grey: bool
+    outline: geom.Path
+    /// One for a clone stamp's.
+    cloning: Vec<Cloning>
+}
+/// What a clone stamp's stroke copies, and what its preview shows over it.
+struct Cloning {
+    /// The page as drawn without its lettering.
+    page: page.Frame
+    /// From a point the stroke paints to the point it copies.
+    offset: geom.Point
+    /// What draws over the stroke's target, or with none, the lettering, which the preview draws over the copy, as it will be
+    /// once the copy lands under it.
+    over: page.Frame
+}
+
+/// Where a layer's pixels lie and what they are, when a brush can write to it: a raster, a clean-up or a mask that's visible and
+/// unlocked along with everything holding it.
+priv fn writable(layers: Vec<scene.Layer>, id: scene.Id) -> Option<(scene.Offset, scene.PixelFormat)> {
+    for layer in layers {
+        if !layer.head.visible || layer.head.locked { continue }
+        match layer.content {
+            .Raster(r) => if layer.head.id == id { return .Some((r.offset, .Rgba8)) }
+            .Block(b) => {
+                let own = b.view()
+                if own.cleanup.head.id == id && own.cleanup.head.visible && !own.cleanup.head.locked { return .Some((own.cleanup.offset, .Rgba8)) }
+                if own.mask.head.id == id && own.mask.head.visible && !own.mask.head.locked { return .Some((own.mask.offset, .Gray8)) }
+            }
+            _ => ()
+        }
+        if writable(layer.children, id) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+
+/// A brush tool's press starts a stroke onto the one selected raster, clean-up or mask, as Photoshop's paint the active layer;
+/// for the clone stamp, a selected block means its clean-up, the one picture a block holds. With none selected, the draw tool's
+/// goes onto a new raster, the remove tool's and the clone stamp's repair the layers that show under it, and the eraser's
+/// brings the scan back.
+fn Canvas.stroke(mut c: Canvas, tool: Tool, with: Settings, on: scene.Page, at: Sample) -> Vec<Effect> {
+    let selected = c.single()
+    if tool is .CloneStamp && selected is .Some(id) && on.layer(id) is .Some(held) && held.content is .Block(b) { selected = .Some(b.view().cleanup.head.id) }
+    let s = Stroke { tool, points: [], target: .None, grey: false, outline: geom.Path {}, cloning: [] }
+    if selected is .Some(id) && writable(on.layers, id) is .Some((_, format)) {
+        // A mask takes no colours, which the remove tool's result and the clone stamp's copy are.
+        if format is .Rgba8 || !(tool is .Remove | .CloneStamp) {
+            s.target = selected
+            s.grey = format is .Gray8
+        }
+    }
+    if tool is .CloneStamp {
+        let .Some(source) = c.source else { return [.Notice(.CloneNeedsSource)] }
+        // In whole pixels, so a copy is never resampled.
+        let to = at.page.to(source.at)
+        let offset = geom.Point { x: to.x.round(), y: to.y.round() }
+        if with.aligned {
+            if source.kept is .Some(kept) { offset = kept }
+            c.source = .Some(Source { at: source.at, kept: .Some(offset) })
+        }
+        s.cloning = [Cloning { page: c.frame[0].unlettered(), offset, over: if s.target is .Some(id) { c.frame[0].above(id) } else { c.frame[0].lettering() } }]
+    }
+    s.moved(with.brush.diameter, at)
+    c.gesture = .Stroke(s)
+    []
+}
+
+/// Goes on to `at`, unless that's where it is. Each step is the hull of the discs at its ends, as wide as the pressure's share
+/// of `diameter`, which at one width is a stroke with round caps and joins.
+fn Stroke.moved(mut s: Stroke, diameter: f64, at: Sample) {
+    let n = s.points.len()
+    let radius = diameter * 0.5 * at.pressure
+    if n == 0 { s.outline = geom.Path.circle(at.page, radius) } else {
+        let last = s.points[n - 1]
+        if last.page == at.page { return }
+        if n == 1 { s.outline.els.clear() }
+        hull(mut s.outline, last.page, diameter * 0.5 * last.pressure, at.page, radius)
+    }
+    s.points.push(at)
+}
+/// The convex hull of two discs: their outer tangents, joined by the arc of each disc away from the other; the larger disc
+/// alone when it holds the other.
+priv fn hull(mut path: geom.Path, a: geom.Point, r0: f64, b: geom.Point, r1: f64) {
+    let step = a.to(b)
+    let length = step.length()
+    if length <= (r1 - r0).abs() {
+        let larger = if r0 >= r1 { geom.Path.circle(a, r0) } else { geom.Path.circle(b, r1) }
+        for el in larger.els { path.els.push(el) }
+        return
+    }
+    // The tangents touch each disc this far either side of the step's heading.
+    let heading = step.y.atan2(step.x)
+    let spread = ((r0 - r1) / length).acos()
+    path.els.push(.Move(a.plus(toward(heading - spread, r0))))
+    path.els.push(.Line(b.plus(toward(heading - spread, r1))))
+    path.arc(b, r1, heading - spread, 2.0 * spread)
+    path.els.push(.Line(a.plus(toward(heading + spread, r0))))
+    path.arc(a, r0, heading + spread, 2.0 * std.f64.PI - 2.0 * spread)
+    path.els.push(.Close)
+}
+priv fn toward(angle: f64, length: f64) -> geom.Point { geom.Point { x: angle.cos() * length, y: angle.sin() * length } }
+
+/// The remove tool's inpainting, or the draw tool's, the eraser's or the clone stamp's edit. Painting with no target adds a
+/// raster at the top of the page, selected.
+fn Stroke.finish(s: Stroke, mut r: page.Renderer, frame: page.Frame, held: scene.Session, on: scene.Page, color: scene.Rgba) -> Vec<Effect> needs { native.C } fails { scene.Error, native.Failed } {
+    let .Some((rect, coverage)) = page.covered(s.outline, on.size) else { return [] }
+    if s.tool is .Remove { return [.Inpaint { layer: s.target, rect, mask: coverage }] }
+    let ops: Vec<scene.Op> = []
+    let selects: Vec<str> = []
+    if s.target is .Some(id) { s.write(mut r, held, on, id, rect, coverage, color, mut ops)? } else {
+        match s.tool {
+            .Draw => {
+                raster(on, on.layers.len(), rect, move painted(coverage, color), mut ops)
+                selects.push(NEW.clone())
+            }
+            // On the layers that show under the stroke, each where it does, as the remove tool's result goes: it shows under the
+            // lettering and covers none. Where only the scan shows, it goes on the page's bottom raster, or a new one.
+            .CloneStamp => {
+                for (layer, share) in r.shares(frame, rect, coverage, on.bottom_raster())? {
+                    if layer is .Some(id) { s.write(mut r, held, on, id, rect, share, color, mut ops)? } else { raster(on, 0, rect, move s.copied(mut r, rect, share)?, mut ops) }
+                }
+            }
+            // Out of what cleans the scan under it: the masks of the clean-ups that show, which stay so when inpainting runs
+            // again, and the page's bottom raster.
+            _ => {
+                let from: Vec<scene.Id> = []
+                for (_, block) in on.blocks() { if writable(on.layers, block.cleanup.head.id) is .Some(_) { from.push(block.mask.head.id) } }
+                if on.bottom_raster() is .Some(id) { from.push(id) }
+                for id in from {
+                    let .Some((offset, format)) = writable(on.layers, id) else { continue }
+                    let own = rect.within(offset)
+                    let before = held.pixels(id, format, own)?
+                    let pixels = before.clone()
+                    erase(mut pixels, coverage, format)
+                    if pixels != before { ops.push(.WritePixels { layer: id.text(), rect: own, pixels }) }
+                }
+            }
+        }
+    }
+    if ops.len() == 0 { return if s.tool is .Eraser { [.Notice(.EraserNeedsRaster)] } else { [] } }
+    [.Edit { label: match s.tool { .Draw => "paint", .CloneStamp => "clone_stamp", _ => "erase" }, ops, selects }]
+}
+
+/// The stroke on `layer`, read and composited in its own coordinates; none on one no brush can write to. A mask takes coverage
+/// on an alpha scale, as Clip Studio Paint's does: a stroke of any colour uncovers the clean-up, and the eraser hides it.
+priv fn Stroke.write(s: Stroke, mut r: page.Renderer, held: scene.Session, on: scene.Page, layer: scene.Id, rect: scene.Rect, coverage: Vec<u8>, color: scene.Rgba, mut ops: Vec<scene.Op>) needs { native.C } fails { scene.Error, native.Failed } {
+    let .Some((offset, format)) = writable(on.layers, layer) else { return }
+    let own = rect.within(offset)
+    let pixels = held.pixels(layer, format, own)?
+    if s.tool is .CloneStamp { over(mut pixels, s.copied(mut r, rect, coverage)?) } else if s.tool is .Eraser { erase(mut pixels, coverage, format) } else if format is .Rgba8 { over(mut pixels, painted(coverage, color)) } else {
+        for i in 0..pixels.len() {
+            let grey = pixels[i].to_f32()
+            pixels[i] = (grey + (255.0 - grey) * (coverage[i].to_f32() / 255.0 * color.a)).round().to_u8()
+        }
+    }
+    ops.push(.WritePixels { layer: layer.text(), rect: own, pixels })
+}
+
+/// The clone stamp's copy for the page pixels `rect`: what lies its offset away, as opaque as `coverage` says of it, and nothing
+/// from off the page.
+priv fn Stroke.copied(s: Stroke, mut r: page.Renderer, rect: scene.Rect, coverage: Vec<u8>) -> Vec<u8> needs { native.C } fails { native.Failed } {
+    let from = s.cloning[0]
+    let copy = r.pixels(from.page, scene.Rect { x: rect.x + from.offset.x.to_i32(), y: rect.y + from.offset.y.to_i32(), ..rect })?
+    for i in 0..coverage.len() {
+        let a = copy[i * 4 + 3].to_u32()
+        if a != 0 && a != 255 { for k in i * 4..i * 4 + 3 { copy[k] = std.num.min((copy[k].to_u32() * 255 + a / 2) / a, 255).to_u8() } }
+        copy[i * 4 + 3] = ((a * coverage[i].to_u32() + 127) / 255).to_u8()
+    }
+    copy
+}
+
+/// The label of the raster a stroke makes.
+const NEW: str = "$$raster"
+/// A new raster at `index` of the page, holding `pixels` over `rect`.
+priv fn raster(on: scene.Page, index: u64, rect: scene.Rect, move pixels: Vec<u8>, mut ops: Vec<scene.Op>) {
+    ops.push(.AddLayer { id: NEW, page: on.id.text(), parent: "", index, layer: scene.Layer.of(.Raster(scene.Raster { offset: scene.Offset { x: 0, y: 0 } })) })
+    ops.push(.WritePixels { layer: NEW, rect, pixels })
+}
+
+/// The brush's colour, as opaque as `coverage` says of it.
+priv fn painted(coverage: Vec<u8>, c: scene.Rgba) -> Vec<u8> {
+    let (red, green, blue) = ((c.r * 255.0).round().to_u8(), (c.g * 255.0).round().to_u8(), (c.b * 255.0).round().to_u8())
+    let out: Vec<u8> = Vec.with_capacity(coverage.len() * 4)
+    for v in coverage {
+        out.push(red)
+        out.push(green)
+        out.push(blue)
+        out.push((v.to_f32() * c.a).round().to_u8())
+    }
+    out
+}
+
+/// `top` composited over straight-alpha `under`, as the `image` crate does: its sums are cut to whole levels, not rounded.
+priv fn over(mut under: Vec<u8>, top: Vec<u8>) {
+    for i in 0..top.len() / 4 {
+        let at = i * 4
+        if top[at + 3] == 0 { continue }
+        if top[at + 3] == 255 {
+            for k in at..at + 4 { under[k] = top[k] }
+            continue
+        }
+        let (a, b): (f32, f32) = (top[at + 3].to_f32() / 255.0, under[at + 3].to_f32() / 255.0)
+        let all = b + a - b * a
+        for k in at..at + 3 { under[k] = (255.0 * ((top[k].to_f32() / 255.0 * a + under[k].to_f32() / 255.0 * b * (1.0 - a)) / all)).to_u8() }
+        under[at + 3] = (255.0 * all).to_u8()
+    }
+}
+
+/// `pixels` with their last channel, a raster's alpha or a mask's grey, taken away where `coverage` says.
+priv fn erase(mut pixels: Vec<u8>, coverage: Vec<u8>, format: scene.PixelFormat) {
+    let bytes = format.bytes()
+    for i in 0..coverage.len() {
+        let at = i * bytes + bytes - 1
+        pixels[at] = (pixels[at].to_f32() * (1.0 - coverage[i].to_f32() / 255.0)).round().to_u8()
+    }
+}
