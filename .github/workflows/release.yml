@@ -85,7 +85,8 @@ jobs:
           $log
           $app.Refresh()
           if ($app.HasExited) { throw "it ended with $($app.ExitCode)" }
-          if ($app.MainWindowTitle -ne 'Tsurugi') { throw "its window is '$($app.MainWindowTitle)'" }
+          # The pet has a window too, and either may be the first.
+          if ($app.MainWindowTitle -notlike 'Tsurugi*') { throw "its window is '$($app.MainWindowTitle)'" }
           if ($log -match 'crashed') { throw 'it crashed' }
       - uses: actions/upload-artifact@v7
         if: always()
