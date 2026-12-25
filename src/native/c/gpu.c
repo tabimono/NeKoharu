@@ -188,6 +188,9 @@ int64_t kh_gpu_open(uint64_t host) {
   g->sampler = wgpuDeviceCreateSampler(g->device, &sd);
   return (int64_t)(intptr_t)g;
 }
+/* For `pet.c`, which draws on the same device. */
+WGPUDevice kh_gpu_device(int64_t handle) { return ((gpu *)(intptr_t)handle)->device; }
+WGPUTextureView kh_gpu_view(int64_t texture) { return ((image *)(intptr_t)texture)->view; }
 /* The longest side a texture may have. */
 uint32_t kh_gpu_largest(int64_t handle) {
   WGPULimits limits = WGPU_LIMITS_INIT;

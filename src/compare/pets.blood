@@ -1,0 +1,34 @@
+/// The pets: the triangles of their clips, played and mixed one into the next, against what the reference's Spine player made of the
+/// same, which `FRAMES` holds as little-endian numbers: a frame's count of points, then each one's place, texture place and opacity.
+namespace compare
+
+fn pets_match(folder: str, id: str, script: str, frames: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let files = pets.Files.of(std.sys.Fs.read_text("$folder/pet.json") ?? "", if id == "koharu" { .Koharu } else { .DeepSeek }) ?? return std.sys.Stdio.eprintln("pet.json doesn't read")
+    let clips: Vec<(str, u64)> = []
+    for part in script.split(",") {
+        let own = part.split(":")
+        clips.push((own[0].clone(), std.num.parse_u64(own[1]) ?? 0))
+    }
+    let want = std.sys.Fs.read(frames) ?? []
+    let r = std.bytes.Reader.new(want)
+    let (seen, points, wrong): (u64, u64, u64) = (0, 0, 0)
+    let far: [f32; 2] = [0.0, 0.0]
+    let r2 = try {
+        pets.played(files, std.sys.Fs.read("$folder/${files.skeleton()}") ?? [], std.sys.Fs.read_text("$folder/${files.atlas()}") ?? "", clips, geom.Point { x: 40.0, y: -25.0 }) { d =>
+            let n = (r.u32_le() ?? 0).to_u64()
+            seen += 1
+            if n != d.vertices.len() { wrong += 1 }
+            for i in 0..n {
+                let own: [f32; 5] = [next_number(mut r), next_number(mut r), next_number(mut r), next_number(mut r), next_number(mut r)]
+                if n != d.vertices.len() { continue }
+                let v = d.vertices[i]
+                points += 1
+                far[0] = far[0].max((v.x - own[0]).abs()).max((v.y - own[1]).abs())
+                far[1] = far[1].max((v.u - own[2]).abs()).max((v.v - own[3]).abs()).max((v.color[3] - own[4]).abs())
+            }
+        }?
+    }
+    if r2 is .Err(e) { std.sys.Stdio.eprintln("$id: ${e.message}") }
+    std.sys.Stdio.eprintln("$id: $seen frames, $wrong with other pieces, $points points at most ${far[0]} pixels and ${far[1]} of a texture off, ${r.remaining()} bytes left")
+}
+priv fn next_number(mut r: std.bytes.Reader) -> f32 { std.f32.from_bits(r.u32_le() ?? 0) }

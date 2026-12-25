@@ -1,0 +1,244 @@
+/// A pose of a rig: where its bones are and what its slots show, as its clips change them, and the triangles that makes. It follows
+/// `spine-cpp`'s `Animation.cpp`, `Slider.cpp`, `BonePose.cpp` and `SkeletonRenderer.cpp`.
+namespace pets
+
+/// Where a bone is in the world.
+@derive(Copy) struct World { a: f32, b: f32, c: f32, d: f32, x: f32, y: f32 }
+/// What a slot shows; `kept` marks who last chose the piece.
+@derive(Copy) struct Shown { piece: Option<u64>, alpha: f32, kept: i32 = 0 }
+struct Pose {
+    /// What the clips set, and what the sliders make of it.
+    set: Vec<Local>
+    made: Vec<Local>
+    shown_set: Vec<Shown>
+    shown: Vec<Shown>
+    world: Vec<World>
+}
+/// What a track starts from: what's posed, the rig's own place, or what's posed on its way back to that.
+@derive(Copy, Eq) enum From { Current, Setup, First }
+
+fn Pose.of(r: Rig) -> Pose {
+    let set = [b.setup for b in r.bones]
+    let shown = [Shown { piece: .None, alpha: s.color[3] } for s in r.slots]
+    Pose { made: set.clone(), set, shown: shown.clone(), shown_set: shown, world: [] }
+}
+
+/// The value of a track of numbers at `time`, which isn't before its first key.
+priv fn Track.at_time(t: Track, time: f32) -> (f32, f32) {
+    let next: u64 = 1
+    while next < t.keys.len() && t.keys[next].time <= time { next += 1 }
+    let a = t.keys[next - 1]
+    if next == t.keys.len() { return (a.x, a.y) }
+    let b = t.keys[next]
+    let whole = b.time - a.time
+    if whole.abs() <= 1e-12 { return (b.x, b.y) }
+    match a.curve {
+        .Line => {
+            let part = (time - a.time) / whole
+            (a.x + (b.x - a.x) * part, a.y + (b.y - a.y) * part)
+        }
+        .Step => (a.x, a.y)
+        .Bend { from } => (t.bends[from].at_time(time, a.time, a.x, b.time, b.x), if t.moves == .Place || t.moves == .Scale { t.bends[from + 1].at_time(time, a.time, a.y, b.time, b.y) } else { 0.0 })
+    }
+}
+/// The curve as the runtime draws it: ten straight parts.
+priv fn Bend.at_time(c: Bend, time: f32, time1: f32, value1: f32, time2: f32, value2: f32) -> f32 {
+    let (tx, ty) = ((time1 - c.x1 * 2.0 + c.x2) * 0.03, (value1 - c.y1 * 2.0 + c.y2) * 0.03)
+    let (dddx, dddy) = (((c.x1 - c.x2) * 3.0 - time1 + time2) * 0.006, ((c.y1 - c.y2) * 3.0 - value1 + value2) * 0.006)
+    let (ddx, ddy) = (tx * 2.0 + dddx, ty * 2.0 + dddy)
+    let (dx, dy) = ((c.x1 - time1) * 0.3 + tx + dddx * 0.16666667, (c.y1 - value1) * 0.3 + ty + dddy * 0.16666667)
+    let (from_x, from_y, x, y) = (time1, value1, time1 + dx, value1 + dy)
+    for part in 0..10u64 {
+        if part == 9 {
+            x = time2
+            y = value2
+        }
+        if part == 9 || x > time || part > 0 && x == time { return if (x - from_x).abs() <= 1e-12 { from_y } else { from_y + (time - from_x) / (x - from_x) * (y - from_y) } }
+        from_x = x
+        from_y = y
+        dx += ddx
+        dy += ddy
+        ddx += dddx
+        ddy += dddy
+        x += dx
+        y += dy
+    }
+    value2
+}
+
+fn radians(degrees: f32) -> f32 { degrees * 0.017453292 }
+priv fn sign(v: f32) -> f32 { if v < 0.0 { -1.0 } else if v > 0.0 { 1.0 } else { 0.0 } }
+priv fn before(from: From, alpha: f32, current: f32, setup: f32) -> f32 { match from { .Setup => setup, .First => current + (setup - current) * alpha, .Current => current } }
+priv fn relative(from: From, add: bool, alpha: f32, current: f32, setup: f32, value: f32) -> f32 {
+    if from == .Setup { setup + value * alpha } else if add { current + value * alpha } else { current + (value + setup - current) * alpha }
+}
+priv fn scaled(from: From, add: bool, out: bool, alpha: f32, current: f32, setup: f32, by: f32) -> f32 {
+    let value = by * setup
+    if alpha == 1.0 && !add { return value }
+    let base = if from == .Setup { setup } else { current }
+    if add { return base + (value - setup) * alpha }
+    if out { return base + (value.abs() * sign(base) - base) * alpha }
+    let near = base.abs() * sign(value)
+    near + (value - near) * alpha
+}
+
+/// How a track changes a pose: with `add` over it, and with `out` on its way out.
+@derive(Copy) struct Mix { time: f32, alpha: f32, from: From, add: bool = false, out: bool = false }
+
+/// Moves what the track moves, except a piece.
+fn Track.move_on(t: Track, r: Rig, mut bones: Vec<Local>, mut shown: Vec<Shown>, m: Mix) {
+    let early = m.time < t.keys[0].time
+    if t.moves == .Alpha {
+        let (setup, now) = (r.slots[t.at].color[3], shown[t.at].alpha)
+        shown[t.at].alpha = if early { before(m.from, m.alpha, now, setup) } else {
+            let (value, _) = t.at_time(m.time)
+            let base = if m.from == .Setup { setup } else { now }
+            (if m.alpha == 1.0 { value } else { base + (value - base) * m.alpha }).max(0.0).min(1.0)
+        }
+        return
+    }
+    let (setup, now) = (r.bones[t.at].setup, bones[t.at])
+    let (x, y) = if early { (0.0f32, 0.0f32) } else { t.at_time(m.time) }
+    match t.moves {
+        .Rotation => { now.rotation = if early { before(m.from, m.alpha, now.rotation, setup.rotation) } else { relative(m.from, m.add, m.alpha, now.rotation, setup.rotation, x) } }
+        .Place => {
+            now.x = if early { before(m.from, m.alpha, now.x, setup.x) } else { relative(m.from, m.add, m.alpha, now.x, setup.x, x) }
+            now.y = if early { before(m.from, m.alpha, now.y, setup.y) } else { relative(m.from, m.add, m.alpha, now.y, setup.y, y) }
+        }
+        .Scale => {
+            now.scale_x = if early { before(m.from, m.alpha, now.scale_x, setup.scale_x) } else { scaled(m.from, m.add, m.out, m.alpha, now.scale_x, setup.scale_x, x) }
+            now.scale_y = if early { before(m.from, m.alpha, now.scale_y, setup.scale_y) } else { scaled(m.from, m.add, m.out, m.alpha, now.scale_y, setup.scale_y, y) }
+        }
+        _ => {}
+    }
+    bones[t.at] = now
+}
+/// The piece a track of pieces shows at `time`, or none before its first key.
+fn Track.piece_at(t: Track, time: f32) -> Option<u64> {
+    let at: Option<u64> = .None
+    for k in t.keys {
+        if k.time > time { break }
+        at = k.piece
+    }
+    at
+}
+
+/// Turns the rotation the short way around, and on the way it began: `turn` holds how far it's gone and where to.
+fn Track.turn(t: Track, r: Rig, mut p: Pose, m: Mix, mut turn: (f32, f32), first: bool) {
+    if first { turn.0 = 0.0 }
+    if m.alpha == 1.0 { return t.move_on(r, mut p.set, mut p.shown_set, m) }
+    let (setup, now) = (r.bones[t.at].setup.rotation, p.set[t.at].rotation)
+    let (r1, r2) = (now, setup)
+    if m.time < t.keys[0].time {
+        if m.from == .Setup { p.set[t.at].rotation = setup }
+        if m.from != .First { return }
+    } else {
+        if m.from == .Setup { r1 = setup }
+        let (value, _) = t.at_time(m.time)
+        r2 = setup + value
+    }
+    let diff = r2 - r1
+    diff -= (diff / 360.0 - 0.5).ceil() * 360.0
+    let total: f32 = 0.0
+    if diff == 0.0 { total = sign(turn.0) * (turn.0.abs() / 360.0 - 0.5).ceil() * 360.0 } else {
+        let (last_total, last_diff) = if first { (0.0f32, diff) } else { turn }
+        let loops = last_total - last_total % 360.0
+        total = diff + loops
+        let current = diff >= 0.0
+        let way = last_total >= 0.0
+        if last_diff.abs() <= 90.0 && sign(last_diff) != sign(diff) {
+            if (last_total - loops).abs() > 180.0 {
+                total += 360.0 * sign(last_total)
+                way = current
+            } else if loops != 0.0 { total -= 360.0 * sign(last_total) } else { way = current }
+        }
+        if way != current { total += 360.0 * sign(last_total) }
+    }
+    turn = (total, diff)
+    p.set[t.at].rotation = r1 + total * m.alpha
+}
+
+/// Puts the bones in the world, with the rig's origin at `x` and `y`, and scaled.
+fn Pose.place(mut p: Pose, r: Rig, x: f32, y: f32, scale_x: f32, scale_y: f32) {
+    p.made = p.set.clone()
+    p.shown = p.shown_set.clone()
+    for s in r.sliders {
+        if s.mix == 0.0 { continue }
+        let at = p.made[s.bone]
+        let m = Mix { time: (s.offset + ((if s.up { at.y } else { at.x }) - s.from) * s.scale).max(0.0), alpha: s.mix, from: .Current, add: true }
+        for t in r.clips[s.clip].tracks {
+            if t.moves != .Piece { t.move_on(r, mut p.made, mut p.shown, m) } else if m.time >= t.keys[0].time { p.shown[t.at].piece = t.piece_at(m.time) }
+        }
+    }
+    p.world.clear()
+    for i in 0..r.bones.len() {
+        let l = p.made[i]
+        let (rx, ry) = (radians(l.rotation + l.shear_x), radians(l.rotation + 90.0 + l.shear_y))
+        let (la, lb, lc, ld) = (rx.cos() * l.scale_x, ry.cos() * l.scale_y, rx.sin() * l.scale_x, ry.sin() * l.scale_y)
+        let above = if r.bones[i].parent is .Some(parent) { p.world[parent] } else { World { a: scale_x, b: 0.0, c: 0.0, d: scale_y, x, y } }
+        p.world.push(World {
+            a: above.a * la + above.b * lc, b: above.a * lb + above.b * ld, c: above.c * la + above.d * lc, d: above.c * lb + above.d * ld
+            x: above.a * l.x + above.b * l.y + above.x, y: above.c * l.x + above.d * l.y + above.y
+        })
+    }
+}
+priv fn World.map(w: World, x: f32, y: f32) -> (f32, f32) { (w.a * x + w.b * y + w.x, w.c * x + w.d * y + w.y) }
+
+/// A corner of a triangle, y up, with its place on the atlas's page and its color, whose alpha isn't in the others.
+@derive(Copy) pub struct Vertex { pub x: f32, pub y: f32, pub u: f32, pub v: f32, pub color: [f32; 4] }
+/// Triangles that draw from one page of the atlas, by where their corners are in `indices`.
+@derive(Copy) pub struct Draw { pub page: u64, pub first: u64, pub count: u64 }
+pub struct Draws { pub vertices: Vec<Vertex> = [], pub indices: Vec<u32> = [], pub draws: Vec<Draw> = [] }
+
+fn Pose.draw(p: Pose, r: Rig, atlas: Atlas, mut out: Draws) {
+    out.vertices.clear()
+    out.indices.clear()
+    out.draws.clear()
+    for i in 0..r.slots.len() {
+        let own = p.shown[i].piece ?? continue
+        let piece = r.pieces[own]
+        let slot = r.slots[i]
+        let alpha = p.shown[i].alpha
+        if alpha <= 0.0 || piece.color[3] <= 0.0 { continue }
+        let color = [slot.color[0] * piece.color[0], slot.color[1] * piece.color[1], slot.color[2] * piece.color[2], alpha * piece.color[3]]
+        let picture = atlas.regions[atlas.of[own]]
+        let base = out.vertices.len().to_u32()
+        match piece.shape {
+            .Region { local, width, height } => {
+                let w = p.world[slot.bone]
+                for (at, uv) in picture.corners(local, width, height) {
+                    let (x, y) = w.map(at.0, at.1)
+                    out.vertices.push(Vertex { x, y, u: uv.0, v: uv.1, color })
+                }
+            }
+            .Mesh => {
+                let from: u64 = 0
+                for n in 0..piece.ends.len() {
+                    let (x, y): (f32, f32) = (0.0, 0.0)
+                    for h in piece.holds[from..piece.ends[n]] {
+                        let (hx, hy) = p.world[h.bone].map(h.x, h.y)
+                        x += hx * h.weight
+                        y += hy * h.weight
+                    }
+                    from = piece.ends[n]
+                    let (u, v) = picture.on_page(piece.uvs[n].0, piece.uvs[n].1)
+                    out.vertices.push(Vertex { x, y, u, v, color })
+                }
+            }
+        }
+        let first = out.indices.len()
+        for t in piece.triangles { out.indices.push(base + t) }
+        let last = out.draws.len()
+        if last > 0 && out.draws[last - 1].page == picture.page { out.draws[last - 1].count += piece.triangles.len() } else { out.draws.push(Draw { page: picture.page, first, count: piece.triangles.len() }) }
+    }
+}
+/// What the triangles cover, y up.
+fn Draws.covers(d: Draws) -> Option<geom.Rect> {
+    let out: Option<geom.Rect> = .None
+    for v in d.vertices {
+        if v.color[3] <= 0.0 { continue }
+        let at = geom.Point { x: v.x.to_f64(), y: v.y.to_f64() }
+        out = .Some(if out is .Some(r) { r.with(at) } else { geom.Rect { x0: at.x, y0: at.y, x1: at.x, y1: at.y } })
+    }
+    out
+}

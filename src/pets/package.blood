@@ -1,0 +1,7 @@
+/// The desktop pets of https://github.com/koharu-rs/pets: a pet's rig and its clips, played as the Spine 4.3 runtime plays them, what
+/// she does next, and the triangles that draw her.
+Package {
+    name: "pets"
+    caps: []
+    deps: [Dep { name: "geom" }]
+}

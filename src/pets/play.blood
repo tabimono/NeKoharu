@@ -1,0 +1,163 @@
+/// Plays clips over each other and mixes from one to the next, as `spine-cpp`'s `AnimationState.cpp` does.
+namespace pets
+
+/// A clip that plays, or that the next one mixes from.
+struct Playing {
+    clip: u64
+    loops: bool
+    time: f32 = 0.0
+    /// Its times when it was last posed, and when it was before that.
+    posed: f32 = -1.0
+    posed_time: f32 = -1.0
+    last: f32 = -1.0
+    last_time: f32 = -1.0
+    /// How long the one before mixes into it, and for how long it has.
+    mix: f32
+    mixed: f32 = 0.0
+    /// It no longer shows, and by how much it last did.
+    out: bool = false
+    share: f32 = 0.0
+    ways: Vec<Way> = []
+    turns: Vec<(f32, f32)> = []
+}
+/// How a track of a clip mixes out: a later clip that moves the same thing `holds` it, up to one that doesn't, `until`.
+@derive(Copy) struct Way { from: From, holds: bool = false, until: Option<u64> = .None }
+
+/// Two lines of clips; the last of each plays, and what's before it mixes out.
+struct Player { lines: Vec<Vec<Playing>> = [[], []], mix: f32, changed: bool = false, round: i32 = 0 }
+
+fn Playing.at(p: Playing, r: Rig) -> f32 {
+    let whole = r.clips[p.clip].seconds
+    if !p.loops { return p.time.min(whole) }
+    if whole == 0.0 { 0.0 } else { p.time % whole }
+}
+fn Playing.part(p: Playing) -> f32 { if p.mix == 0.0 || p.mixed >= p.mix { 1.0 } else { p.mixed / p.mix } }
+
+/// Plays `clip` on `line` from now on.
+fn Player.play(mut p: Player, line: u64, clip: u64, loops: bool) {
+    p.changed = true
+    let n = p.lines[line].len()
+    // The same clip, when it hasn't shown yet, is no clip to mix from.
+    if n > 0 && p.lines[line][n - 1].posed_time == -1.0 && p.lines[line][n - 1].clip == clip {
+        let _ = p.lines[line].try_pop()
+        n -= 1
+    }
+    if n > 0 {
+        p.lines[line][n - 1].turns.clear()
+        p.lines[line][n - 1].out = false
+    }
+    p.lines[line].push(Playing { clip, loops, mix: if n > 0 { p.mix } else { 0.0 } })
+}
+
+fn Player.go_on(mut p: Player, seconds: f32) {
+    for line in 0..p.lines.len() {
+        if p.lines[line].len() == 0 { continue }
+        let last = p.lines[line].len() - 1
+        p.lines[line][last].last = p.lines[line][last].posed
+        p.lines[line][last].last_time = p.lines[line][last].posed_time
+        let (over, to): (bool, u64) = (true, 1)
+        while to < p.lines[line].len() {
+            p.lines[line][to - 1].last = p.lines[line][to - 1].posed
+            p.lines[line][to - 1].last_time = p.lines[line][to - 1].posed_time
+            if p.lines[line][to - 1].out && p.lines[line][to].mixed >= p.lines[line][to].mix {
+                if p.lines[line][to - 1].share == 0.0 || p.lines[line][to].mix == 0.0 {
+                    let _ = p.lines[line].try_remove(to - 1)
+                    p.changed = true
+                } else { to += 1 }
+                continue
+            }
+            p.lines[line][to - 1].time += seconds
+            p.lines[line][to].mixed += seconds
+            over = false
+            to += 1
+        }
+        if over && p.lines[line].len() > 1 {
+            p.lines[line].drop_front(p.lines[line].len() - 1)
+            p.changed = true
+        }
+        let now = p.lines[line].len() - 1
+        p.lines[line][now].time += seconds
+    }
+}
+
+/// Finds what each track starts from, by whether a track before it moves the same thing, and what holds it.
+priv fn Player.sort_out(mut p: Player, r: Rig) {
+    p.changed = false
+    let owners: Vec<u64> = Vec.filled(r.properties(), std.u64.MAX)
+    for line in 0..p.lines.len() {
+        for n in 0..p.lines[line].len() {
+            let ways: Vec<Way> = []
+            for t in r.clips[p.lines[line][n].clip].tracks {
+                let way = Way { from: if owners[t.property] == std.u64.MAX { .Setup } else if owners[t.property] == line { .First } else { .Current } }
+                if owners[t.property] == std.u64.MAX { owners[t.property] = line }
+                if t.moves != .Piece && n + 1 < p.lines[line].len() && r.clips[p.lines[line][n + 1].clip].moved[t.property] {
+                    way.holds = true
+                    for later in n + 2..p.lines[line].len() {
+                        if !r.clips[p.lines[line][later].clip].moved[t.property] {
+                            way.until = .Some(later)
+                            break
+                        }
+                    }
+                }
+                ways.push(way)
+            }
+            p.lines[line][n].ways = move ways
+        }
+    }
+}
+
+/// Poses the rig as its clips are now. True when `ends`, a clip on the first line, came to its end since the last time.
+fn Player.pose(mut p: Player, r: Rig, mut out: Pose, ends: u64) -> bool {
+    if p.changed { p.sort_out(r) }
+    let ended = false
+    for line in 0..p.lines.len() {
+        if p.lines[line].len() == 0 { continue }
+        let part: f32 = 1.0
+        for n in 0..p.lines[line].len() {
+            let last = n + 1 == p.lines[line].len()
+            let own = std.mem.replace(mut p.lines[line][n], Playing { clip: 0, loops: false, mix: 0.0 })
+            let (clip, time) = (own.clip, own.at(r))
+            let count = r.clips[clip].tracks.len()
+            let first = own.turns.len() != count
+            let share: f32 = 0.0
+            // By how much the next one shows.
+            let next = if last { 0.0 } else { p.lines[line][n + 1].part() }
+            let mixes = part * (1.0 - next)
+            let whole = last && line == 0 && part == 1.0
+            if first && !whole { own.turns = Vec.filled(count, (0.0, 0.0)) }
+            for i in 0..count {
+                let t = r.clips[clip].tracks[i]
+                let way = if whole { Way { from: .Setup } } else { own.ways[i] }
+                let alpha = if way.holds { part * (if way.until is .Some(u) { 1.0 - p.lines[line][u].part() } else { 1.0 }) } else { mixes }
+                share += alpha
+                let m = Mix { time, alpha, from: way.from, out: !last }
+                if t.moves == .Piece { out.show(t, r, m, last, p.round) } else if t.moves == .Rotation && !whole { t.turn(r, mut out, m, mut own.turns[i], first) } else { t.move_on(r, mut out.set, mut out.shown_set, m) }
+            }
+            own.share = share
+            own.out = !last && next == 1.0
+            if line == 0 && clip == ends && (last || p.lines[line][n + 1].mix > 0.0) {
+                let seconds = r.clips[clip].seconds
+                ended = ended || if !own.loops { time >= seconds && own.last < seconds } else { seconds == 0.0 || (own.time / seconds).to_i64() > std.num.max(0, (own.last_time / seconds).to_i64()) }
+            }
+            own.posed = time
+            own.posed_time = own.time
+            p.lines[line][n] = move own
+            part = next
+        }
+    }
+    // A slot whose piece no clip that stays chose shows its own, which is none.
+    for i in 0..out.shown_set.len() { if out.shown_set[i].kept == p.round + 1 { out.shown_set[i].piece = .None } }
+    p.round += 2
+    ended
+}
+
+/// Shows the piece of a track of pieces, which one of a clip on its way out leaves to the clips that stay.
+priv fn Pose.show(mut p: Pose, t: Track, r: Rig, m: Mix, stays: bool, round: i32) {
+    if !stays && p.shown_set[t.at].kept == round + 2 { return }
+    let early = m.time < t.keys[0].time
+    let piece = if early { Option<u64>.None } else { t.piece_at(m.time) }
+    let setup = early || !stays && piece is .None
+    if setup && m.from == .Current { return }
+    p.shown_set[t.at].piece = piece
+    if stays { p.shown_set[t.at].kept = round + 2 } else if !setup { p.shown_set[t.at].kept = round + 1 }
+}

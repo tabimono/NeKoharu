@@ -1,0 +1,269 @@
+/// A pet's bones, the pieces of her drawing, and her clips, from a Spine 4.3 binary export:
+/// https://github.com/EsotericSoftware/spine-runtimes, `spine-cpp/src/spine/SkeletonBinary.cpp`. The pets use few of Spine's
+/// features, and a rig with any other doesn't read.
+namespace pets
+
+/// What doesn't read, and why.
+@derive(Eq, Show) pub struct Unread { pub message: str }
+
+/// Where a bone is within its parent.
+@derive(Copy) struct Local { x: f32, y: f32, rotation: f32, scale_x: f32, scale_y: f32, shear_x: f32, shear_y: f32 }
+struct Bone { name: str, parent: Option<u64>, setup: Local }
+/// A place in the drawing's order, which shows one of its pieces, or none.
+struct Slot { bone: u64, color: [f32; 4], pieces: Vec<(str, u64)> = [] }
+/// A bone's hold on a point, which is at `x` and `y` within it.
+@derive(Copy) struct Hold { bone: u64, x: f32, y: f32, weight: f32 }
+/// A picture of the atlas over triangles: each point's holds end before `ends`.
+struct Piece { path: str, color: [f32; 4], holds: Vec<Hold>, ends: Vec<u64>, uvs: Vec<(f32, f32)>, triangles: Vec<u32>, shape: Shape }
+@derive(Copy) enum Shape { Mesh, Region { local: Local, width: f32, height: f32 } }
+
+/// What a track moves: a bone's part of `Local`, or a slot's opacity or piece.
+@derive(Copy, Eq) enum Moves { Rotation, Place, Scale, Alpha, Piece }
+@derive(Copy, Eq) enum Curve { Line, Step, Bend { from: u64 } }
+/// A key, and the way from it to the next. A track of pieces keeps the piece in `piece`.
+@derive(Copy) struct Key { time: f32, x: f32, y: f32 = 0.0, curve: Curve = .Line, piece: Option<u64> = .None }
+@derive(Copy) struct Bend { x1: f32, y1: f32, x2: f32, y2: f32 }
+struct Track { moves: Moves, at: u64, property: u64, keys: Vec<Key>, bends: Vec<Bend> = [] }
+/// `moved` says which properties its tracks move.
+struct Clip { name: str, tracks: Vec<Track>, seconds: f32, moved: Vec<bool> }
+/// Plays `clip` over the pose by where a bone is, as far as its value goes from `from`.
+struct Slider { bone: u64, up: bool, from: f32, offset: f32, scale: f32, mix: f32, clip: u64 = 0 }
+
+struct Rig { bones: Vec<Bone>, slots: Vec<Slot>, pieces: Vec<Piece>, clips: Vec<Clip>, sliders: Vec<Slider> }
+
+fn Rig.clip(r: Rig, name: str) -> Option<u64> {
+    for i in 0..r.clips.len() { if r.clips[i].name == name { return .Some(i) } }
+    .None
+}
+fn Rig.bone(r: Rig, name: str) -> Option<u64> {
+    for i in 0..r.bones.len() { if r.bones[i].name == name { return .Some(i) } }
+    .None
+}
+fn Rig.properties(r: Rig) -> u64 { r.bones.len() * 3 + r.slots.len() * 2 }
+
+priv struct Input { r: std.bytes.Reader, extra: bool = false }
+priv const SHORT: str = "the rig ends early"
+priv fn unread(why: str) -> Unread { Unread { message: "the rig has $why" } }
+priv fn Input.u8(mut i: Input) -> u8 fails { Unread } { i.r.u8() ?? fail Unread { message: SHORT } }
+priv fn Input.f32(mut i: Input) -> f32 fails { Unread } { std.f32.from_bits(i.r.u32_be() ?? fail Unread { message: SHORT }) }
+priv fn Input.count(mut i: Input) -> u64 fails { Unread } {
+    let (value, shift): (u64, u64) = (0, 0)
+    loop {
+        let b = i.u8()?.to_u64()
+        value |= (b & 127) << shift
+        if b < 128 { return value }
+        shift += 7
+        if shift > 28 { fail unread("a number that's too long") }
+    }
+}
+/// A count of things of a byte or more each, so a broken file asks for no more memory than it's long.
+priv fn Input.many(mut i: Input) -> u64 fails { Unread } {
+    let n = i.count()?
+    if n > i.r.remaining() { fail Unread { message: SHORT } }
+    n
+}
+priv fn Input.index(mut i: Input, of: u64) -> u64 fails { Unread } {
+    let n = i.count()?
+    if n >= of { fail unread("a number of nothing") }
+    n
+}
+priv fn Input.text(mut i: Input) -> str fails { Unread } {
+    let n = i.count()?
+    if n < 2 { return "" }
+    std.text.from_utf8_lossy(i.r.take(n - 1) ?? fail Unread { message: SHORT })
+}
+/// One of the strings the file keeps together, or none.
+priv fn Input.named(mut i: Input, strings: Vec<str>) -> Option<str> fails { Unread } {
+    let n = i.count()?
+    if n == 0 { return .None }
+    if n > strings.len() { fail unread("a number of nothing") }
+    .Some(strings[n - 1].clone())
+}
+priv fn Input.color(mut i: Input) -> [f32; 4] fails { Unread } { [i.u8()?.to_f32() / 255.0, i.u8()?.to_f32() / 255.0, i.u8()?.to_f32() / 255.0, i.u8()?.to_f32() / 255.0] }
+priv fn Input.none(mut i: Input, of: str) fails { Unread } { if i.count()? != 0 { fail unread(of) } }
+
+fn Rig.read(bytes: [u8]) -> Rig fails { Unread } {
+    let i = Input { r: std.bytes.Reader.new(bytes) }
+    if i.r.skip(8) is .None { fail Unread { message: SHORT } }
+    let version = i.text()?
+    if !version.starts_with("4.3") { fail unread("another version of Spine: $version") }
+    for _ in 0..5 { let _ = i.f32()? }
+    // What only Spine's editor needs.
+    i.extra = i.u8()? != 0
+    let extra = i.extra
+    if extra {
+        let _ = i.f32()?
+        let _ = i.text()?
+        let _ = i.text()?
+    }
+    let strings: Vec<str> = []
+    for _ in 0..i.many()? { strings.push(i.text()?) }
+
+    let bones: Vec<Bone> = []
+    for n in 0..i.many()? {
+        let name = i.text()?
+        let parent: Option<u64> = if n == 0 { .None } else { .Some(i.index(n)?) }
+        let (rotation, x, y, scale_x, scale_y, shear_x, shear_y) = (i.f32()?, i.f32()?, i.f32()?, i.f32()?, i.f32()?, i.f32()?, i.f32()?)
+        if i.u8()? != 0 { fail unread("a bone that doesn't follow its parent") }
+        let _ = i.f32()?
+        if i.u8()? != 0 { fail unread("a bone of some skins") }
+        if extra {
+            let _ = i.color()?
+            let _ = i.text()?
+            let _ = i.f32()?
+            let _ = i.f32()?
+            let _ = i.u8()?
+        }
+        bones.push(Bone { name, parent, setup: Local { x, y, rotation, scale_x, scale_y, shear_x, shear_y } })
+    }
+    let slots: Vec<Slot> = []
+    for _ in 0..i.many()? {
+        let _ = i.text()?
+        let (bone, color) = (i.index(bones.len())?, i.color()?)
+        if i.r.i32_be() != .Some(-1) { fail unread("a dark color") }
+        if i.count()? != 0 { fail unread("a piece that shows from the start") }
+        if i.count()? != 0 { fail unread("a blend mode") }
+        if extra { let _ = i.u8()? }
+        slots.push(Slot { bone, color })
+    }
+    let sliders: Vec<Slider> = []
+    for _ in 0..i.many()? {
+        let _ = i.text()?
+        if i.u8()? != 4 { fail unread("a constraint that isn't a slider") }
+        let flags = i.u8()?
+        // Additive, by a bone's own place, and neither looped nor of some skins.
+        if flags & 199 != 196 { fail unread("a slider of another kind") }
+        if flags & 8 != 0 { let _ = i.f32()? }
+        let mix = if flags & 16 == 0 { 0.0f32 } else if flags & 32 == 0 { 1.0f32 } else { i.f32()? }
+        let (bone, from, by) = (i.index(bones.len())?, i.f32()?, i.u8()?)
+        if by != 1 && by != 2 { fail unread("a slider by another property") }
+        sliders.push(Slider { bone, up: by == 2, from, offset: i.f32()?, scale: i.f32()?, mix })
+    }
+    let pieces: Vec<Piece> = []
+    for _ in 0..i.many()? {
+        let slot = i.index(slots.len())?
+        for _ in 0..i.many()? {
+            let name = i.named(strings)? ?? fail unread("a piece without a name")
+            pieces.push(i.piece(name, strings, bones.len())?)
+            slots[slot].pieces.push((name, pieces.len() - 1))
+        }
+    }
+    i.none("skins")?
+    i.none("events")?
+
+    let r = Rig { bones, slots, pieces, clips: [], sliders }
+    for _ in 0..i.many()? {
+        let clip = i.clip(r, strings)?
+        r.clips.push(move clip)
+    }
+    for n in 0..r.sliders.len() { r.sliders[n].clip = i.index(r.clips.len())? }
+    r
+}
+
+priv fn Input.piece(mut i: Input, name: str, strings: Vec<str>, bones: u64) -> Piece fails { Unread } {
+    let flags = i.u8()?
+    if flags & 64 != 0 { fail unread("a sequence of pictures") }
+    let own = if flags & 8 != 0 { i.named(strings)? ?? name } else { name.clone() }
+    let path = if flags & 16 != 0 { i.named(strings)? ?? own } else { own.clone() }
+    let color: [f32; 4] = if flags & 32 != 0 { i.color()? } else { [1.0, 1.0, 1.0, 1.0] }
+    if flags & 7 == 0 {
+        let rotation = if flags & 128 != 0 { i.f32()? } else { 0.0f32 }
+        let (x, y, scale_x, scale_y, width, height) = (i.f32()?, i.f32()?, i.f32()?, i.f32()?, i.f32()?, i.f32()?)
+        let shape = Shape.Region { local: Local { x, y, rotation, scale_x, scale_y, shear_x: 0.0, shear_y: 0.0 }, width, height }
+        return Piece { path, color, holds: [], ends: [], uvs: [], triangles: [0, 1, 2, 2, 3, 0], shape }
+    }
+    if flags & 7 != 2 || flags & 128 == 0 { fail unread("a piece of another kind") }
+    let hull = i.count()?
+    let points = i.many()?
+    let _ = i.count()?
+    let (holds, ends): (Vec<Hold>, Vec<u64>) = ([], [])
+    for _ in 0..points {
+        for _ in 0..i.many()? { holds.push(Hold { bone: i.index(bones)?, x: i.f32()?, y: i.f32()?, weight: i.f32()? }) }
+        ends.push(holds.len())
+    }
+    let uvs: Vec<(f32, f32)> = []
+    for _ in 0..points { uvs.push((i.f32()?, i.f32()?)) }
+    if points * 2 < hull + 2 { fail unread("a piece without triangles") }
+    let triangles: Vec<u32> = []
+    for _ in 0..(points * 2 - hull - 2) * 3 { triangles.push(i.index(points)?.to_u32()) }
+    for _ in 0..i.many()? { let _ = i.count()? }
+    if i.extra {
+        for _ in 0..i.many()? { let _ = i.count()? }
+        let _ = i.f32()?
+        let _ = i.f32()?
+    }
+    Piece { path, color, holds, ends, uvs, triangles, shape: .Mesh }
+}
+
+priv fn Input.clip(mut i: Input, r: Rig, strings: Vec<str>) -> Clip fails { Unread } {
+    let name = i.text()?
+    let _ = i.count()?
+    let (bones, slots) = (r.bones.len(), r.slots.len())
+    let tracks: Vec<Track> = []
+    for _ in 0..i.many()? {
+        let at = i.index(slots)?
+        for _ in 0..i.many()? {
+            let kind = i.u8()?
+            let n = i.many()?
+            if kind == 0 {
+                let keys: Vec<Key> = []
+                for _ in 0..n {
+                    let time = i.f32()?
+                    let piece: Option<u64> = .None
+                    if i.named(strings)? is .Some(own) { for (known, p) in r.slots[at].pieces { if known == own { piece = .Some(p) } } }
+                    keys.push(Key { time, x: 0.0, piece })
+                }
+                tracks.push(Track { moves: .Piece, at, property: bones * 3 + slots + at, keys })
+            } else if kind == 5 {
+                let t = Track { moves: .Alpha, at, property: bones * 3 + at, keys: [] }
+                i.keys(mut t, n)?
+                tracks.push(move t)
+            } else { fail unread("a track that changes a slot another way") }
+        }
+    }
+    for _ in 0..i.many()? {
+        let at = i.index(bones)?
+        for _ in 0..i.many()? {
+            let kind = i.u8()?
+            let n = i.many()?
+            let (moves, row): (Moves, u64) = match kind { 0 => (.Rotation, 0), 1 => (.Place, 1), 4 => (.Scale, 2), _ => fail unread("a track that changes a bone another way") }
+            let t = Track { moves, at, property: bones * row + at, keys: [] }
+            i.keys(mut t, n)?
+            tracks.push(move t)
+        }
+    }
+    // Those of each kind of constraint, of skins, of the order, whole and in part, and of events.
+    for _ in 0..9 { i.none("a track of another kind")? }
+    if i.extra { let _ = i.color()? }
+    let (seconds, moved): (f32, Vec<bool>) = (0.0, Vec.filled(r.properties(), false))
+    for t in tracks {
+        if t.keys.len() == 0 { fail unread("a track without keys") }
+        seconds = seconds.max(t.keys[t.keys.len() - 1].time)
+        moved[t.property] = true
+    }
+    Clip { name, tracks, seconds, moved }
+}
+
+/// The keys of a track of numbers: one each, or two for a place and a scale, and a byte for an opacity.
+priv fn Input.keys(mut i: Input, mut t: Track, n: u64) fails { Unread } {
+    let _ = i.count()?
+    let two = t.moves == .Place || t.moves == .Scale
+    let alpha = t.moves == .Alpha
+    for k in 0..n {
+        let (time, x) = (i.f32()?, if alpha { i.u8()?.to_f32() / 255.0 } else { i.f32()? })
+        let y = if two { i.f32()? } else { 0.0f32 }
+        t.keys.push(Key { time, x, y })
+        // The way to a key comes after it.
+        if k == 0 { continue }
+        t.keys[k - 1].curve = match i.u8()? {
+            0 => .Line
+            1 => .Step
+            2 => {
+                let from = t.bends.len()
+                for _ in 0..if two { 2u64 } else { 1u64 } { t.bends.push(Bend { x1: i.f32()?, y1: i.f32()?, x2: i.f32()?, y2: i.f32()? }) }
+                Curve.Bend { from }
+            }
+            _ => fail unread("a curve of another kind")
+        }
+    }
+}

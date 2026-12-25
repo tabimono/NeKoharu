@@ -39,3 +39,4 @@ RUN set -e; get() { curl -fsSL "$1" -o "$2"; echo "$3  $2" | sha256sum -c --quie
     for own in core css dom html ns punycode selectors style tag unicode; do find lexbor/$own -name '*.c'; done > /tmp/lexbor/all; find lexbor/ports/posix -name '*.c' >> /tmp/lexbor/all; \
     n=0; while read -r c; do n=$((n+1)); echo "$c /tmp/lexbor/$n.o"; done < /tmp/lexbor/all | xargs -P4 -n2 sh -c 'clang -std=c99 -D_GNU_SOURCE -O2 -fPIC -fvisibility=hidden -I. -DLEXBOR_STATIC -c "$0" -o "$1"'; \
     ar rcs /usr/local/lib/liblexbor.a /tmp/lexbor/*.o; rm -r /tmp/lexbor /tmp/lexbor.tar.gz /tmp/lexbor-3.0.0
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends libxcb-shape0-dev && rm -rf /var/lib/apt/lists/*

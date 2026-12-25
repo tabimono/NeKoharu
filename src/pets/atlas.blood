@@ -1,0 +1,74 @@
+/// Where each picture is on the pages of a pet's atlas: `spine-cpp/src/spine/Atlas.cpp`.
+namespace pets
+
+pub struct Page { pub name: str, pub width: u32 = 0, pub height: u32 = 0 }
+/// A picture of `original` size, turned by `degrees`, of which a page has the part from `offset` on.
+struct Region { page: u64, name: str, page_size: Size, at: Size = Size {}, size: Size = Size {}, offset: Size = Size {}, original: Size = Size {}, turned: bool = false }
+@derive(Copy) struct Size { x: f32 = 0.0, y: f32 = 0.0 }
+/// `scale` is the atlas's pixels to a unit of the rig's, and `of` the region of each of its pieces.
+pub struct Atlas { pub pages: Vec<Page> = [], pub scale: f64 = 1.0, regions: Vec<Region> = [], of: Vec<u64> = [] }
+
+fn Atlas.read(text: str, r: Rig) -> Atlas fails { Unread } {
+    let a = Atlas {}
+    let (page, known) = (false, Map<str, u64>.new())
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line == "" {
+            page = false
+            continue
+        }
+        let .Ok(colon) = try line.find(":") else {
+            if page {
+                let own = a.pages[a.pages.len() - 1]
+                a.regions.push(Region { page: a.pages.len() - 1, name: line.clone(), page_size: Size { x: own.width.to_f32(), y: own.height.to_f32() } })
+            } else { a.pages.push(Page { name: line.clone() }) }
+            page = true
+            continue
+        }
+        let (key, value) = (line[..colon].trim(), line[colon + 1..line.len()].trim())
+        let own: Vec<f32> = [(try std.num.parse_f64(v.trim())).ok() ?? 0.0 for v in value.split(",")].map({ v => v.to_f32() })
+        let n = a.regions.len()
+        if a.pages.len() == 0 { continue }
+        if n == 0 || a.regions[n - 1].page != a.pages.len() - 1 {
+            if key == "size" && own.len() == 2 {
+                a.pages[a.pages.len() - 1].width = own[0].to_u32()
+                a.pages[a.pages.len() - 1].height = own[1].to_u32()
+            }
+            if key == "scale" && a.pages.len() == 1 { a.scale = (try std.num.parse_f64(value)).ok() ?? fail Unread { message: "the atlas's scale isn't a number" } }
+            if key == "pma" && value == "true" { fail Unread { message: "the atlas's pages have premultiplied alpha" } }
+        } else if key == "bounds" && own.len() == 4 {
+            a.regions[n - 1].at = Size { x: own[0], y: own[1] }
+            a.regions[n - 1].size = Size { x: own[2], y: own[3] }
+            if a.regions[n - 1].original.x == 0.0 { a.regions[n - 1].original = Size { x: own[2], y: own[3] } }
+        } else if key == "offsets" && own.len() == 4 {
+            a.regions[n - 1].offset = Size { x: own[0], y: own[1] }
+            a.regions[n - 1].original = Size { x: own[2], y: own[3] }
+        } else if key == "rotate" {
+            if value != "90" { fail Unread { message: "the atlas turns a picture by $value" } }
+            a.regions[n - 1].turned = true
+        } else { fail Unread { message: "the atlas has a region's $key" } }
+    }
+    for i in 0..a.regions.len() { if !known.contains(a.regions[i].name) { let _ = known.replace(a.regions[i].name.clone(), i) } }
+    for p in r.pieces { a.of.push(known.lookup(p.path) ?? fail Unread { message: "the atlas has no ${p.path}" }) }
+    a
+}
+
+/// A point of the whole picture on the page.
+fn Region.on_page(r: Region, u: f32, v: f32) -> (f32, f32) {
+    let (pw, ph, x, y, w, h) = (r.page_size.x, r.page_size.y, r.at.x, r.at.y, r.size.x, r.size.y)
+    let (ox, oy, ow, oh) = (r.offset.x, r.offset.y, r.original.x, r.original.y)
+    if r.turned { (x / pw - (oh - oy - h) / pw + v * (oh / pw), y / ph - (ow - ox - w) / ph + (1.0 - u) * (ow / ph)) } else { (x / pw - ox / pw + u * (ow / pw), y / ph - (oh - oy - h) / ph + v * (oh / ph)) }
+}
+/// The corners of a piece that shows the picture as it is, `width` by `height` on its bone: each within the bone, and on the page.
+fn Region.corners(r: Region, l: Local, width: f32, height: f32) -> [((f32, f32), (f32, f32)); 4] {
+    let (pw, ph, x, y, w, h) = (r.page_size.x, r.page_size.y, r.at.x, r.at.y, r.size.x, r.size.y)
+    let (sx, sy) = (width / r.original.x * l.scale_x, height / r.original.y * l.scale_y)
+    let (x1, y1) = (width * -0.5 * l.scale_x + r.offset.x * sx, height * -0.5 * l.scale_y + r.offset.y * sy)
+    let (x2, y2) = (x1 + w * sx, y1 + h * sy)
+    let (cos, sin) = (radians(l.rotation).cos(), radians(l.rotation).sin())
+    let (u, v) = (x / pw, y / ph)
+    let (u2, v2) = if r.turned { ((x + h) / pw, (y + w) / ph) } else { ((x + w) / pw, (y + h) / ph) }
+    let (bl, ul, ur, br) = (turned(x1, y1, l, cos, sin), turned(x1, y2, l, cos, sin), turned(x2, y2, l, cos, sin), turned(x2, y1, l, cos, sin))
+    if r.turned { [(br, (u2, v)), (bl, (u2, v2)), (ul, (u, v2)), (ur, (u, v))] } else { [(br, (u2, v2)), (bl, (u, v2)), (ul, (u, v)), (ur, (u2, v))] }
+}
+priv fn turned(x: f32, y: f32, l: Local, cos: f32, sin: f32) -> (f32, f32) { (x * cos + l.x - y * sin, y * cos + l.y + x * sin) }

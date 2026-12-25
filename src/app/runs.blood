@@ -82,6 +82,13 @@ fn State.fill(mut s: State, lanes: work.Lanes) needs { native.C, std.sys.Clock, 
 /// Whether a lane works, so it has to be heard.
 priv fn State.busies(s: State) -> bool { s.idle.len() < 2 || s.fetching || s.bringing.len() > 0 || s.asking > 0 || s.awaited > 0 || s.sending is .Some(_) || s.runs.current() is .Some(_) || s.chat.running is .Some(_) }
 
+/// Tells the pet what the runs told, and the rest she's told.
+fn State.tell_pet(mut s: State, pet: work.Pets) {
+    for (run, event) in s.runs.told[std.num.min(s.told_pet, s.runs.told.len())..] { s.tells.push(.Run { run, event: event.clone() }) }
+    s.told_pet = s.runs.told.len()
+    for told in std.mem.replace(mut s.tells, []) { let _ = pet.told.send(told.clone()) }
+}
+
 /// Hears the lanes again in a while, if they work and that isn't waited for yet.
 fn State.listen(mut s: State, mut c: ui.Cmds<Msg>) {
     if s.listening || !s.busies() { return }
@@ -101,7 +108,10 @@ fn State.hear(mut s: State, lanes: work.Lanes, mut c: ui.Cmds<Msg>) needs { nati
                 s.ends += 1
                 if !s.running() { c.after(IDLE, .Rested(s.ends)) }
             }
-            .Moved(t) => s.moved(t)
+            .Moved(t) => {
+                s.tells.push(.Download(t.clone()))
+                s.moved(t)
+            }
             .Fonts { missing, .. } => {
                 s.fetching = false
                 if s.renderer.len() > 0 { for file in missing { s.renderer[0].library.forgo(file) } }
@@ -223,6 +233,10 @@ fn State.store(mut s: State, lanes: work.Lanes) needs { std.sys.Fs } {
     if s.speaks != s.spoken {
         if s.settings.len() > 0 { try { s.settings[0].update("agent", AgentConfig {}, s.spoken, s.speaks)? } catch { config.Bad { message } => return s.fail(message) } }
         s.spoken = s.speaks.clone()
+    }
+    if s.pet != s.kept_pet {
+        if s.settings.len() > 0 { try { s.settings[0].update("pets", pets.PetsConfig {}, s.kept_pet, s.pet)? } catch { config.Bad { message } => return s.fail(message) } }
+        s.kept_pet = s.pet.clone()
     }
     if s.pipeline == s.saved { return }
     if s.settings.len() > 0 { try { s.settings[0].update("pipeline", pipeline.PipelineConfig {}, s.saved, s.pipeline)? } catch { config.Bad { message } => return s.fail(message) } }

@@ -1,0 +1,438 @@
+/// A pet: her rig, where she stands on the desktop, and what she does next.
+///
+/// Places are in the desktop's physical pixels, y down, and hers is the point between her feet. Lengths of hers are in the rig's
+/// units, which `scale` turns into pixels.
+namespace pets
+
+/// Whether a pet is out, which one, and how tall she stands in the screen's logical pixels.
+@derive(Eq, Show, std.Json) pub struct PetsConfig { pub enabled: bool = true, pub pet: PetId = .Koharu, pub size: u32 = 230 }
+@derive(Copy, Eq, Show, std.Json) pub enum PetId { @std.Json(rename: "koharu") Koharu, @std.Json(rename: "deepseek") DeepSeek }
+/// Her key in `pet.json`.
+priv fn PetId.key(id: PetId) -> str { match id { .Koharu => "koharu", .DeepSeek => "whale" } }
+
+/// `pet.json`: the pets of a release, by their keys.
+@derive(std.Json) priv struct Manifest { version: u32, pets: Map<str, Character> }
+/// One pet, as `pet.json` describes her. Her lengths are in the rig's units, in which she stands 1000 tall.
+@derive(std.Json) @std.Json(rename_all: "camelCase") struct Character {
+    /// Her files, from the folder `pet.json` is in.
+    skeleton: str
+    atlas: str
+    idle: str
+    /// The point she hangs from, up and to the right of her feet.
+    grip: Vec<f64>
+    walk: Walk
+    /// What she does on her own, each as likely as its weight.
+    ambient: Map<str, u32>
+    events: Events
+    /// The clips that play once and don't loop.
+    once: Vec<str>
+    /// The drawing each clip moves; a change of drawing plays `swap`.
+    drawing: Map<str, str>
+}
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Walk { clip: str, units_per_second: f64 }
+/// The clip for each thing that happens, of the ones Koharu tells a pet.
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Events {
+    greeting: str
+    hover: str
+    pickup: str
+    drop: str
+    click: str
+    click_while_reading: Option<str> = .None
+    clicked_too_much: str
+    woken_up: Option<str> = .None
+    asleep: str
+    translating: str
+    cleaning: str
+    waiting: str
+    done: str
+    failed: str
+}
+priv fn Character.weight(c: Character, clip: str) -> u64 { (c.ambient.lookup(clip) ?? 0).to_u64() }
+/// Every clip she may play.
+priv fn Character.clips(c: Character) -> Vec<str> {
+    let e = c.events
+    let out: Vec<str> = ["swap", c.idle.clone(), c.walk.clip.clone(), e.greeting.clone(), e.hover.clone(), e.pickup.clone(), e.drop.clone(), e.click.clone(), e.clicked_too_much.clone(), e.asleep.clone(), e.translating.clone(), e.cleaning.clone(), e.waiting.clone(), e.done.clone(), e.failed.clone()]
+    if e.click_while_reading is .Some(own) { out.push(own.clone()) }
+    if e.woken_up is .Some(own) { out.push(own.clone()) }
+    for clip in c.ambient.keys() { out.push(clip.clone()) }
+    out
+}
+
+/// How tall she is, in the rig's units.
+priv const HEIGHT: f64 = 1000.0
+/// How far she reaches to each side for a stroke or a press, and how near a screen's edge she goes.
+priv const REACH: f64 = 360.0
+/// The pull that drops her, in units a second each second.
+priv const GRAVITY: f64 = 11300.0
+/// How far the pointer strokes before it's a pat, in units.
+priv const PAT: f64 = 700.0
+/// Seconds without a stroke that end a pat.
+priv const PAT_ENDS: f64 = 0.7
+/// How far a press moves before it picks her up, in logical pixels.
+priv const DRAG: f64 = 6.0
+/// The seconds clicks count together for, and how many she takes.
+priv const CLICKS: f64 = 4.0
+priv const TAKEN: u64 = 3
+/// Seconds with nothing happening before she falls asleep.
+priv const SLEEPY: f64 = 600.0
+/// The clip a click interrupts with `click_while_reading`.
+priv const READING: str = "read"
+
+/// A screen she can stand on: its work area, whose bottom is her floor, and its physical pixels to a logical one.
+@derive(Copy, Eq, Show) pub struct Area { pub rect: geom.Rect, pub scale: f64 }
+/// What Koharu is busy with, which she does too until it's over.
+@derive(Copy, Eq, Show) pub enum Mood { Free, Translating, Cleaning, Waiting }
+/// Something that happened, which she shows for a while.
+@derive(Copy, Eq, Show) pub enum Reaction { Done, Failed }
+
+/// She does what the mood calls for or something of her own, what she was made to do, or one of the rest.
+@derive(Copy, Eq) priv enum Doing { Rest, Act, Walk { to: f64 }, Pat, Held, Fall { speed: f64 } }
+
+pub struct Pet {
+    c: Character
+    rig: Rig
+    pub atlas: Atlas
+    pose: Pose
+    player: Player
+    look: Option<u64>
+    pub draws: Draws = Draws {}
+    luck: std.rand.Rng
+    /// What her clips cover, in units from her feet, y up.
+    extent: geom.Rect = geom.Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+    /// Her height in logical pixels.
+    size: f64
+    /// Physical pixels to a unit, on the screen she's on.
+    pub scale: f64
+    feet: geom.Point
+    /// The clips face the viewer's left, so 1 faces left and -1 right.
+    face: f64 = 1.0
+    /// How her head turns toward the pointer.
+    looks: geom.Point = geom.Point { x: 0.0, y: 0.0 }
+    doing: Doing = .Rest
+    clip: str = ""
+    /// Whether the clip came to its end in the last tick, where the next one starts without a jump.
+    ended: bool = false
+    /// Seconds left of what she does.
+    left: f64 = 0.0
+    mood: Mood = .Free
+    reaction: Option<Reaction> = .None
+    /// Seconds since anything happened to her.
+    quiet: f64 = 0.0
+    pointer: Option<geom.Point> = .None
+    /// Where the press on her began, until it ends.
+    pressed: Option<geom.Point> = .None
+    stroked: f64 = 0.0
+    /// Seconds since the last stroke.
+    unstroked: f64 = 0.0
+    /// Seconds since each of the last clicks.
+    clicks: Vec<f64> = []
+}
+
+/// A pet's files by their paths from `pet.json`'s folder, which `file` reads.
+pub struct Files { pub character: Character }
+pub fn Files.of(manifest: str, id: PetId) -> Files fails { Unread } {
+    let m = try { std.json.decode<Manifest>(manifest)? } catch { e => fail Unread { message: "pet.json doesn't read: $e" } }
+    if m.version != 1 { fail Unread { message: "pet.json is version ${m.version}, not 1" } }
+    let character = m.pets.remove(id.key()) ?? fail Unread { message: "pet.json has no pet ${id.key()}" }
+    if character.grip.len() != 2 { fail Unread { message: "pet.json has a grip that's no point" } }
+    Files { character }
+}
+pub fn Files.skeleton(f: Files) -> str { f.character.skeleton.clone() }
+/// The folder of her atlas's pages.
+pub fn Files.folder(f: Files) -> str { f.character.atlas.split("/")[0].clone() }
+pub fn Files.atlas(f: Files) -> str { f.character.atlas.clone() }
+
+/// The pet of `files`, `size` logical pixels tall, standing by the right end of `area`'s floor. `seed` is what her whims come from.
+pub fn Pet.new(move files: Files, skeleton: [u8], atlas: str, size: u32, area: Area, seed: u64) -> Pet fails { Unread } {
+    let Files { character } = move files
+    let rig = Rig.read(skeleton)?
+    for clip in character.clips() { if rig.clip(clip) is .None { fail Unread { message: "the rig has no clip $clip" } } }
+    let own = Atlas.read(atlas, rig)?
+    let tall = size.to_f64()
+    let p = Pet {
+        pose: Pose.of(rig), look: rig.bone("look"), rig, atlas: own, player: Player { mix: 0.1 }, luck: std.rand.seeded(seed), size: tall
+        scale: tall / HEIGHT * area.scale, feet: geom.Point { x: area.rect.x1 - 0.75 * tall * area.scale, y: area.rect.y1 }, c: move character
+    }
+    p.extent = p.measured()?
+    p.act(p.c.events.greeting.clone(), 6.0)
+    p
+}
+
+/// Whether she moves across the desktop, which a slow redraw shows.
+pub fn Pet.moves(p: Pet) -> bool { !(p.doing == .Rest || p.doing == .Act) }
+pub fn Pet.resize(mut p: Pet, size: u32) { p.size = size.to_f64() }
+/// What Koharu is busy with now. She turns to it at her clip's end.
+pub fn Pet.feel(mut p: Pet, mood: Mood) {
+    if p.mood == mood { return }
+    p.mood = mood
+    p.quiet = 0.0
+    p.left = 0.0
+}
+/// Shows `reaction` once her clip ends.
+pub fn Pet.react(mut p: Pet, reaction: Reaction) {
+    p.reaction = .Some(reaction)
+    p.quiet = 0.0
+}
+/// The pointer pressed her at `at`.
+pub fn Pet.press(mut p: Pet, at: geom.Point) { p.pressed = .Some(at) }
+/// The pointer let go: she falls when it held her, and was clicked otherwise.
+pub fn Pet.release(mut p: Pet) {
+    if std.mem.replace(mut p.pressed, .None) is .None { return }
+    match p.doing {
+        .Held => { p.doing = .Fall { speed: 0.0 } }
+        .Fall { .. } => {}
+        _ => p.click()
+    }
+}
+
+/// Moves her on by `seconds`, with the pointer where it is now, if the system tells.
+pub fn Pet.tick(mut p: Pet, seconds: f64, pointer: Option<geom.Point>, areas: Vec<Area>) {
+    let area = p.area(areas) ?? return
+    p.scale = p.size / HEIGHT * area.scale
+    p.left -= seconds
+    p.quiet += seconds
+    p.unstroked += seconds
+    for i in 0..p.clicks.len() { p.clicks[i] += seconds }
+    p.point(pointer, area)
+    p.go(seconds, area)
+    if p.ended { p.next(area) }
+    p.turn_head(seconds)
+    p.animate(seconds)
+}
+
+/// Her picture's place on the desktop, in whole pixels: what her clips cover, whichever way she faces. Its size follows only her
+/// scale.
+pub fn Pet.frame(p: Pet) -> geom.Rect {
+    let half = p.extent.x0.abs().max(p.extent.x1.abs()) * p.scale
+    // A pixel more holds the fraction her place leaves.
+    geom.Rect.sized((p.feet.x - half).floor(), (p.feet.y - p.extent.y1 * p.scale).floor(), (half * 2.0).ceil() + 1.0, (p.extent.height() * p.scale).ceil() + 1.0)
+}
+/// The part of her frame she covers now, in whole pixels.
+pub fn Pet.covers(p: Pet) -> geom.Rect {
+    let frame = p.frame()
+    if p.draws.covers() is .Some(c) {
+        let own = geom.Rect { x0: c.x0.floor(), y0: (0.0 - c.y1).floor(), x1: c.x1.ceil(), y1: (0.0 - c.y0).ceil() }.intersect(frame)
+        if !own.is_empty() { return own }
+    }
+    geom.Rect.sized(frame.x0, frame.y0, 1.0, 1.0)
+}
+
+/// The screen she's on, by her middle or the pointer holding her, or the nearest one once that screen is gone.
+priv fn Pet.area(p: Pet, areas: Vec<Area>) -> Option<Area> {
+    let at = if p.doing == .Held && p.pointer is .Some(own) { own } else { geom.Point { x: p.feet.x, y: p.feet.y - HEIGHT / 2.0 * p.scale } }
+    let best: Option<(f64, Area)> = .None
+    for a in areas {
+        let away = at.to(geom.Point { x: at.x.max(a.rect.x0).min(a.rect.x1), y: at.y.max(a.rect.y0).min(a.rect.y1) }).length()
+        if best is .Some((d, _)) && d <= away { continue }
+        best = .Some((away, a))
+    }
+    let (_, area) = best?
+    .Some(area)
+}
+
+/// Follows the pointer: a press that moves picks her up, and rubbing her head pats her.
+priv fn Pet.point(mut p: Pet, pointer: Option<geom.Point>, area: Area) {
+    let before = std.mem.replace(mut p.pointer, pointer)
+    let at = pointer ?? return
+    if p.pressed is .Some(pressed) {
+        if p.doing != .Held && pressed.to(at).length() > DRAG * area.scale {
+            p.doing = .Held
+            p.quiet = 0.0
+            p.play(p.c.events.pickup.clone())
+        }
+        return
+    }
+    let from = p.feet.to(at).times(1.0 / p.scale)
+    let head = from.x.abs() < REACH && from.y >= 0.0 - HEIGHT && from.y < HEIGHT / -2.0
+    let rubs = if before is .Some(b) { (at.x - b.x).abs() / p.scale } else { 0.0 }
+    if head && rubs > 0.0 {
+        p.stroked += rubs
+        p.unstroked = 0.0
+        if p.stroked > PAT && !(p.doing is .Pat | .Held | .Fall { .. }) {
+            p.doing = .Pat
+            p.quiet = 0.0
+            p.play(p.c.events.hover.clone())
+        }
+    }
+    if p.unstroked > PAT_ENDS { p.stroked = 0.0 }
+}
+
+/// Moves her across the desktop.
+priv fn Pet.go(mut p: Pet, seconds: f64, area: Area) {
+    let floor = area.rect.y1
+    match p.doing {
+        .Held => if p.pointer is .Some(at) {
+            let (x, y) = (p.c.grip[0], p.c.grip[1])
+            p.feet = geom.Point { x: at.x - x * p.scale * p.face, y: (at.y + y * p.scale).min(floor) }
+        }
+        .Fall { speed: was } => {
+            let speed = was + GRAVITY * p.scale * seconds
+            p.feet.y += speed * seconds
+            p.doing = .Fall { speed }
+            if p.feet.y >= floor {
+                p.feet.y = floor
+                p.act(p.c.events.drop.clone(), 9.0)
+            }
+        }
+        // The floor went down, as when the taskbar hides.
+        _ => if p.feet.y < floor - 1.0 { p.doing = .Fall { speed: 0.0 } } else { p.feet.y = floor }
+    }
+    if p.doing is .Walk { to } {
+        p.feet.x -= p.face * p.c.walk.units_per_second * p.scale * seconds
+        if (to - p.feet.x) * p.face >= 0.0 { p.rest() }
+    }
+    if p.doing == .Pat && p.unstroked > PAT_ENDS { p.rest() }
+    if p.doing != .Held {
+        let edge = (REACH * p.scale).min(area.rect.width() / 2.0)
+        p.feet.x = p.feet.x.max(area.rect.x0 + edge).min(area.rect.x1 - edge)
+    }
+}
+
+/// What comes at a clip's end.
+priv fn Pet.next(mut p: Pet, area: Area) {
+    if p.doing is .Pat | .Held | .Fall { .. } { return }
+    if std.mem.replace(mut p.reaction, .None) is .Some(reaction) { return p.act(match reaction { .Done => p.c.events.done.clone(), .Failed => p.c.events.failed.clone() }, 6.0) }
+    if p.doing == .Act && p.c.once.contains(p.clip) { return p.rest() }
+    if p.left > 0.0 { return }
+    let calling = p.calling()
+    if p.doing == .Rest && calling == .Some(p.clip.clone()) { return }
+    if calling is .None && p.doing == .Rest && p.clip == p.c.idle { return p.wander(area) }
+    if !(calling is .None && p.doing is .Walk { .. }) { p.rest() }
+}
+/// The clip the mood calls for, or sleep after a long quiet.
+priv fn Pet.calling(p: Pet) -> Option<str> {
+    match p.mood {
+        .Translating => .Some(p.c.events.translating.clone())
+        .Cleaning => .Some(p.c.events.cleaning.clone())
+        .Waiting => .Some(p.c.events.waiting.clone())
+        .Free => if p.quiet > SLEEPY { .Some(p.c.events.asleep.clone()) } else { .None }
+    }
+}
+priv fn Pet.rest(mut p: Pet) {
+    p.doing = .Rest
+    if p.calling() is .Some(clip) {
+        p.left = 0.0
+        p.play(clip.clone())
+    } else {
+        p.left = 3.0 + p.luck.unit() * 8.0
+        p.play(p.c.idle.clone())
+    }
+}
+priv fn Pet.act(mut p: Pet, clip: str, seconds: f64) {
+    p.doing = .Act
+    p.left = seconds
+    p.play(clip)
+}
+/// Something of her own, by its weight.
+priv fn Pet.wander(mut p: Pet, area: Area) {
+    let total: u64 = 0
+    for own in p.c.ambient.keys() { total += p.c.weight(own) }
+    let pick = p.luck.below(std.num.max(1, total))
+    let clip = p.c.idle.clone()
+    for own in p.c.ambient.keys() {
+        if pick < p.c.weight(own) {
+            clip = own.clone()
+            break
+        }
+        pick -= p.c.weight(own)
+    }
+    if clip == p.c.walk.clip {
+        // A few steps, away from an edge she's near.
+        let far = (1.0 + p.luck.unit() * 3.0) * HEIGHT * p.scale
+        let edge = REACH * p.scale
+        let (left, right) = (p.feet.x - far > area.rect.x0 + edge, p.feet.x + far < area.rect.x1 - edge)
+        if !left && !right { return p.rest() }
+        p.face = if left && right { if p.luck.below(2) == 0 { 1.0 } else { -1.0 } } else if left { 1.0 } else { -1.0 }
+        p.doing = .Walk { to: p.feet.x - p.face * far }
+    } else { p.left = 4.0 + p.luck.unit() * 4.0 }
+    p.play(clip)
+}
+priv fn Pet.click(mut p: Pet) {
+    let asleep = p.clip == p.c.events.asleep
+    p.quiet = 0.0
+    p.clicks.push(0.0)
+    p.clicks.retain { age => age <= CLICKS }
+    let e = p.c.events.clone()
+    if p.clip == e.clicked_too_much { return }
+    if p.clicks.len() > TAKEN {
+        p.clicks.clear()
+        return p.act(e.clicked_too_much, 4.0)
+    }
+    if asleep && e.woken_up is .Some(clip) { return p.act(clip, 6.0) }
+    if p.clip == READING && e.click_while_reading is .Some(clip) { return p.act(clip, 3.2) }
+    p.act(e.click, 3.2)
+}
+priv fn Pet.play(mut p: Pet, clip: str) {
+    let swaps = p.c.drawing.get_cloned(p.clip) != p.c.drawing.get_cloned(clip)
+    // `new` checked every clip, and `swap` with them.
+    p.player.play(0, p.rig.clip(clip) ?? 0, !p.c.once.contains(clip))
+    if swaps { p.player.play(1, p.rig.clip("swap") ?? 0, false) }
+    p.clip = clip.clone()
+    p.ended = false
+}
+
+/// Turns her head toward the pointer while she rests with nothing to do.
+priv fn Pet.turn_head(mut p: Pet, seconds: f64) {
+    let to = geom.Point { x: 0.0, y: 0.0 }
+    if p.doing == .Rest && p.pointer is .Some(at) && p.calling() is .None {
+        let away = geom.Point { x: p.feet.x, y: p.feet.y - 620.0 * p.scale }.to(at).times(1.0 / p.scale)
+        to = geom.Point { x: (away.x / 10.4).max(-100.0).min(100.0) * p.face, y: (away.y / -8.7).max(-100.0).min(100.0) }
+    }
+    p.looks = p.looks.lerp(to, (seconds * 6.0).min(1.0))
+}
+/// Poses her, and lists the triangles that draw her.
+priv fn Pet.animate(mut p: Pet, seconds: f64) {
+    p.player.go_on(seconds.to_f32())
+    p.ended = p.player.pose(p.rig, mut p.pose, p.rig.clip(p.clip) ?? 0)
+    if p.look is .Some(bone) {
+        p.pose.set[bone].x = p.looks.x.to_f32()
+        p.pose.set[bone].y = p.looks.y.to_f32()
+    }
+    // The rig's y goes up.
+    p.pose.place(p.rig, p.feet.x.to_f32(), 0.0 - p.feet.y.to_f32(), (p.scale * p.face).to_f32(), p.scale.to_f32())
+    p.pose.draw(p.rig, p.atlas, mut p.draws)
+}
+
+/// What her clips cover, in units, with a little room for the squash of `swap`, found by posing her through each.
+priv fn Pet.measured(p: Pet) -> geom.Rect fails { Unread } {
+    let extent: Option<geom.Rect> = .None
+    let draws = Draws {}
+    for name in p.c.clips() {
+        let clip = p.rig.clip(name) ?? 0
+        let (pose, player) = (Pose.of(p.rig), Player { mix: 0.0 })
+        player.play(0, clip, false)
+        for _ in 0..(p.rig.clips[clip].seconds / 0.1).to_u64() + 1 {
+            let _ = player.pose(p.rig, mut pose, clip)
+            pose.place(p.rig, 0.0, 0.0, 1.0, 1.0)
+            pose.draw(p.rig, p.atlas, mut draws)
+            if draws.covers() is .Some(own) { extent = .Some(if extent is .Some(e) { e.union(own) } else { own }) }
+            player.go_on(0.1)
+        }
+    }
+    let e = extent ?? fail Unread { message: "her clips draw nothing" }
+    e.inflate(e.width() * 0.04, e.height() * 0.04)
+}
+
+/// How the pet `files` describes is after playing `clips` in turn, each with its frames of a sixtieth of a second, for a comparison
+/// with another player: every frame's triangles are told to `each`.
+pub fn played(files: Files, skeleton: [u8], atlas: str, clips: Vec<(str, u64)>, look: geom.Point, each: Draws -> ()) fails { Unread } {
+    let rig = Rig.read(skeleton)?
+    let own = Atlas.read(atlas, rig)?
+    let (pose, player, draws) = (Pose.of(rig), Player { mix: 0.1 }, Draws {})
+    for (name, frames) in clips {
+        let clip = rig.clip(name) ?? fail Unread { message: "the rig has no clip $name" }
+        player.play(0, clip, !files.character.once.contains(name))
+        player.play(1, rig.clip("swap") ?? 0, false)
+        for _ in 0..frames {
+            player.go_on(1.0 / 60.0)
+            let _ = player.pose(rig, mut pose, clip)
+            if rig.bone("look") is .Some(bone) {
+                pose.set[bone].x = look.x.to_f32()
+                pose.set[bone].y = look.y.to_f32()
+            }
+            pose.place(rig, 1000.0, -900.0, -0.23, 0.23)
+            pose.draw(rig, own, mut draws)
+            each(draws)
+        }
+    }
+}

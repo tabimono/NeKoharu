@@ -11,6 +11,10 @@ pub fn main() needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Stdio, s
         imported(args[1], [args[i].clone() for i in 2..args.len()])
         return
     }
+    if args[0] == "pets" {
+        pets_match(args[1], args[2], args[3], args[4])
+        return
+    }
     if args[0] == "sites" {
         if args[1] == "kindle" { kindle_told() } else { sites_dumped(args[1]) }
         return

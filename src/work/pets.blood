@@ -1,0 +1,236 @@
+/// The desktop pet, in a small window of her own that floats over every app. One thread moves, draws, and shows her, apart from the
+/// window's, which the interface keeps busy. What fails here is only told in the log: a pet who can't be downloaded or drawn for now
+/// is no error of the user's.
+namespace work
+
+/// Frames a second while the pet moves across the desktop, and while she stays where she is.
+priv const MOVING: u64 = 60
+priv const STAYING: u64 = 30
+/// How often the screens are read again, in nanoseconds.
+priv const LOOK: u64 = 1_000_000_000
+/// How long a run takes before its end is worth a cheer: a brush stroke's is over at once.
+priv const LONG: u64 = 5_000_000_000
+
+/// What the window tells the pet.
+pub enum Told {
+    /// The pet the user wants out, or none.
+    Keep(pets.PetsConfig)
+    /// What a run did.
+    Run { run: u64, event: Event }
+    Download(runtime.Transfer)
+}
+pub struct Pets { pub told: std.sync.Channel<Told> }
+pub fn Pets.new() -> Pets { Pets { told: std.sync.Channel.unbounded<Told>() } }
+pub fn Pets.close(p: Pets) { p.told.close() }
+pub fn Pets.release(move p: Pets) {
+    let Pets { told } = move p
+    std.sync.Channel.release<Told>(move told)
+}
+
+/// What Koharu does, as the pet follows it.
+priv struct Busy { runs: Vec<Under> = [], downloads: Vec<u64> = [], ended: Option<pets.Reaction> = .None }
+priv struct Under { run: u64, began: u64, stage: Option<pipeline.Stage> = .None, failed: bool = false }
+/// Follows the runs and the downloads; how a run ended is kept in `ended` until the pet shows it.
+priv fn Busy.hear(mut b: Busy, told: Told) needs { std.sys.Clock } {
+    match told {
+        .Keep(_) => {}
+        .Download(t) => {
+            b.downloads.retain { id => id != t.id }
+            if t.state == .Running { b.downloads.push(t.id) }
+        }
+        .Run { run, event } => {
+            let now = std.sys.Clock.now()
+            if event is .Queued(_) { b.runs.push(Under { run, began: now }) }
+            for i in 0..b.runs.len() {
+                if b.runs[i].run != run { continue }
+                let own = b.runs[i].clone()
+                match event {
+                    .Queued(_) | .Finished { .. } => {}
+                    .Started { stage, .. } => b.runs[i].stage = .Some(stage)
+                    .Failed { .. } => b.runs[i].failed = true
+                    .Broke { .. } => b.ended = .Some(.Failed)
+                    .Done => if own.failed { b.ended = .Some(.Failed) } else if now - own.began >= LONG { b.ended = .Some(.Done) }
+                    .Stopped => {}
+                }
+                if event is .Done | .Broke { .. } | .Stopped { let _ = b.runs.try_remove(i) }
+                break
+            }
+        }
+    }
+}
+/// What Koharu is busy with: the newest run's stage, or else a download.
+priv fn Busy.mood(b: Busy) -> pets.Mood {
+    let newest: Option<pipeline.Stage> = .None
+    for r in b.runs { if r.stage is .Some(s) { newest = .Some(s) } }
+    match newest { .Some(.Inpaint) => .Cleaning, .Some(_) => .Translating, .None => if b.downloads.len() > 0 { .Waiting } else { .Free } }
+}
+
+/// Keeps the pet until the window is done with her. `wake` has the window hear what the lanes told.
+pub fn Pets.run(p: Pets, lanes: Lanes, wake: () -> ()) needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let busy = Busy {}
+    let wanted: Option<pets.PetsConfig> = .None
+    loop {
+        if wanted is .Some(own) && own.enabled {
+            let config = own.clone()
+            wanted = try { p.out(lanes, config, mut busy, wake)? } catch {
+                native.Failed { message, .. } => p.missing(message)
+                pets.Unread { message } => p.missing(message)
+                std.sys.IoError { .. } => p.missing("a file of hers doesn't read")
+                std.Malformed { .. } => p.missing("a file of hers isn't text")
+            }
+            continue
+        }
+        // Nothing runs while no pet is out.
+        let told = p.told.recv() ?? return
+        busy.hear(told)
+        busy.ended = .None
+        if told is .Keep(own) { wanted = .Some(own.clone()) }
+    }
+}
+priv fn Pets.missing(p: Pets, why: str) -> Option<pets.PetsConfig> needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("the pet didn't come out: $why")
+    .None
+}
+
+/// What she's drawn with: the pages of her atlas, each halved so many times, and the picture on its way, whose places these are.
+priv struct Easel { gpu: native.Gpu, painter: native.Painter, pages: Vec<native.Texture> = [], halved: u32 = 0, coming: Option<(geom.Rect, geom.Rect)> = .None }
+priv fn Easel.open(folder: str, pet: pets.Pet) -> Easel needs { native.C, std.sys.Fs } fails { native.Failed } {
+    let gpu = native.Gpu.open(0) ?? fail native.Failed { code: 0, message: "there's no GPU to draw her on" }
+    let e = Easel { gpu, painter: gpu.painter() }
+    try { e.load(folder, pet)? } catch { err => {
+        e.close()
+        fail err
+    } }
+    e
+}
+priv fn Easel.close(mut e: Easel) needs { native.C } {
+    for t in e.pages { t.drop() }
+    e.pages.clear()
+    e.painter.close()
+    e.gpu.close()
+}
+/// How many times the pages halve and still hold a pixel for each of the screen's, so a small pet takes little memory and samples
+/// no finer than bilinear filtering covers.
+priv fn halvings(pet: pets.Pet) -> u32 {
+    let (times, ratio): (u32, f64) = (0, pet.atlas.scale / pet.scale)
+    while ratio >= 2.0 && times < 4 {
+        times += 1
+        ratio /= 2.0
+    }
+    times
+}
+priv fn Easel.load(mut e: Easel, folder: str, pet: pets.Pet) needs { native.C, std.sys.Fs } fails { native.Failed } {
+    for t in e.pages { t.drop() }
+    e.pages.clear()
+    e.halved = halvings(pet)
+    for own in pet.atlas.pages {
+        let (w, h, data) = try { page.decoded(std.sys.Fs.read("$folder/${own.name}")?)? } catch { _ => fail native.Failed { code: 0, message: "${own.name} doesn't read" } }
+        let (width, height, pixels) = halved(w, h, solid(move data), e.halved)
+        e.pages.push(e.gpu.upload(width, height, pixels))
+    }
+}
+/// Straight-alpha pixels with premultiplied alpha.
+priv fn solid(move data: Vec<u8>) -> Vec<u8> {
+    for i in 0..data.len() / 4 {
+        let a = data[i * 4 + 3].to_u32()
+        if a < 255 { for c in 0..3u64 { data[i * 4 + c] = ((data[i * 4 + c].to_u32() * a + 127) / 255).to_u8() } }
+    }
+    data
+}
+/// Pixels of premultiplied RGBA, `times` halved, each the mean of those it stands for.
+priv fn halved(w: u32, h: u32, move data: Vec<u8>, times: u32) -> (u32, u32, Vec<u8>) {
+    if times == 0 { return (w, h, move data) }
+    let side = (1u32 << times).to_u64()
+    let (width, height, stride) = (std.num.max(1u32, w >> times).to_u64(), std.num.max(1u32, h >> times).to_u64(), w.to_u64() * 4)
+    let out: Vec<u8> = Vec.with_capacity(width * height * 4)
+    let (across, down) = (std.num.min(side, w.to_u64()), std.num.min(side, h.to_u64()))
+    let count = (across * down).to_u32()
+    for y in 0..height { for x in 0..width { for channel in 0..4u64 {
+        let sum: u32 = count / 2
+        for dy in 0..down { for dx in 0..across { sum += data[(y * side + dy) * stride + (x * side + dx) * 4 + channel].to_u32() } }
+        out.push((sum / count).to_u8())
+    } } }
+    (width.to_u32(), height.to_u32(), out)
+}
+/// Starts drawing her as she is now, unless the last picture is still on its way.
+priv fn Easel.paint(mut e: Easel, folder: str, pet: pets.Pet) needs { native.C, std.sys.Fs } fails { native.Failed } {
+    if e.coming is .Some(_) || pet.draws.indices.len() == 0 { return }
+    if halvings(pet) != e.halved { e.load(folder, pet)? }
+    let (frame, covers) = (pet.frame(), pet.covers())
+    let (left, top, w, h) = (covers.x0.to_f32(), covers.y0.to_f32(), frame.width().to_f32(), frame.height().to_f32())
+    let (points, indices) = (std.bytes.Bytes.with_capacity(pet.draws.vertices.len() * 32), std.bytes.Bytes.with_capacity(pet.draws.indices.len() * 4))
+    for v in pet.draws.vertices {
+        let alpha = v.color[3]
+        for n in [(v.x - left) / w * 2.0 - 1.0, 1.0 - (0.0 - v.y - top) / h * 2.0, v.u, v.v, v.color[0] * alpha, v.color[1] * alpha, v.color[2] * alpha, alpha] { points.push_u32_le(n.to_bits()) }
+    }
+    for i in pet.draws.indices { indices.push_u32_le(i) }
+    e.painter.draw((frame.width().to_u32(), frame.height().to_u32()), (covers.width().to_u32(), covers.height().to_u32()), points, indices, [(e.pages[d.page], d.first.to_u32(), d.count.to_u32()) for d in pet.draws.draws])
+    e.coming = .Some((frame, covers))
+}
+
+/// Lets a pet out, and keeps her until the user wants another or none, which it returns; none too once the window is done with her.
+priv fn Pets.out(p: Pets, lanes: Lanes, config: pets.PetsConfig, mut busy: Busy, wake: () -> ()) -> Option<pets.PetsConfig> needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { native.Failed, std.sys.IoError, pets.Unread, std.Malformed } {
+    let store = runtime.Store.at(lanes.store, 6_000_000)
+    let folder = store.pets({ t => {
+        let goes = lanes.moved(t, 0)
+        wake()
+        goes
+    } })?
+    let files = pets.Files.of(std.sys.Fs.read_text("$folder/pet.json")?, config.pet)?
+    let (skeleton, atlas) = (std.sys.Fs.read("$folder/${files.skeleton()}")?, std.sys.Fs.read_text("$folder/${files.atlas()}")?)
+    let own = "$folder/${files.folder()}"
+    let window = native.Floating.open()?
+    defer window.close()
+    let areas = [pets.Area { rect, scale } for (rect, scale) in window.screens()]
+    if areas.len() == 0 { fail native.Failed { code: 0, message: "there's no screen" } }
+    let pet = pets.Pet.new(move files, skeleton, atlas, config.size, areas[0], std.sys.Clock.now())?
+    // Gone after the GPU failed it, until the next look around.
+    let easel: Vec<Easel> = [Easel.open(own, pet)?]
+    let next: Result<Option<pets.PetsConfig>, native.Failed> = try p.keep(config, mut pet, mut areas, mut easel, own, window, mut busy)
+    if easel.len() > 0 { easel[0].close() }
+    next?
+}
+/// Moves and draws her until the user wants another, or none.
+priv fn Pets.keep(p: Pets, config: pets.PetsConfig, mut pet: pets.Pet, mut areas: Vec<pets.Area>, mut easel: Vec<Easel>, own: str, window: native.Floating, mut busy: Busy) -> Option<pets.PetsConfig> needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { native.Failed } {
+    let (last, looked) = (std.sys.Clock.now(), std.sys.Clock.now())
+    loop {
+        while p.told.try_recv().ok() is .Some(told) {
+            busy.hear(told)
+            if told is .Keep(next) {
+                if !next.enabled || next.pet != config.pet { return .Some(next.clone()) }
+                pet.resize(next.size)
+            }
+        }
+        if p.told.is_closed() { return .None }
+        if std.mem.replace(mut busy.ended, .None) is .Some(reaction) { pet.react(reaction) }
+        pet.feel(busy.mood())
+        let now = std.sys.Clock.now()
+        if now - looked > LOOK {
+            looked = now
+            areas = [pets.Area { rect, scale } for (rect, scale) in window.screens()]
+            if easel.len() == 0 { if (try Easel.open(own, pet)) is .Ok(e) { easel.push(move e) } }
+        }
+        // A pause, as while the computer slept, isn't time she lived.
+        let seconds = ((now - last).to_f64() / 1e9).min(0.1)
+        last = now
+        let (pointer, presses) = window.input()?
+        for down in presses { if down && pointer is .Some(at) { pet.press(at) } else { pet.release() } }
+        pet.tick(seconds, pointer, areas)
+        if easel.len() > 0 && (try show(mut easel[0], own, pet, window)) is .Err(_) {
+            std.sys.Stdio.eprintln("the pet wasn't drawn")
+            easel[0].close()
+            easel.clear()
+        }
+        let whole = 1_000_000_000 / if pet.moves() { MOVING } else { STAYING }
+        let spent = std.sys.Clock.now() - now
+        if spent < whole { std.sys.Clock.sleep(std.time.nanos(whole - spent)) }
+    }
+}
+/// Shows the picture the GPU finished, and starts the next one.
+priv fn show(mut e: Easel, folder: str, pet: pets.Pet, window: native.Floating) needs { native.C, std.sys.Fs } fails { native.Failed } {
+    if e.coming is .Some((frame, covers)) && e.painter.take()? is .Some(pixels) {
+        e.coming = .None
+        window.show(frame, geom.Rect { x0: covers.x0 - frame.x0, y0: covers.y0 - frame.y0, x1: covers.x1 - frame.x0, y1: covers.y1 - frame.y0 }, pixels)
+    }
+    e.paint(folder, pet)?
+}

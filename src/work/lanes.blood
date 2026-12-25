@@ -128,6 +128,8 @@ pub fn Lanes.new(store: str, home: str) -> Lanes needs { std.sys.Env } { Lanes {
 priv fn Lanes.way(l: Lanes, lane: Lane) -> view Way { match lane { .Networks => l.networks, .Words => l.words, .Files => l.files, .Pages => l.pages, .Providers => l.providers, .SignIn => l.doors, .Exports => l.exports } }
 pub fn Lanes.order(l: Lanes, lane: Lane, move order: Order) { let _ = l.way(lane).orders.send(move order) }
 pub fn Lanes.answer(l: Lanes, lane: Lane, move answer: Answer) { let _ = l.way(lane).answers.send(move answer) }
+/// Whether the lanes told something since the window last heard them.
+pub fn Lanes.tells(l: Lanes) -> bool { l.news.len() > 0 }
 /// What the lanes told since it was last asked.
 pub fn Lanes.heard(l: Lanes) -> Vec<News> {
     let out: Vec<News> = []

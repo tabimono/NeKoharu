@@ -11,6 +11,15 @@ pub shareable extern service C {
     fn gpu_draw(gpu: i64, slot: u32, w: u32, h: u32, commands: [u8]) -> u32 = "kh_gpu_draw";
     fn gpu_show(gpu: i64, slot: u32, host: u64, external: u64) -> u64 = "kh_gpu_show";
     fn gpu_read(gpu: i64, slot: u32) -> i64 = "kh_gpu_read";
+    fn painter_open(gpu: i64) -> i64 = "kh_painter_open";
+    fn painter_close(painter: i64) -> () = "kh_painter_close";
+    fn painter_draw(painter: i64, w: u32, h: u32, covered_w: u32, covered_h: u32, points: [u8], indices: [u8], draws: [u8]) -> () = "kh_painter_draw";
+    fn painter_take(painter: i64) -> i64 = "kh_painter_take";
+    fn float_open() -> i64 = "kh_float_open";
+    fn float_close(window: i64) -> () = "kh_float_close";
+    fn float_input(window: i64) -> i64 = "kh_float_input";
+    fn float_screens(window: i64) -> i64 = "kh_float_screens";
+    fn float_show(window: i64, x: i32, y: i32, w: u32, h: u32, covered_x: i32, covered_y: i32, covered_w: u32, covered_h: u32, pixels: [u8]) -> () = "kh_float_show";
     fn db_open(path: [u8], create: u8) -> i64 = "kh_db_open";
     fn db_close(db: i64) -> () = "kh_db_close";
     fn db_share(db: i64) -> () = "kh_db_share";
@@ -84,6 +93,10 @@ pub shareable extern service C {
     fn pdf_close(pdf: i64, own: i64) -> () = "kh_pdf_close";
     fn keyring_get() -> i64 = "kh_keyring_get";
     fn keyring_set(text: [u8]) -> i64 = "kh_keyring_set";
+    fn scheme_open() -> i64 = "kh_scheme_open";
+    fn scheme_now(bus: i64) -> i32 = "kh_scheme_now";
+    fn scheme_next(bus: i64, ms: i32) -> i32 = "kh_scheme_next";
+    fn scheme_close(bus: i64) -> () = "kh_scheme_close";
     fn awake() -> i32 = "kh_awake";
     fn awake_end(held: i32) -> () = "kh_awake_end";
     fn browse(url: [u8]) -> () = "kh_browse";

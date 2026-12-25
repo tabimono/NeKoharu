@@ -1,0 +1,55 @@
+/// A desktop pet's picture, and the window of her own that shows it over every app.
+namespace native
+
+/// Draws a pet on a GPU; `close` it.
+@derive(Copy) pub struct Painter { priv handle: i64 }
+pub fn Gpu.painter(g: Gpu) -> Painter needs { C } { Painter { handle: C.painter_open(g.handle) } }
+pub fn Painter.close(p: Painter) needs { C } { C.painter_close(p.handle) }
+/// Starts a picture `size` pixels large, of whose top left `covered` is read back, unless the last is still on its way. `points`
+/// and `draws` are as `c/pet.c` reads them.
+pub fn Painter.draw(p: Painter, size: (u32, u32), covered: (u32, u32), points: [u8], indices: [u8], draws: Vec<(Texture, u32, u32)>) needs { C } {
+    let all = std.bytes.Bytes.new()
+    for (texture, first, count) in draws {
+        all.push_u64_le(texture.handle.to_u64())
+        all.push_u32_le(first)
+        all.push_u32_le(count)
+    }
+    C.painter_draw(p.handle, size.0, size.1, covered.0, covered.1, points, indices, all)
+}
+/// The picture last started, in rows of premultiplied BGRA, once the GPU has drawn it.
+pub fn Painter.take(p: Painter) -> Option<Vec<u8>> needs { C } fails { Failed } {
+    let r = taken(C.painter_take(p.handle))?
+    if r.more() { .Some(std.mem.replace(mut r.bytes, [])) } else { .None }
+}
+
+/// A see-through window that floats over the others; `close` it.
+@derive(Copy) pub struct Floating { priv handle: i64 }
+/// One that stays hidden until it shows a picture.
+pub fn Floating.open() -> Floating needs { C } fails { Failed } {
+    let r = taken(C.float_open())?
+    Floating { handle: r.i64() }
+}
+pub fn Floating.close(f: Floating) needs { C } { C.float_close(f.handle) }
+/// Where the pointer is on the desktop, if the system says, and each time its left button went down on the window, or up after that.
+pub fn Floating.input(f: Floating) -> (Option<geom.Point>, Vec<bool>) needs { C } fails { Failed } {
+    let r = taken(C.float_input(f.handle))?
+    let known = r.u8() == 1
+    let at = r.point()
+    let presses: Vec<bool> = []
+    while r.more() { presses.push(r.u8() == 1) }
+    (if known { .Some(at) } else { .None }, presses)
+}
+/// The work area of each screen, the main one first, and its physical pixels to a logical one.
+pub fn Floating.screens(f: Floating) -> Vec<(geom.Rect, f64)> needs { C } {
+    let r = (try taken(C.float_screens(f.handle))).ok() ?? return []
+    let out: Vec<(geom.Rect, f64)> = []
+    while r.more() {
+        let (at, size) = (r.point(), r.point())
+        out.push((geom.Rect.sized(at.x, at.y, size.x, size.y), r.f32().to_f64()))
+    }
+    out
+}
+/// Shows a picture in `frame`, of which `covered`, from its top left, has the `pixels`, and the rest is clear.
+pub fn Floating.show(f: Floating, frame: geom.Rect, covered: geom.Rect, pixels: [u8]) needs { C } {
+    C.float_show(f.handle, frame.x0.to_i32(), frame.y0.to_i32(), frame.width().to_u32(), frame.height().to_u32(), covered.x0.to_i32(), covered.y0.to_i32(), covered.width().to_u32(), covered.height().to_u32(), pixels)
+}

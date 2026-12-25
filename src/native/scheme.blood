@@ -1,0 +1,14 @@
+namespace native
+
+/// Tells `each` whether the desktop prefers dark, at first and when that changes, until `over` or the bus is gone. Never, when
+/// nothing on it says.
+pub fn schemes(over: () -> bool, each: bool -> ()) needs { C } {
+    let bus = C.scheme_open()
+    if bus == 0 { return }
+    let now = C.scheme_now(bus)
+    while now != -2 && !over() {
+        if now >= 0 { each(now == 1) }
+        now = C.scheme_next(bus, 500)
+    }
+    C.scheme_close(bus)
+}

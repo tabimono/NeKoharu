@@ -138,7 +138,7 @@ fn State.typesetting(s: State, mut v: ui.View<Msg>) needs { native.C } {
         v.row("script", ui.Box { w: .Fill, h: .Fixed { pt: 60.0 }, align: .Center, gap: 12.0 }) { mut v =>
             v.text("name", s.words.t("settings.typesetting.script"), ink(mut v, t.fg, medium(12.0)))
             v.col("box", ui.Box { w: .Fixed { pt: 192.0 }, h: .Hug }) { mut v =>
-                s.opener(mut v, .Script, s.words.t("settings.typesetting.script"), false) { mut v =>
+                s.opener(mut v, .Script, s.words.t("settings.typesetting.script"), false, false) { mut v =>
                     for (code, mark) in SCRIPTS { if code == s.script { s.sample(mut v, mark) } }
                     v.text_box("value", s.words.script(s.script), .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.fg, font(12.0)))
                 }
@@ -167,14 +167,14 @@ priv fn State.style_row(s: State, mut v: ui.View<Msg>, kernel: scene.Kernel, rul
         v.text_box("name", name, .Fixed { pt: 144.0 }, .Fixed { pt: 15.0 }, ink(mut v, t.fg, font(12.0)))
         let wide = widths(v.vp()).0 - 42.0 - 144.0 - 112.0 - 32.0 - 36.0
         v.col("font", ui.Box { w: .Fixed { pt: wide }, h: .Hug }) { mut v =>
-            s.opener(mut v, .Font(kernel), s.words.with("styles.font", "name", name), true) { mut v =>
+            s.opener(mut v, .Font(kernel), s.words.with("styles.font", "name", name), true, s.listing) { mut v =>
                 if own.family is .Some(family) { s.font_look(mut v, family, 14.0, wide - 40.0) } else {
                     v.text_box("value", if base { s.words.t("fontPicker.choose") } else { s.fallback() }, .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.muted, font(12.0)))
                 }
             }
         }
         v.col("weight", ui.Box { w: .Fixed { pt: 112.0 }, h: .Hug }) { mut v =>
-            s.opener(mut v, .Weight(kernel), s.words.with("styles.weight", "name", name), true) { mut v =>
+            s.opener(mut v, .Weight(kernel), s.words.with("styles.weight", "name", name), true, s.listing) { mut v =>
                 let plain = own.weight is .None && !base
                 v.text_box("value", if plain { s.words.t("styles.defaultWeight") } else { "${own.weight ?? 400}" }, .Fill, .Fixed { pt: 15.0 }, ink(mut v, if plain { t.muted } else { t.fg }, font(12.0)))
             }

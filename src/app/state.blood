@@ -121,6 +121,7 @@ enum Msg {
     Gallery(GalleryMsg)
     Reader(ReadMsg)
     Help(HelpMsg)
+    Pet(pets.PetsConfig)
     /// The gallery's threads told something.
     Browsed
     /// What's searched for among the projects.
@@ -345,6 +346,11 @@ struct State {
     /// The agent's settings, and as the file has them.
     speaks: AgentConfig = AgentConfig {}
     spoken: AgentConfig = AgentConfig {}
+    /// The desktop pet's settings, and as the file has them, what she's told next, and how much of what the runs told she was.
+    pet: pets.PetsConfig = pets.PetsConfig {}
+    kept_pet: pets.PetsConfig = pets.PetsConfig {}
+    tells: Vec<work.Told> = []
+    told_pet: u64 = 0
     /// The providers and whether each is connected, and the models of those that are.
     vendors: Vec<(str, bool)> = []
     offered: Vec<work.Offered> = []
@@ -583,7 +589,7 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
             s.await_of(lanes, .Hardware, 1)
         }
         other => {
-            let own = other is .Settings(_) || other is .Drop(_) || other is .Light(_) || other is .Look(_) || other is .Script(_) || other is .Style { .. } || other is .Restore(_) || other is .Restored || other is .Favorite(_) || other is .OnlyFavorites || other is .Record(_) || other is .Assign { .. } || other is .MoveKey(_) || other is .ResetKeys || other is .Language(_) || other is .Around(_) || other is .Pipeline(_) || other is .Advanced || other is .Number { .. } || other is .Step { .. } || other is .Keep(_) || other is .Area { .. }
+            let own = other is .Settings(_) || other is .Pet(_) || other is .Drop(_) || other is .Light(_) || other is .Look(_) || other is .Script(_) || other is .Style { .. } || other is .Restore(_) || other is .Restored || other is .Favorite(_) || other is .OnlyFavorites || other is .Record(_) || other is .Assign { .. } || other is .MoveKey(_) || other is .ResetKeys || other is .Language(_) || other is .Around(_) || other is .Pipeline(_) || other is .Advanced || other is .Number { .. } || other is .Step { .. } || other is .Keep(_) || other is .Area { .. }
             let provider = other is .Type(_) || other is .Commit || other is .Forget(_) || other is .SignIn(_) || other is .SignOut(_) || other is .StopSignIn || other is .Browse(_)
             let tool = other is .Tip(_) || other is .Card(_) || other is .Tint { .. } || other is .Hex(_) || other is .Sample || other is .Bare || other is .Slide { .. } || other is .Contiguous || other is .Antialias || other is .Aligned || other is .Resize(_) || other is .Noticed(_)
             if tool { s.on_tools(move other, mut c) } else if own { s.on_settings(lanes, move other, mut c)? } else if provider { s.on_providers(lanes, move other, mut c) } else { s.on_canvas(lanes, move other, mut c)? }

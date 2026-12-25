@@ -2,7 +2,7 @@
 namespace app
 
 /// What's picked in a list opened from a setting.
-@derive(Copy, Eq) enum Pick { Language, Around, Detector, Recognizer, Inpainter, Fill, Translator, Voice, Reasoning, Thinking, Target, Script, Font(scene.Kernel), Weight(scene.Kernel), Kernel, Family, Heft, Preset(Measure), Stand, Dots, Image }
+@derive(Copy, Eq) enum Pick { Language, Around, Detector, Recognizer, Inpainter, Fill, Translator, Voice, Reasoning, Thinking, Target, Script, Font(scene.Kernel), Weight(scene.Kernel), Kernel, Family, Heft, Preset(Measure), Stand, Dots, Image, Pet }
 /// Whether its list is a bar's, which drops under what opens it.
 fn Pick.on_bar(p: Pick) -> bool { p is .Fill || p is .Kernel || p is .Heft || p is .Preset(_) || p is .Stand || p is .Dots || p is .Thinking }
 
@@ -81,6 +81,7 @@ priv fn State.rows_of(s: State, what: Pick) -> Vec<Row> needs { native.C } {
     let p = s.pipeline.clone()
     match what {
         .Language => [Row { msg: .Some(.Language(tag.clone())), label: name.clone(), picked: tag == s.words.tag } for (tag, name) in s.words.names]
+        .Pet => [Row { msg: .Some(.Pet(pets.PetsConfig { pet: id, ..s.pet })), label: s.words.t(pet_key(id)), picked: id == s.pet.pet } for id in PETS]
         .Around => [Row { msg: .Some(.Around(a)), label: s.words.t("settings.canvas.colors.${a.name()}"), picked: a == s.chosen.around } for a in AROUND]
         .Detector => [Row { msg: .Some(.Pipeline(p.clone())), label: p.detector.model.name(), picked: true }]
         .Recognizer => [Row { msg: .Some(.Pipeline(pipeline.PipelineConfig { recognizer: pipeline.RecognizerConfig { model: r }, ..p.clone() })), label: r.name(), picked: r == p.recognizer.model } for r in RECOGNIZERS]

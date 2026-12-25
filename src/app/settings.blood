@@ -55,6 +55,12 @@ fn State.on_settings(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.C
             if p is .Some(_) { s.opened(mut c) }
         }
         .Light(i) => s.light(i)
+        .Pet(next) => {
+            s.picking = .None
+            s.pet = move next
+            s.tells.push(.Keep(s.pet.clone()))
+            s.edited(mut c)
+        }
         .Look(look) => {
             s.chosen.look = look
             s.dress()
@@ -227,19 +233,18 @@ fn State.setting(s: State, mut v: ui.View<Msg>, key: str, about: str, first: boo
 /// A box that opens the list of what a setting can be.
 fn State.choice_box(s: State, mut v: ui.View<Msg>, what: Pick, label: str, value: str, badge: str) {
     let t = s.theme
-    s.opener(mut v, what, label, false) { mut v =>
+    s.opener(mut v, what, label, false, false) { mut v =>
         if badge != "" {
             v.row("badge", ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 9.0, border_w: 1.0, border: .Some(t.border) }) }) { mut v => v.text("name", badge, ink(mut v, t.fg, medium(9.0))) }
         }
         v.text_box("value", value, .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.fg, font(if badge == "" { 12.0 } else { 11.0 })))
     }
 }
-/// The box itself, which holds what `body` draws. A quiet one draws no more than that until it's pointed at, for a list of them,
-/// and not to be opened while its fonts are still listed.
+/// The box itself, which holds what `body` draws. A quiet one draws no more than that until it's pointed at, for a list of them.
+/// A `still` one doesn't open.
 @inline
-fn State.opener(s: State, mut v: ui.View<Msg>, what: Pick, label: str, quiet: bool, body: |mut ui.View<Msg>| -> ()) {
+fn State.opener(s: State, mut v: ui.View<Msg>, what: Pick, label: str, quiet: bool, still: bool, body: |mut ui.View<Msg>| -> ()) {
     let t = s.theme
-    let still = quiet && s.listing
     let look = if quiet { ui.Style { radius: 8.0, hover_bg: if still { .None } else { .Some(t.hover()) } } } else {
         ui.Style { radius: 8.0, border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), bg: .Some(t.field()), hover_bg: .Some(ui.Color.over_srgb(t.field(), t.fg, 0.03)) }
     }
@@ -292,6 +297,45 @@ priv fn State.appearance(s: State, mut v: ui.View<Msg>) {
             let name = ""
             for (tag, own) in s.words.names { if tag == s.words.tag { name = own.clone() } }
             s.choice_box(mut v, .Language, s.words.t("settings.appearance.language"), name, "")
+        }
+    }
+    s.pet_rows(mut v)
+}
+const PETS: [pets.PetId; 2] = [pets.PetId.Koharu, pets.PetId.DeepSeek]
+fn pet_key(id: pets.PetId) -> str { "settings.appearance.pets.${match id { .Koharu => "koharu", .DeepSeek => "deepseek" }}" }
+/// How tall she can stand, and by how much the slider goes.
+priv const TALL: (f64, f64, f64) = (120.0, 400.0, 10.0)
+/// Her settings with the size's slider at `ratio`, which does nothing while she's away.
+priv fn sized(p: pets.PetsConfig, ratio: f32) -> pets.PetsConfig {
+    if !p.enabled { return p.clone() }
+    pets.PetsConfig { size: (TALL.0 + (ratio.to_f64() * (TALL.1 - TALL.0) / TALL.2).round() * TALL.2).to_u32(), ..p.clone() }
+}
+/// The slider of how tall she stands.
+priv fn State.sizer(s: State, mut v: ui.View<Msg>, wide: f32, dim: f32) {
+    let ratio = ((s.pet.size.to_f64() - TALL.0) / (TALL.1 - TALL.0)).max(0.0).min(1.0).to_f32()
+    v.row("own", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0, style: v.style(ui.Style { opacity: dim }) }) { mut v =>
+        slide(mut v, s.theme, s.words.t("settings.appearance.pets.size"), ratio, wide) { to => .Pet(sized(s.pet, to)) }
+        v.text_box("number", "${s.pet.size}", .Fixed { pt: 24.0 }, .Hug, v.style(ui.Style { color: .Some(s.theme.fg), font: font(11.0), text_align: .Some(.Right) }))
+    }
+}
+/// The list of who can come.
+priv fn State.character(s: State, mut v: ui.View<Msg>, dim: f32) {
+    v.row("own", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { opacity: dim }) }) { mut v =>
+        s.opener(mut v, .Pet, s.words.t("settings.appearance.pets.character"), false, !s.pet.enabled) { mut v => v.text_box("value", s.words.t(pet_key(s.pet.pet)), .Fill, .Fixed { pt: 15.0 }, ink(mut v, s.theme.fg, font(12.0))) }
+    }
+}
+/// The pet on the desktop: whether she's out, which one, and how tall she stands.
+priv fn State.pet_rows(s: State, mut v: ui.View<Msg>) {
+    let p = s.pet.clone()
+    let right = widths(v.vp()).1
+    let dim = if p.enabled { 1.0f32 } else { 0.5f32 }
+    s.section(mut v, "settings.appearance.pets.title", "settings.appearance.pets.description") { mut v =>
+        s.setting(mut v, "settings.appearance.pets.enabled", "", true, false) { mut v => s.flip(mut v, s.words.t("settings.appearance.pets.enabled"), p.enabled, .Pet(pets.PetsConfig { enabled: !p.enabled, ..p.clone() })) }
+        s.setting(mut v, "settings.appearance.pets.character", "", false, false) { mut v =>
+            s.character(mut v, dim)
+        }
+        s.setting(mut v, "settings.appearance.pets.size", "", false, false) { mut v =>
+            s.sizer(mut v, right - 36.0, dim)
         }
     }
 }
