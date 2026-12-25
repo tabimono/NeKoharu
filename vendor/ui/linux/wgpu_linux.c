@@ -2309,24 +2309,13 @@ static MeasureSizedFont *ui_measure_get_sized_locked(const MeasureFaceFile *ff, 
     }
     FT_Face ft_face = NULL;
     if (FT_New_Face(g_measure.ft, ff->path, ff->face_ix, &ft_face) != 0) return NULL;
-    if (FT_Set_Char_Size(ft_face, 0, (FT_F26Dot6)(px_q4 * 16u), 72, 72) != 0) {
-        bool selected = false;
-        if (ft_face->num_fixed_sizes > 0 && ft_face->available_sizes) {
-            int best = 0;
-            double want_px = (double)px_q4 * 0.25;
-            double best_diff = fabs((double)ft_face->available_sizes[0].height - want_px);
-            for (int si = 1; si < ft_face->num_fixed_sizes; si++) {
-                double d = fabs((double)ft_face->available_sizes[si].height - want_px);
-                if (d < best_diff) { best_diff = d; best = si; }
-            }
-            selected = FT_Select_Size(ft_face, best) == 0;
-        }
-        if (!selected) {
-            FT_Done_Face(ft_face);
-            return NULL;
-        }
+    float shrink = 0.0f;
+    hb_font_t *hb = ui_picture_font(ft_face, (float)px_q4 * 0.25f, &shrink);
+    if (!hb && FT_Set_Char_Size(ft_face, 0, (FT_F26Dot6)(px_q4 * 16u), 72, 72) != 0) {
+        FT_Done_Face(ft_face);
+        return NULL;
     }
-    hb_font_t *hb = hb_ft_font_create_referenced(ft_face);
+    if (!hb) hb = hb_ft_font_create_referenced(ft_face);
     if (!hb) {
         FT_Done_Face(ft_face);
         return NULL;

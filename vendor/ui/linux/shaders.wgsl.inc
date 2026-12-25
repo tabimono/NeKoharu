@@ -502,6 +502,17 @@ fn glyph_fs(in: GlyphVOut) -> @location(0) vec4<f32> {
             coverage_scale = coverage_scale * clamp(edge * (64.0 / f32(feather)), 0.0, 1.0);
         }
     }
+    if (pol == 3u) {
+        // A colour picture: four planes side by side, red, green and blue without their alpha, then alpha.
+        if (in.cell.x >= in.size.x || in.cell.y >= in.size.y) { discard; }
+        let plane = vec2<f32>(in.size.x / f32(textureDimensions(atlas).x), 0.0);
+        let a = textureSampleLevel(atlas, atlas_samp, in.uv + 3.0 * plane, 0.0).r * in.color.a * coverage_scale;
+        if (a <= 0.002) { discard; }
+        return a * vec4<f32>(
+            txb_srgb_decode(textureSampleLevel(atlas, atlas_samp, in.uv, 0.0).r),
+            txb_srgb_decode(textureSampleLevel(atlas, atlas_samp, in.uv + plane, 0.0).r),
+            txb_srgb_decode(textureSampleLevel(atlas, atlas_samp, in.uv + 2.0 * plane, 0.0).r), 1.0);
+    }
     var cov = textureSampleLevel(atlas, atlas_samp, in.uv, 0.0).r;
     if (in.frac.x > 0.0 || in.frac.y > 0.0) {
         // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its

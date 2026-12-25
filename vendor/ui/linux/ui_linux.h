@@ -185,10 +185,14 @@ float          ui_text_measure(UiText *t, float scale, const uint8_t *text, uint
 // out[0..4] = ascent, descent (positive), leading, cap height in points.
 bool           ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]);
 
-// A face with a character the run's and the fallback lack, or UI_NO_HELPER, and its file.
+// The file of a face found for a character the run's and the fallback lack.
 #define UI_NO_HELPER UINT32_MAX
-uint32_t       ui_helper_face(uint32_t ch);
 const char    *ui_helper_file(uint32_t helper, int *index);
+
+// The font of a face that holds colour pictures at fixed sizes, set to the one 'px' is drawn from and what that is scaled
+// by; NULL for any other face.
+struct FT_FaceRec_;
+struct hb_font_t *ui_picture_font(struct FT_FaceRec_ *face, float px, float *shrink);
 
 // Shapes a line, each character in the first face that has it: 'font' answers face 0 (the run's), 1 (the fallback, or
 // NULL) and 2 + a helper, and 'put' takes the glyphs of each piece in the order they are drawn.
