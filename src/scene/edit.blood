@@ -87,6 +87,17 @@ pub fn Session.edit(mut s: Session, label: str, move ops: Vec<Op>) -> Vec<Create
     if patch.pages.len() > 0 || patch.tiles.len() > 0 || patch.order is .Some(_) || patch.meta is .Some(_) { step(mut s, label, move patch) }
     d.created
 }
+/// The page `id` as `ops` would leave it, without making it: nothing is written and no step added, for a value to show while it's
+/// still being chosen.
+pub fn Session.preview(s: Session, id: Id, move ops: Vec<Op>) -> Option<Page> needs { native.C, std.sys.Random, std.sys.Clock } fails { Error } {
+    let d = Draft { order: s.project.order.clone(), meta: s.project.meta.clone() }
+    begin(s.db, s.project)?
+    let failed: Option<Error> = .None
+    try { for op in move ops { run_op(s, mut d, move op)? } } catch { e => failed = .Some(e) }
+    let _ = try script(s.db, "ROLLBACK")
+    if failed is .Some(e) { fail e }
+    d.pages.get_cloned(id)
+}
 /// What the draft changes of the project.
 priv fn Draft.patch(d: Draft, s: Session) -> Patch {
     let patch = Patch {}

@@ -8,9 +8,10 @@ fn editor(s: State, mut v: ui.View<Msg>) needs { native.C } {
     let o: view Project = s.open[0]
     v.key(.Hotkey { id: ui.DROPPED }, ui.Mods {}, .Dropped)
     // What's open over the editor keeps the keys.
-    if s.menu is .None && s.choice is .None && s.importing_at is .None && s.actions is .None && s.layer_menu is .None && s.told_menu is .None && s.scope_at is .None && s.card is .None && s.picking is .None && s.doomed_pages.len() == 0 {
+    if s.menu is .None && s.choice is .None && s.importing_at is .None && s.actions is .None && s.layer_menu is .None && s.told_menu is .None && s.scope_at is .None && s.ruby_at is .None && s.shelf_at is .None && s.card is .None && s.picking is .None && s.doomed_pages.len() == 0 {
         for (own, act) in [(Shortcut.Find, Act.Find), (Shortcut.Fit, Act.Fit), (Shortcut.ActualSize, Act.ActualSize), (Shortcut.ZoomIn, Act.ZoomIn), (Shortcut.ZoomOut, Act.ZoomOut), (Shortcut.Rulers, Act.Rulers), (Shortcut.Grid, Act.Grid), (Shortcut.Snap, Act.Snap), (Shortcut.Deselect, Act.Deselect)] { s.bind(mut v, own, .Act(act)) }
         s.bind(mut v, .Layers, .Show(if s.panel is .Layers { .Story } else { .Layers }))
+        if s.area() is .None { s.type_keys(mut v) }
         // What's typed into keeps its keys.
         if o.canvas.typing.len() == 0 && s.area() is .None {
             for (own, act) in [(Shortcut.Undo, Act.Undo), (Shortcut.Redo, Act.Redo), (Shortcut.SelectAll, Act.SelectAll)] { s.bind(mut v, own, .Act(act)) }
@@ -44,6 +45,8 @@ fn editor(s: State, mut v: ui.View<Msg>) needs { native.C } {
     if s.gpu_card { s.gpu_about(mut v) }
     if s.card is .Some((card, at)) { s.card_beside(mut v, card, at) }
     if s.picking is .Some(p) { s.picker(mut v, p) }
+    if s.ruby_at is .Some(at) { s.ruby_card(mut v, at) }
+    if s.shelf_at is .Some(at) { s.shelf(mut v, at) }
     if s.tip is .Some(tip) { s.tip_card(mut v, tip) }
     if s.notice is .Some(text) { s.notice_card(mut v, text) }
     if s.layer_menu is .Some((x, y, can)) { s.layers_menu(mut v, x, y, can) }
@@ -270,6 +273,7 @@ priv fn State.canvas(s: State, mut v: ui.View<Msg>) {
         }
         s.tool_bar(mut v)
         s.fill_bar(mut v)
+        s.type_bar(mut v)
         if s.history is .Some((at, from)) { s.history_window(mut v, at, from) }
         s.activity_card(mut v)
     }

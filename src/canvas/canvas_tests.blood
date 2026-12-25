@@ -121,3 +121,28 @@ test "anchors move and go, their neighbours joined, down to three" {
     assert less.anchors() == [geom.Point { x: 10.0, y: 10.0 }, geom.Point { x: 110.0, y: 60.0 }, geom.Point { x: 10.0, y: 60.0 }]
     assert less.removed([0]) is .None
 }
+
+test "typed characters share a style or show none, and a ruby cancelled leaves no step" {
+    provide { native.C } {
+        let lib = page.Library.open()?
+        let t = Typing.start(mut lib, scene.Meta {}, .None, scene.Text { content: scene.RichText.plain("one two") })?
+        t.step(.Forward, .Word, true)?
+        t.style(mut lib, scene.CharStyle { weight: .Some(700) })?
+        assert t.typed().chars.weight == .Some(700) && t.typed().mixed.len() == 0
+        t.preview(mut lib, .Some(scene.CharStyle { size: .Some(60.0) }))?
+        assert t.content.spans[0].attributes.size is .None
+        t.select_all()
+        assert t.typed().chars.weight is .None && t.typed().mixed.contains(.Weight)
+        let steps = t.undone.len()
+        t.annotate(mut lib)?
+        t.set_ruby(mut lib, "r")?
+        t.set_ruby(mut lib, "ru")?
+        assert t.typed().annotating && t.typed().base == .Some(("one two", .Some("ru")))
+        t.annotated(mut lib, false)?
+        assert t.content.ruby().len() == 0 && t.undone.len() == steps
+        t.annotate(mut lib)?
+        t.set_ruby(mut lib, "ru")?
+        t.annotated(mut lib, true)?
+        assert t.content.ruby().len() == 1 && !t.typed().annotating
+    }
+}

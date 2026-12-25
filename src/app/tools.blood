@@ -10,8 +10,8 @@ const TOOLS: [(Shortcut, canvas.Tool, Icon, str); 14] = [
     (Shortcut.Rotate, canvas.Tool.Rotate, Icon.RotateCw, "tools.rotate")
 ]
 
-/// A colour that's picked in a well: the brush's, or the one around the page.
-@derive(Copy, Eq) enum Well { Brush, Around }
+/// A colour that's picked in a well: the brush's, the one around the page, or a text's and its edge's.
+@derive(Copy, Eq) enum Well { Brush, Around, Ink, Edge }
 /// What opens beside a button: a colour's picker, or a tool's options.
 @derive(Copy, Eq) enum Card { Color(Well), Brush, Wand }
 
@@ -59,8 +59,8 @@ fn colored(text: str) -> Option<scene.Rgba> {
 }
 fn shown(c: scene.Rgba) -> ui.Color { ui.Color.from_rgb(((c.r * 255.0).round().to_u32() << 16) | ((c.g * 255.0).round().to_u32() << 8) | (c.b * 255.0).round().to_u32(), 1.0) }
 
-fn State.well(s: State, w: Well) -> scene.Rgba { match w { .Brush => s.chosen.canvas.brush.color, .Around => s.chosen.custom } }
-priv fn State.dye(mut s: State, w: Well, c: scene.Rgba) { match w { .Brush => s.chosen.canvas.brush.color = c, .Around => s.chosen.custom = c } }
+fn State.well(s: State, w: Well) -> scene.Rgba { match w { .Brush => s.chosen.canvas.brush.color, .Around => s.chosen.custom, _ => s.type_well(w) ?? scene.Rgba { r: 1.0, g: 1.0, b: 1.0 } } }
+priv fn State.dye(mut s: State, w: Well, c: scene.Rgba) { match w { .Brush => s.chosen.canvas.brush.color = c, .Around => s.chosen.custom = c, _ => s.dyed = .Some((w, .Some(c))) } }
 /// Puts a colour at the front of the last eight chosen, as Clip Studio Paint's Color History palette keeps them.
 priv fn State.remember(mut s: State, c: scene.Rgba) {
     let own = hex(c)
@@ -70,10 +70,12 @@ priv fn State.remember(mut s: State, c: scene.Rgba) {
 }
 /// A colour joins the last ones when its picker closes on it, so the drags and the keystrokes that led there don't fill them.
 priv fn State.close_card(mut s: State) {
-    if s.card is .Some((.Color(w), _)) && s.well(w) != s.opened { s.remember(s.well(w)) }
+    if s.card is .Some((.Color(w), _)) && !(s.type_bare(w)) && s.well(w) != s.opened { s.remember(s.well(w)) }
     s.card = .None
     s.hex = .None
 }
+/// Whether `w` is an edge's and there's none.
+priv fn State.type_bare(s: State, w: Well) -> bool { w is .Edge && s.type_well(w) is .None }
 /// A colour the canvas gave: the well that asked for it takes it and gives back the tool, or the brush does.
 fn State.picked(mut s: State, c: scene.Rgba) {
     s.remember(c)
@@ -117,6 +119,7 @@ fn State.on_tools(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) {
                 s.dye(w, own)
             }
         }
+        .Bare => s.dyed = .Some((.Edge, .None))
         .Sample => if s.card is .Some((.Color(w), _)) {
             s.close_card()
             s.sampling = .Some((w, s.chosen.canvas.tool))
@@ -219,7 +222,7 @@ priv fn State.sized(s: State, mut v: ui.View<Msg>, card: Card, number: str, labe
     s.opens(mut v, card, label, tip)
 }
 /// A press on the node just drawn, or Enter on it, opens `card` beside it.
-priv fn State.opens(s: State, mut v: ui.View<Msg>, card: Card, label: str, name: str) {
+fn State.opens(s: State, mut v: ui.View<Msg>, card: Card, label: str, name: str) {
     v.on_input { move e =>
         match e.kind {
             .Down { button, .. } if button is .Left => .Send(.Card(.Some((card, e.rect))))
@@ -251,7 +254,7 @@ const HUES: f32 = 24.0
 /// What's open beside a button.
 fn State.card_beside(s: State, mut v: ui.View<Msg>, card: Card, at: ui.Rect) {
     let t = s.theme
-    let (wide, high): (f32, f32) = match card { .Color(_) => (240.0, 24.0 + SQUARE.1 + HUES + 44.0 + if s.chosen.colors.len() > 0 { 32.0 } else { 0.0 }), .Brush => (192.0, 78.0), .Wand => (208.0, 130.0) }
+    let (wide, high): (f32, f32) = match card { .Color(_) => (240.0, 24.0 + SQUARE.1 + HUES + 44.0 + if s.chosen.colors.len() > 0 { 32.0 } else { 0.0 } + if card is .Color(.Edge) { 38.0 } else { 0.0 }), .Brush => (192.0, 78.0), .Wand => (208.0, 130.0) }
     let own = if card is .Color(_) { at.y } else { at.y + (at.h - high) / 2.0 }
     let top = own.min(v.vp().h - high - 8.0).max(8.0)
     let left = if at.x + at.w + 8.0 + wide > v.vp().w - 8.0 { at.x - 8.0 - wide } else { at.x + at.w + 8.0 }
@@ -263,7 +266,16 @@ fn State.card_beside(s: State, mut v: ui.View<Msg>, card: Card, at: ui.Rect) {
         v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top } }) { mut v =>
             v.col("card", ui.Box { w: .Fixed { pt: wide }, h: .Hug, gap: 10.0, style: floating(mut v, t, if card is .Color(_) { 12.0 } else { 10.0 }) }) { mut v =>
                 match card {
-                    .Color(_) => s.picker_of(mut v)
+                    .Color(w) => {
+                        s.picker_of(mut v)
+                        if w is .Edge {
+                            v.row("none", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: if s.type_bare(w) { .Some(t.well) } else { .None }, hover_bg: .Some(t.hover()) }) }) { mut v =>
+                                v.on_click(.Bare)
+                                icon(mut v, "icon", .SquareSlash, 14.0, t.muted)
+                                v.text("text", s.words.t("colorPicker.transparent"), ink(mut v, t.fg, medium(12.8)))
+                            }
+                        }
+                    }
                     .Brush => s.measure(mut v, .Brush, "tools.brushSize", ("tools.decreaseBrushSize", "tools.increaseBrushSize"), s.chosen.canvas.brush.diameter, 1.0, s.widest(), 170.0)
                     .Wand => {
                         s.measure(mut v, .Tolerance, "tools.tolerance", ("tools.decreaseTolerance", "tools.increaseTolerance"), s.chosen.canvas.wand.tolerance.to_f64(), 0.0, 255.0, 186.0)

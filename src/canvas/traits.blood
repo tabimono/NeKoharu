@@ -1,0 +1,172 @@
+/// The style of what's selected, as Photoshop's Character panel shows it: the values its characters share, and those they don't;
+/// and the ruby over what's typed, as Clip Studio Paint's Reading setting has it.
+namespace canvas
+
+/// One of the values a character's style holds.
+@derive(Copy, Eq) pub enum Trait { Family, Weight, Italic, Size, Fill, Stroke, StrokeWidth, Orientation, Emphasis, Tracking }
+const TRAITS: [Trait; 10] = [Trait.Family, Trait.Weight, Trait.Italic, Trait.Size, Trait.Fill, Trait.Stroke, Trait.StrokeWidth, Trait.Orientation, Trait.Emphasis, Trait.Tracking]
+/// Its name in the format.
+pub fn Trait.key(t: Trait) -> str { match t { .Family => "family", .Weight => "weight", .Italic => "italic", .Size => "size", .Fill => "fill", .Stroke => "stroke", .StrokeWidth => "stroke_width", .Orientation => "orientation", .Emphasis => "emphasis", .Tracking => "tracking" } }
+
+/// `s` without the values the names in `keys` are of.
+pub fn without(s: scene.CharStyle, keys: Vec<str>) -> scene.CharStyle {
+    let out = s.clone()
+    for t in TRAITS {
+        if !keys.contains(t.key()) { continue }
+        match t {
+            .Family => out.family = .None
+            .Weight => out.weight = .None
+            .Italic => out.italic = .None
+            .Size => out.size = .None
+            .Fill => out.fill = .None
+            .Stroke => out.stroke = .None
+            .StrokeWidth => out.stroke_width = .None
+            .Orientation => out.orientation = .None
+            .Emphasis => out.emphasis = .None
+            .Tracking => out.tracking = .None
+        }
+    }
+    out
+}
+
+/// What `styles`, each a character's whole style, share, and the values they don't, which the shared style leaves empty.
+pub fn shared(styles: Vec<scene.CharStyle>) -> (scene.CharStyle, Vec<Trait>) {
+    if styles.len() == 0 { return (scene.CharStyle {}, []) }
+    let first = styles[0].clone()
+    let mixed: Vec<Trait> = []
+    for s in styles {
+        for t in TRAITS {
+            let same = match t {
+                .Family => s.family == first.family
+                .Weight => s.weight == first.weight
+                .Italic => s.italic == first.italic
+                .Size => s.size == first.size
+                .Fill => s.fill == first.fill
+                .Stroke => s.stroke == first.stroke
+                .StrokeWidth => s.stroke_width == first.stroke_width
+                .Orientation => s.orientation == first.orientation
+                .Emphasis => s.emphasis == first.emphasis
+                .Tracking => s.tracking == first.tracking
+            }
+            if !same && !mixed.contains(t) { mixed.push(t) }
+        }
+    }
+    (without(first, [t.key() for t in mixed]), mixed)
+}
+
+/// What's typed into as the type bar shows it: what the selected characters share, the text's style under their marks, or at a
+/// caret, the next character's; and the characters a ruby goes over, with the ruby they have.
+pub struct Typed { pub chars: scene.CharStyle, pub mixed: Vec<Trait>, pub base: Option<(str, Option<str>)>, pub annotating: bool }
+
+pub fn Typing.typed(t: Typing) -> Typed {
+    let (base, range) = (t.base.style.chars.clone(), t.selected())
+    let styles: Vec<scene.CharStyle> = []
+    if range.is_empty() { styles.push(t.marks_held().over(base)) } else {
+        let at: u64 = 0
+        for span in t.content.spans {
+            if at < range.to && range.from < at + span.insert.len() { styles.push(span.attributes.over(base)) }
+            at += span.insert.len()
+        }
+    }
+    let (chars, mixed) = shared(styles)
+    let over: Option<(str, Option<str>)> = .None
+    if t.ruby_base() is .Some(own) {
+        let ruby: Option<str> = .None
+        for r in t.content.ruby() { if ruby is .None && r.base.from <= own.from && own.to <= r.base.to { ruby = .Some(r.text.clone()) } }
+        over = .Some((t.content.text()[own.from..own.to].clone(), ruby))
+    }
+    Typed { chars, mixed, base: over, annotating: t.annotating is .Some(_) }
+}
+
+/// Styles the selection with `patch`'s values; at a caret, holds them for what's typed next, as Photoshop's Character panel does.
+pub fn Typing.style(mut t: Typing, mut lib: page.Library, patch: scene.CharStyle) needs { native.C } fails { native.Failed } {
+    let range = t.selected()
+    if range.is_empty() {
+        t.held = .Some(patch.over(t.marks_held()))
+        return t.touch()
+    }
+    t.keep(.None)
+    t.content = t.content.marked(range, patch)
+    t.relay(mut lib)?
+}
+/// Shows the selection with `patch`'s values while they're still being chosen, or as it is without any. A caret has no characters
+/// to show them on.
+pub fn Typing.preview(mut t: Typing, mut lib: page.Library, patch: Option<scene.CharStyle>) needs { native.C } fails { native.Failed } {
+    t.trial = if t.selected().is_empty() { .None } else { patch.clone() }
+    t.lay_out(mut lib)?
+    t.version += 1
+}
+
+/// What a ruby goes over: the base its field is open on, the selection but the white space at its ends, or the base of the
+/// character before the caret, or of the first at the start.
+fn Typing.ruby_base(t: Typing) -> Option<scene.Range> {
+    if t.annotating is .Some((base, _)) { return .Some(base) }
+    let range = t.selected()
+    if !range.is_empty() {
+        let own: str = t.content.text()[range.from..range.to].clone()
+        let (from, to) = (range.to - own.trim_start().len(), range.from + own.trim_end().len())
+        return if from < to { .Some(scene.Range { from, to }) } else { .None }
+    }
+    let at = range.from
+    for r in t.content.ruby() { if at <= r.base.to && (r.base.from < at || at == 0 && r.base.from == 0) { return .Some(r.base) } }
+    .None
+}
+/// Opens the ruby field on it, which stays until anything else changes the text or moves the caret.
+pub fn Typing.annotate(mut t: Typing, mut lib: page.Library) needs { native.C } fails { native.Failed } {
+    t.settle()
+    t.relay(mut lib)?
+    if t.ruby_base() is .Some(base) { t.annotating = .Some((base, t.content.clone())) }
+}
+/// Sets its ruby, or takes it off when it's empty.
+pub fn Typing.set_ruby(mut t: Typing, mut lib: page.Library, ruby: str) needs { native.C } fails { native.Failed } {
+    let .Some((base, opened)) = t.annotating.clone() else { return }
+    // The field's first ruby keeps the text it opened on for Undo; each is set in that anew, since a half-typed one that matches
+    // its neighbour's would join the two bases.
+    if t.content == opened { t.keep(.None) }
+    t.content = opened.annotated(base, if ruby == "" { .None } else { .Some(ruby.clone()) })
+    t.relay(mut lib)?
+    t.annotating = .Some((base, opened))
+}
+/// Closes the field, keeping the ruby, or putting back the text as it opened on it, which leaves no step.
+pub fn Typing.annotated(mut t: Typing, mut lib: page.Library, keep: bool) needs { native.C } fails { native.Failed } {
+    let .Some((_, opened)) = std.mem.replace(mut t.annotating, .None) else { return }
+    if keep { return t.touch() }
+    if t.undone.len() > 0 && t.undone[t.undone.len() - 1].content == opened { let _ = t.undone.try_pop() }
+    t.content = opened
+    t.relay(mut lib)?
+}
+
+/// Where the selection lies on the page, for the app's own bars to go beside: its layers as they're laid out, and the handles drawn
+/// on them as far as a pointer reaches them; while typing, the text as typed, with a box's frame and the handles on it.
+pub fn Canvas.selection_bounds(c: Canvas) -> Option<geom.Rect> {
+    if c.typing.len() > 0 {
+        let t: view Typing = c.typing[0]
+        let own = t.base.transform.map_rect(t.lettering.layout.frame.union(t.lettering.layout.bounds))
+        if t.control() is .Some(on) { return .Some(if own is .Some(b) { c.reached(on).union(b) } else { c.reached(on) }) }
+        return own
+    }
+    let out: Option<geom.Rect> = .None
+    for on in c.controls { if c.selection.contains(on.layer) { out = .Some(if out is .Some(all) { all.union(c.reached(on)) } else { c.reached(on) }) } }
+    out
+}
+priv fn Canvas.reached(c: Canvas, on: Control) -> geom.Rect {
+    let (reach, out) = (c.view.length(REACH), on.bounds)
+    for h in on.handles() {
+        let at = on.handle_point(h, c.view)
+        out = out.union(geom.Rect { x0: at.x - reach, y0: at.y - reach, x1: at.x + reach, y1: at.y + reach })
+    }
+    out
+}
+/// The scale fitting draws the text being typed at, or the selected texts when they share one; 1 at its set size.
+pub fn Canvas.fit_scale(c: Canvas, r: page.Renderer) -> Option<f64> {
+    if c.typing.len() > 0 { return .Some(c.typing[0].lettering.layout.scale.to_f64()) }
+    if c.frame.len() == 0 { return .None }
+    let out: Option<f64> = .None
+    for id in c.selection {
+        let .Some(own) = r.extent(c.frame[0], id) else { continue }
+        let .Some(scale) = own.scale else { continue }
+        if out is .Some(was) && was != scale.to_f64() { return .None }
+        out = .Some(scale.to_f64())
+    }
+    out
+}

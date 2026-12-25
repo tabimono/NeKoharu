@@ -1,10 +1,26 @@
 /// Lucide's icons (ISC licence), as SVG path data on a 24×24 grid.
 namespace app
 
-@derive(Copy, Eq) enum Icon { Layers, BookOpenText, History, LockOpen, CaseSensitive, WholeWord, ArrowUp, ArrowDown, Languages, Healing, LayerMask, Lasso, WandSparkles, Pipette, Stamp, Link, Minus, Pin, GripVertical, Remove, Info, SplinePointer, Keyboard, Folder, FolderPlus, Plus, Trash2, MousePointer2, Type, Hand, Eye, EyeOff, Lock, Image, Shapes, PanelsTopLeft, MessageCircle, ScanText, Brush, SquareDashed, X, Bot, Sparkles, Play, Square, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Check, Settings, RotateCw, Search, Download, CircleAlert, FilePlus2, FolderOpen, MoreHorizontal, ArrowLeft, Palette, Pencil, Cpu, Sun, Moon, Monitor, KeyRound, Eraser, Gpu, Star, Italic, TriangleAlert, LoaderCircle }
+@derive(Copy, Eq) enum Icon { AlignLeft, AlignCenter, AlignRight, LargeSmall, Bold, ChevronsLeftRight, Pilcrow, RefreshCw, RemoveFormatting, TypeOutline, UnfoldHorizontal, UnfoldVertical, Bookmark, SquareSlash, Columns, Ruby, Layers, BookOpenText, History, LockOpen, CaseSensitive, WholeWord, ArrowUp, ArrowDown, Languages, Healing, LayerMask, Lasso, WandSparkles, Pipette, Stamp, Link, Minus, Pin, GripVertical, Remove, Info, SplinePointer, Keyboard, Folder, FolderPlus, Plus, Trash2, MousePointer2, Type, Hand, Eye, EyeOff, Lock, Image, Shapes, PanelsTopLeft, MessageCircle, ScanText, Brush, SquareDashed, X, Bot, Sparkles, Play, Square, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Check, Settings, RotateCw, Search, Download, CircleAlert, FilePlus2, FolderOpen, MoreHorizontal, ArrowLeft, Palette, Pencil, Cpu, Sun, Moon, Monitor, KeyRound, Eraser, Gpu, Star, Italic, TriangleAlert, LoaderCircle }
 
 fn Icon.path(i: Icon) -> str {
     match i {
+        .AlignLeft => "M21 5H3 M15 12H3 M17 19H3"
+        .AlignCenter => "M21 5H3 M17 12H7 M19 19H5"
+        .AlignRight => "M21 5H3 M21 12H9 M21 19H7"
+        .LargeSmall => "M15 16l2.536-7.328a1.02 1.02 1 0 1 1.928 0L22 16 M15.697 14h5.606 M2 16l4.039-9.69a.5.5 0 0 1 .923 0L11 16 M3.304 13h6.392"
+        .Bold => "M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"
+        .ChevronsLeftRight => "M9 7l-5 5 5 5 M15 7l5 5-5 5"
+        .Pilcrow => "M13 4v16 M17 4v16 M19 4H9.5a4.5 4.5 0 0 0 0 9H13"
+        .RefreshCw => "M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8 M21 3v5h-5 M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16 M8 16H3v5"
+        .RemoveFormatting => "M4 7V4h16v3 M5 20h6 M13 4 8 20 M15 15l5 5 M20 15l-5 5"
+        .TypeOutline => "M14 16.5a.5.5 0 0 0 .5.5h.5a2 2 0 0 1 0 4H9a2 2 0 0 1 0-4h.5a.5.5 0 0 0 .5-.5v-9a.5.5 0 0 0-.5-.5h-3a.5.5 0 0 0-.5.5V8a2 2 0 0 1-4 0V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v3a2 2 0 0 1-4 0v-.5a.5.5 0 0 0-.5-.5h-3a.5.5 0 0 0-.5.5Z"
+        .UnfoldHorizontal => "M12 10V8 M12 16v-2 M12 22v-2 M12 4V2 M19 15l3-3-3-3 M22 12h-6 M5 15l-3-3 3-3 M8 12H2"
+        .UnfoldVertical => "M10 12H8 M12 16v6 M12 2v6 M16 12h-2 M22 12h-2 M4 12H2 M9 19l3 3 3-3 M9 5l3-3 3 3"
+        .Bookmark => "M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z"
+        .SquareSlash => "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2z M9 15L15 9"
+        .Columns => "M18 4v16 M12 4v11 M6 4v7"
+        .Ruby => "M6 3h.01 M12 3h.01 M18 3h.01 M12 8v3 M5 11h14 M8 11c1.5 5 5 8 10 10 M16 11c-1.5 5-5 8-10 10"
         .Layers => "M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12 M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"
         .BookOpenText => "M12 5v16 M16 13h2 M16 9h2 M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z M6 13h2 M6 9h2"
         .History => "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5 M12 7v5l4 2"

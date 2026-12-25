@@ -1,0 +1,962 @@
+/// The selected texts' type settings in a bar beside them on the canvas, as Photoshop's Contextual Task Bar shows a selection's: the
+/// style they draw with, their direction, and their box's fit. As Photoshop's Character panel, while the canvas types, a character
+/// setting styles the selected characters, or the next ones typed at a caret; otherwise every character of every text and block
+/// selected. A value the characters don't share shows empty.
+namespace app
+
+/// A style's values to set, each by its name in the format, in JSON, `null` clearing it: the characters', and the text's own.
+@derive(Eq, Default) struct Restyle { chars: Vec<(str, str)> = [], text: Vec<(str, str)> = [] }
+/// A look saved from a text under a name of its own, holding only the values it sets. Applying it copies them.
+@derive(Eq, std.Json) struct Saved { name: str, chars: Vec<str>, text: Vec<str> }
+/// Its values are kept as a name and then what it's set to, in turn.
+priv fn Saved.of(name: str, style: Restyle) -> Saved { Saved { name: name.clone(), chars: flat_pairs(style.chars), text: flat_pairs(style.text) } }
+priv fn Saved.style(s: Saved) -> Restyle { Restyle { chars: paired(s.chars), text: paired(s.text) } }
+priv fn flat_pairs(all: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = []
+    for (k, v) in all {
+        out.push(k.clone())
+        out.push(v.clone())
+    }
+    out
+}
+priv fn paired(all: Vec<str>) -> Vec<(str, str)> { [(all[2 * i].clone(), all[2 * i + 1].clone()) for i in 0..all.len() / 2] }
+
+/// The numbers the bar has a field for: the size, leading in percent of it, tracking in thousandths of an em, and the edge's width.
+@derive(Copy, Eq) enum Measure { Size, Leading, Tracking, Edge }
+/// The least each takes, the most, and its step.
+priv fn Measure.range(m: Measure) -> (f64, f64, f64) { match m { .Size => (0.5, 1296.0, 1.0), .Leading => (50.0, 500.0, 1.0), .Tracking => (-1000.0, 10000.0, 1.0), .Edge => (0.5, 32.0, 0.5) } }
+priv fn Measure.presets(m: Measure) -> Vec<f64> {
+    match m {
+        .Size => [8.0, 9.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 36.0, 48.0, 64.0, 72.0, 96.0]
+        .Leading => [80.0, 90.0, 100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 175.0, 200.0]
+        .Tracking => [-100.0, -75.0, -50.0, -25.0, -10.0, 0.0, 10.0, 25.0, 50.0, 75.0, 100.0, 200.0]
+        .Edge => [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 24.0, 32.0]
+    }
+}
+/// Leading's own, which is Photoshop's 120%.
+priv const AUTO_LEADING: f64 = 120.0
+priv const SEMIBOLD: u16 = 600
+
+const ORIENTATIONS: [(scene.Orientation, str); 4] = [(scene.Orientation.Mixed, "mixed"), (scene.Orientation.Upright, "upright"), (scene.Orientation.Sideways, "sideways"), (scene.Orientation.TateChuYoko, "tate_chu_yoko")]
+/// CSS's marks in its order, each filled and then open.
+const EMPHASES: [(scene.Emphasis, str); 11] = [
+    (scene.Emphasis.None, "none"), (scene.Emphasis.Dot, "dot"), (scene.Emphasis.OpenDot, "open_dot"), (scene.Emphasis.Circle, "circle"), (scene.Emphasis.OpenCircle, "open_circle"), (scene.Emphasis.DoubleCircle, "double_circle")
+    (scene.Emphasis.OpenDoubleCircle, "open_double_circle"), (scene.Emphasis.Triangle, "triangle"), (scene.Emphasis.OpenTriangle, "open_triangle"), (scene.Emphasis.Sesame, "sesame"), (scene.Emphasis.OpenSesame, "open_sesame")
+]
+
+/// A text a setting goes to: a text layer's own, or a block's translation, which starts as its source without the words.
+struct Target { id: scene.Id, text: scene.Text, block: bool, locked: bool }
+/// What the bar shows of the selected texts, or of the characters typed over.
+struct Typo {
+    texts: Vec<Target>
+    typing: bool
+    chars: scene.CharStyle
+    mixed: Vec<canvas.Trait>
+    base: Option<(str, Option<str>)>
+    annotating: bool
+    /// Where the bar stands beside, on the page.
+    bounds: geom.Rect
+    family: str
+    weight: u16
+    italic: bool
+    align: scene.Align
+    /// Set by the first text itself, or none for Auto.
+    leading: Option<f64>
+    vertical: bool
+    /// Whether the texts have a frame to fit, whether all are fitted to theirs, and whether only some.
+    fitted: bool
+    auto: bool
+    some_auto: bool
+    /// The scale fitting draws them at, when they share one.
+    scale: Option<f64>
+    /// The kernel they share, whether some of their own values stand over it, and whether the first text's own style does.
+    kernel: Option<scene.Kernel>
+    overridden: bool
+    own: bool
+    /// Every one is locked, so nothing can change.
+    locked: bool
+}
+priv fn Typo.mixes(p: Typo, t: canvas.Trait) -> bool { p.mixed.contains(t) }
+priv fn Typo.bold(p: Typo) -> bool { !p.mixes(.Weight) && p.weight >= SEMIBOLD }
+priv fn Typo.edge(p: Typo) -> Option<scene.Rgba> { if p.chars.stroke is .Some(c) && c.a > 0.0 && (p.chars.stroke_width ?? 0.0) > 0.0 { .Some(c) } else { .None } }
+/// A number as the bar shows it: `None` where the texts don't share one; the number a drag goes on from; and whether it's Auto's.
+priv fn Typo.number(p: Typo, m: Measure) -> (Option<f64>, Option<f64>, bool) {
+    match m {
+        .Size => {
+            let own: Option<f64> = if p.mixes(.Size) || p.some_auto { .None } else { .Some(((p.chars.size ?? 24.0) * 100.0).round() / 100.0) }
+            if !p.auto { return (own, own, false) }
+            let fits: Option<f64> = if own is .Some(x) && p.scale is .Some(k) { .Some((x * k * 10.0).round() / 10.0) } else { .None }
+            (.None, fits, true)
+        }
+        .Leading => if p.leading is .Some(x) { (.Some((x * 100.0).round()), .Some((x * 100.0).round()), false) } else { (.None, .Some(AUTO_LEADING), true) }
+        .Tracking => {
+            let own: Option<f64> = if p.mixes(.Tracking) { .None } else { .Some(p.chars.tracking ?? 0.0) }
+            (own, own, false)
+        }
+        .Edge => {
+            let w = p.chars.stroke_width ?? 0.0
+            let own: Option<f64> = .Some(if w > 0.0 { w } else { 1.5 })
+            (own, own, false)
+        }
+    }
+}
+
+enum TypeMsg {
+    /// Values for the characters, or with only the text's, for the whole texts.
+    Change(Restyle)
+    Kernel(scene.Kernel)
+    /// The kernel's style redefined from the first text's own values, and those values dropped.
+    Update
+    Clear
+    Auto(Measure)
+    Vertical(bool)
+    Set { which: Measure, to: f64 }
+    /// A number typed, and taken: on Enter, or as the field is left.
+    Draft { which: Measure, text: str }
+    Commit
+    /// So many steps on: at once from a key, or once the wheel rests.
+    Nudge { which: Measure, by: f64, wheel: bool }
+    Rest(u64)
+    /// A field's icon dragged.
+    Grab { which: Measure, x: f32 }
+    Pull { x: f32, by: f64 }
+    Let
+    Quit
+    Ruby(ui.Rect)
+    SetRuby(str)
+    /// The ruby field closes, keeping the ruby or not; or takes it off.
+    CloseRuby(bool)
+    NoRuby
+    Shelf(Option<ui.Rect>)
+    Apply(u64)
+    /// A name for the text's look, or for the one at this place, being typed, and taken.
+    Name(Option<(Option<u64>, str)>)
+    Save
+    ShelfMenu(Option<(u64, f32, f32)>)
+    Resave(u64)
+    Unsave(u64)
+}
+
+/// A field's number dragged: where the pointer took the last step, the number it's at, and where it started.
+@derive(Copy) struct Pulled { which: Measure, x: f32, to: f64, start: f64 }
+
+/// What the bar shows now, or none while there's no text to show it for.
+fn State.retype(mut s: State) needs { native.C } fails { native.Failed } {
+    s.typo = []
+    if s.open.len() == 0 || s.renderer.len() == 0 { return }
+    let tool = s.chosen.canvas.tool
+    if !(tool is .Select || tool is .DirectSelect || tool is .Text) { return }
+    let .Some(bounds) = s.open[0].canvas.selection_bounds() else { return }
+    let texts: Vec<Target> = []
+    if s.on_page() is .Some(on) { aimed(on.layers, s.open[0].canvas.selection, false, false, mut texts) }
+    let typing = s.open[0].canvas.typing.len() > 0
+    if texts.len() == 0 && !typing { return }
+    let meta = s.open[0].session.project.meta.clone()
+    let first = if texts.len() > 0 { texts[0].text.clone() } else { scene.Text {} }
+    let face = page.face_of(meta, first)?
+    let (chars, mixed, base, annotating): (scene.CharStyle, Vec<canvas.Trait>, Option<(str, Option<str>)>, bool) = (scene.CharStyle {}, [], .None, false)
+    if typing {
+        let t = s.open[0].canvas.typing[0].typed()
+        chars = t.chars.clone()
+        mixed = t.mixed.clone()
+        base = t.base.clone()
+        annotating = t.annotating
+    } else {
+        let styles: Vec<scene.CharStyle> = []
+        for x in texts {
+            if x.text.content.spans.len() == 0 { styles.push(x.text.style.chars.clone()) }
+            for span in x.text.content.spans { styles.push(span.attributes.over(x.text.style.chars)) }
+        }
+        let (own, others) = canvas.shared(styles)
+        chars = own
+        mixed = others
+    }
+    let fits: Vec<bool> = []
+    for x in texts { match x.text.frame { .Box { fit, .. } => fits.push(fit is .Best), .Path { fit, .. } => fits.push(fit is .Best), .Point => () } }
+    let auto = fits.len() > 0 && !fits.contains(false)
+    let kernel: Option<scene.Kernel> = .None
+    for i in 0..texts.len() {
+        let own = texts[i].text.style.kernel ?? .Antique
+        if i == 0 { kernel = .Some(own) } else if kernel != .Some(own) {
+            kernel = .None
+            break
+        }
+    }
+    let overridden = false
+    for x in texts {
+        overridden = overridden || sets(x.text.style.chars)
+        for span in x.text.content.spans { overridden = overridden || sets(span.attributes) }
+    }
+    s.typo = [Typo {
+        typing, base, annotating, bounds, fitted: fits.len() > 0, auto, some_auto: !auto && fits.contains(true), kernel, overridden, own: sets(first.style.chars)
+        family: if mixed.contains(.Family) { "" } else { (chars.family.clone() ?? face.family.clone() ?? "Arial").clone() }, weight: chars.weight ?? face.weight ?? 400, italic: chars.italic ?? face.italic ?? false
+        align: first.style.align ?? .Start, leading: first.style.line_height, vertical: first.direction is .Vertical
+        scale: s.open[0].canvas.fit_scale(s.renderer[0]), locked: !typing && ![x.locked for x in texts].contains(false), chars, mixed, texts
+    }]
+}
+priv fn sets(c: scene.CharStyle) -> bool { c.family is .Some(_) || c.weight is .Some(_) || c.italic is .Some(_) }
+/// The texts among `picked`, or inside the containers that are.
+priv fn aimed(layers: Vec<scene.Layer>, picked: Vec<scene.Id>, inside: bool, held: bool, mut out: Vec<Target>) {
+    for layer in layers {
+        let (own, locked) = (inside || picked.contains(layer.head.id), held || layer.head.locked)
+        if own {
+            match layer.content {
+                .Text(t) => out.push(Target { id: layer.head.id, text: t.get(), block: false, locked })
+                .Block(b) => out.push(Target { id: layer.head.id, text: b.view().translation.get() ?? b.view().source.blank(), block: true, locked })
+                _ => ()
+            }
+        }
+        let holds = layer.content is .Group || layer.content is .Panel(_) || layer.content is .Balloon(_)
+        aimed(layer.children, picked, own && holds, locked, mut out)
+    }
+}
+
+priv fn json(pairs: Vec<(str, str)>) -> str { "{${std.text.join(["\"$k\":$v" for (k, v) in pairs], ",")}}" }
+priv fn quoted(text: str) -> str { std.json.encode(text) }
+priv fn numeral(x: f64) -> str { std.json.encode(x) }
+priv fn colour(c: scene.Rgba) -> str { std.json.encode(c) }
+/// The style that sets `m`, kept within what its field takes.
+priv fn Typo.measured(p: Typo, m: Measure, value: f64) -> Restyle {
+    let (least, most, _) = m.range()
+    let x = value.max(least).min(most)
+    match m {
+        .Size => Restyle { chars: [("size", numeral(x))] }
+        .Leading => Restyle { text: [("line_height", numeral((x * 10.0).round() / 1000.0))] }
+        .Tracking => Restyle { chars: [("tracking", numeral(x))] }
+        .Edge => Restyle { chars: [("stroke_width", numeral(x)), ("stroke", colour(p.chars.stroke ?? scene.Rgba { r: 1.0, g: 1.0, b: 1.0 }))] }
+    }
+}
+
+/// The ops merging `style` into each text's own that no lock holds. A character value it sets is every character's, as Photoshop
+/// styles a selected type layer, so with `marks` the characters marked with their own drop it. A size it sets is the size the text
+/// draws at, so a frame that shrinks or grows its text stops fitting it.
+priv fn Typo.styled(p: Typo, style: Restyle, marks: bool) -> Vec<scene.Op> {
+    let keys = [k.clone() for (k, _) in style.chars]
+    let out: Vec<scene.Op> = []
+    let whole: Vec<(str, str)> = []
+    if style.chars.len() > 0 { whole.push(("chars", json(style.chars))) }
+    for pair in style.text { whole.push(pair.clone()) }
+    for x in p.texts {
+        if x.locked { continue }
+        out.push(patched(x.id, if x.block { "{\"translation\":{\"style\":${json(whole)}}}" } else { "{\"style\":${json(whole)}}" }))
+        let spans = [scene.Span { insert: span.insert.clone(), attributes: canvas.without(span.attributes, keys), ruby: span.ruby.clone() } for span in x.text.content.spans]
+        if marks && spans != x.text.content.spans { out.push(.SetRichText { layer: x.id.text(), content: scene.RichText { spans } }) }
+    }
+    for (k, v) in style.chars { if k == "size" && v != "null" { for op in p.refitted("none") { out.push(op.clone()) } } }
+    out
+}
+/// The ops setting how each text's box or path fits it. Point text has none, and a growing box draws its text at the set size
+/// already, so `none` leaves it growing.
+priv fn Typo.refitted(p: Typo, fit: str) -> Vec<scene.Op> {
+    let out: Vec<scene.Op> = []
+    for x in p.texts {
+        if x.locked { continue }
+        let kind = match x.text.frame { .Point => continue, .Path { .. } => "path", .Box { fit: own, .. } => if fit == "none" && own is .Grow { continue } else { "box" } }
+        let own = "{\"frame\":{\"$kind\":{\"fit\":\"$fit\"}}}"
+        out.push(patched(x.id, if x.block { "{\"translation\":$own}" } else { own }))
+    }
+    out
+}
+
+/// Takes a style: characters' values go to those typed over, while typing, and otherwise to every one of each text.
+fn State.change_type(mut s: State, style: Restyle, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
+    s.untry()?
+    if s.typo.len() == 0 || s.typo[0].locked { return }
+    let p = s.typo[0].clone()
+    if !(p.typing && style.chars.len() > 0) { return s.alter("set_style", p.styled(style, true), mut c)? }
+    let marks = style.chars.clone()
+    // A mark can't unset a value, so no border on some characters is a border no wide.
+    if marks.contains(("stroke", "null")) { marks = [("stroke_width", "0")] }
+    let sized = [true for (k, v) in marks if k == "size" && v != "null"].len() > 0
+    let own: scene.CharStyle = (try std.json.decode<scene.CharStyle>(json(marks))).ok() ?? scene.CharStyle {}
+    s.open[0].canvas.typing[0].style(mut s.renderer[0].library, own)?
+    s.shown(mut c)
+    // The characters take a size when the text is committed, and their frame stops fitting it now.
+    if sized && p.fitted { s.alter("update_layer", p.refitted("none"), mut c)? }
+}
+/// Shows what `change_type` would make of it, the bar staying where it is, since the texts may grow under it.
+priv fn State.try_type(mut s: State, style: Restyle) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
+    if s.typo.len() == 0 { return }
+    let p = s.typo[0].clone()
+    if s.bar_held is .None { s.bar_held = .Some(p.bounds) }
+    if p.typing && style.chars.len() > 0 {
+        let own: scene.CharStyle = (try std.json.decode<scene.CharStyle>(json(style.chars))).ok() ?? scene.CharStyle {}
+        return s.open[0].canvas.typing[0].preview(mut s.renderer[0].library, .Some(own))?
+    }
+    let .Some(id) = s.open[0].page else { return }
+    let .Some(next) = s.open[0].session.preview(id, p.styled(style, true))? else { return }
+    // The page as it would be, only for the frame to be built from.
+    let was = s.open[0].session.project.pages.replace(id, next.clone())
+    let failed: Option<native.Failed> = .None
+    let made: Vec<page.Frame> = []
+    try { made.push(s.renderer[0].frame(s.open[0].session, id)?) } catch {
+        native.Failed { code, message } => failed = .Some(native.Failed { code, message: message.clone() })
+        _ => ()
+    }
+    if was is .Some(page) { let _ = s.open[0].session.project.pages.replace(id, page) }
+    if failed is .Some(e) { fail e.clone() }
+    if move made.try_pop() is .Some(frame) { s.open[0].canvas.show(s.renderer[0], move frame, next) }
+    s.trying = true
+}
+/// Shows the page as it is again.
+priv fn State.untry(mut s: State) needs { native.C } fails { native.Failed } {
+    if s.open[0].canvas.typing.len() > 0 { s.open[0].canvas.typing[0].preview(mut s.renderer[0].library, .None)? }
+    if !s.trying { return }
+    s.trying = false
+    s.open[0].canvas.frame.clear()
+    s.build()
+}
+/// Takes a number typed or chosen for `which`, or drops one it can't have.
+priv fn State.take_measure(mut s: State, which: Measure, value: f64, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
+    let (least, most, _) = which.range()
+    if s.typo.len() == 0 || value < least || value > most { return s.untry()? }
+    s.change_type(s.typo[0].measured(which, value), mut c)?
+}
+
+fn State.on_type(mut s: State, move msg: TypeMsg, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
+    if s.open.len() == 0 { return }
+    s.picking = .None
+    let back = true
+    match move msg {
+        .Change(style) => s.change_type(style, mut c)?
+        // Picking a style clears the values it sets, as InDesign applies a character style with Clear Overrides; while typing it still
+        // goes to the whole text.
+        .Kernel(kernel) => if s.typo.len() > 0 { s.alter("set_style", s.typo[0].styled(Restyle { chars: cleared(), text: [("kernel", quoted(kernel.name()))] }, true), mut c)? }
+        .Clear => if s.typo.len() > 0 { s.alter("set_style", s.typo[0].styled(Restyle { chars: cleared() }, true), mut c)? }
+        // As Google Docs' Update 'Heading 1' to match does, which every text of that style then takes.
+        .Update => if s.typo.len() > 0 && s.typo[0].texts.len() > 0 && s.typo[0].kernel is .Some(kernel) {
+            let p = s.typo[0].clone()
+            let script = page.text_script(p.texts[0].text)?
+            let own = p.texts[0].text.style.chars.clone()
+            let was = s.open[0].session.project.meta.face(kernel, script) ?? scene.Face {}
+            let face: str = std.json.encode(scene.Face { family: if own.family is .None { was.family } else { own.family }, weight: if own.weight is .None { was.weight } else { own.weight }, italic: if own.italic is .None { was.italic } else { own.italic } })
+            let ops: Vec<scene.Op> = [.UpdateMeta { patch: scene.value_of("{\"styles\":{\"${kernel.name()}\":{\"$script\":$face}}}") }]
+            for op in p.styled(Restyle { chars: cleared() }, false) { ops.push(op.clone()) }
+            s.alter("update_style", ops, mut c)?
+            for id in s.open[0].session.project.order.clone() { s.stale(id) }
+        }
+        .Auto(which) => if s.typo.len() > 0 { if which is .Size { s.alter("update_layer", s.typo[0].refitted("best"), mut c)? } else { s.change_type(Restyle { text: [("line_height", "null")] }, mut c)? } }
+        .Vertical(on) => if s.typo.len() > 0 {
+            let way = if on { "vertical" } else { "horizontal" }
+            s.alter("update_layer", [patched(x.id, if x.block { "{\"translation\":{\"direction\":\"$way\"}}" } else { "{\"direction\":\"$way\"}" }) for x in s.typo[0].texts if !x.locked], mut c)?
+        }
+        .Set { which, to } => {
+            s.type_draft = .None
+            s.take_measure(which, to, mut c)?
+        }
+        .Draft { which, text } => {
+            s.type_draft = .Some((which, text))
+            back = false
+        }
+        .Commit => {
+            back = false
+            if std.mem.replace(mut s.type_draft, .None) is .Some((which, text)) && (try std.num.parse_f64(text.trim().replace(s.words.point, ".").replace(",", "."))) is .Ok(x) { s.take_measure(which, x, mut c)? }
+        }
+        .Nudge { which, by, wheel } => {
+            back = false
+            if s.typo.len() == 0 { return }
+            let (least, most, step) = which.range()
+            let from = s.typo[0].number(which).1
+            if s.type_draft is .Some((own, text)) && own == which && (try std.num.parse_f64(text.trim().replace(s.words.point, ".").replace(",", "."))) is .Ok(x) { from = .Some(x) }
+            let .Some(x) = from else { return }
+            let to = (((x + by * step) * 1000.0).round() / 1000.0).max(least).min(most)
+            if !wheel {
+                s.type_draft = .None
+                return s.take_measure(which, to, mut c)?
+            }
+            s.type_draft = .Some((which, s.plain_number(to)))
+            s.try_type(s.typo[0].measured(which, to))?
+            s.turns += 1
+            c.after(std.time.millis(360), .Lettering(.Rest(s.turns)))
+        }
+        .Rest(n) => {
+            back = false
+            if n == s.turns { return s.on_type(.Commit, mut c)? }
+        }
+        .Grab { which, x } => {
+            back = false
+            if s.typo.len() > 0 && s.typo[0].number(which).1 is .Some(from) { s.pulled = .Some(Pulled { which, x, to: from, start: from }) }
+        }
+        // By where the pointer is; Shift steps ten times as far and Alt a tenth.
+        .Pull { x, by } => {
+            back = false
+            let .Some(p) = s.pulled else { return }
+            let steps = (x - p.x).to_f64().trunc()
+            if steps == 0.0 || s.typo.len() == 0 { return }
+            let (least, most, step) = p.which.range()
+            let to = (((p.to + steps * step * by) * 1000.0).round() / 1000.0).max(least).min(most)
+            s.pulled = .Some(Pulled { x: p.x + steps.to_f32(), to, ..p })
+            s.type_draft = .Some((p.which, s.plain_number(to)))
+            s.try_type(s.typo[0].measured(p.which, to))?
+        }
+        .Let => {
+            let .Some(p) = s.pulled else { return }
+            s.pulled = .None
+            s.type_draft = .None
+            if p.to == p.start { s.untry()? } else { s.take_measure(p.which, p.to, mut c)? }
+        }
+        .Quit => {
+            s.pulled = .None
+            s.type_draft = .None
+            s.untry()?
+        }
+        .Ruby(at) => {
+            if s.typo.len() == 0 || s.open[0].canvas.typing.len() == 0 || s.typo[0].base is .None { return }
+            s.ruby = ""
+            if s.typo[0].base is .Some((_, ruby)) && ruby is .Some(own) { s.ruby = own.clone() }
+            s.ruby_at = .Some(at)
+            s.open[0].canvas.typing[0].annotate(mut s.renderer[0].library)?
+            return c.focus(ruby_id())
+        }
+        .SetRuby(text) => {
+            s.ruby = text.clone()
+            if s.open[0].canvas.typing.len() > 0 { s.open[0].canvas.typing[0].set_ruby(mut s.renderer[0].library, text)? }
+            back = false
+        }
+        .CloseRuby(keep) => {
+            s.ruby_at = .None
+            if s.open[0].canvas.typing.len() > 0 { s.open[0].canvas.typing[0].annotated(mut s.renderer[0].library, keep)? }
+        }
+        .NoRuby => {
+            s.ruby_at = .None
+            if s.open[0].canvas.typing.len() > 0 {
+                s.open[0].canvas.typing[0].set_ruby(mut s.renderer[0].library, "")?
+                s.open[0].canvas.typing[0].annotated(mut s.renderer[0].library, true)?
+            }
+        }
+        .Shelf(at) => {
+            s.shelf_at = at
+            s.naming = .None
+            s.shelf_menu = .None
+            back = at is .None
+        }
+        .Apply(i) => if i < s.chosen.saved.len() && s.typo.len() > 0 {
+            s.shelf_at = .None
+            let style = s.chosen.saved[i].style()
+            // While typing, only its character values, onto the selected characters.
+            s.change_type(if s.typo[0].typing { Restyle { chars: style.chars.clone() } } else { style }, mut c)?
+        }
+        .Name(own) => {
+            s.shelf_menu = .None
+            let starts = s.naming is .None
+            if starts && own is .Some((at, _)) { c.focus(naming_id(at)) }
+            s.naming = own
+            back = false
+        }
+        .Save => {
+            back = false
+            let .Some((at, text)) = std.mem.replace(mut s.naming, .None) else { return }
+            let name = text.trim().clone()
+            if name == "" || s.typo.len() == 0 { return }
+            if at is .Some(i) {
+                // Unless another has it.
+                if i < s.chosen.saved.len() && [true for x in s.chosen.saved if x.name == name].len() == 0 { s.chosen.saved[i].name = name }
+                return
+            }
+            let style = s.typo[0].look()
+            for i in 0..s.chosen.saved.len() { if s.chosen.saved[i].name == name { return s.chosen.saved[i] = Saved.of(name, style) } }
+            s.chosen.saved.push(Saved.of(name, style))
+        }
+        .ShelfMenu(at) => {
+            s.shelf_menu = at
+            back = false
+        }
+        .Resave(i) => {
+            s.shelf_menu = .None
+            back = false
+            if i < s.chosen.saved.len() && s.typo.len() > 0 { s.chosen.saved[i] = Saved.of(s.chosen.saved[i].name, s.typo[0].look()) }
+        }
+        .Unsave(i) => {
+            s.shelf_menu = .None
+            back = false
+            let own: Vec<Saved> = [s.chosen.saved[k].clone() for k in 0..s.chosen.saved.len() if k != i]
+            s.chosen.saved = own
+        }
+    }
+    // The canvas goes on typing.
+    if back { c.focus(canvas_id()) }
+}
+priv fn cleared() -> Vec<(str, str)> { [("family", "null"), ("weight", "null"), ("italic", "null")] }
+
+/// How the texts look, with the font's own values where they set none, leaving out what they don't share, a border's colour and
+/// width being one value, and a size that Auto chose.
+priv fn Typo.look(p: Typo) -> Restyle {
+    let out = Restyle {}
+    if !p.mixes(.Family) { out.chars.push(("family", quoted(p.family))) }
+    if !p.mixes(.Weight) { out.chars.push(("weight", "${p.weight}")) }
+    if !p.mixes(.Italic) { out.chars.push(("italic", "${p.italic}")) }
+    if p.number(.Size).0 is .Some(x) { out.chars.push(("size", numeral(x))) }
+    if !p.mixes(.Fill) { out.chars.push(("fill", colour(p.chars.fill ?? scene.Rgba { r: 0.0, g: 0.0, b: 0.0 }))) }
+    if !p.mixes(.Tracking) { out.chars.push(("tracking", numeral(p.chars.tracking ?? 0.0))) }
+    if !p.mixes(.Stroke) && !p.mixes(.StrokeWidth) {
+        if p.edge() is .Some(edge) {
+            out.chars.push(("stroke", colour(edge)))
+            out.chars.push(("stroke_width", numeral(p.chars.stroke_width ?? 1.5)))
+        } else { out.chars.push(("stroke", "null")) }
+    }
+    let (aligns, leads) = (true, true)
+    for x in p.texts {
+        aligns = aligns && x.text.style.align == p.texts[0].text.style.align
+        leads = leads && x.text.style.line_height == p.texts[0].text.style.line_height
+    }
+    if aligns { out.text.push(("align", std.json.encode(p.align))) }
+    if leads { out.text.push(("line_height", if p.leading is .Some(x) { numeral(x) } else { "null" })) }
+    out
+}
+
+/// A colour chosen in one of the bar's wells; none for no edge.
+fn State.dye_type(mut s: State, w: Well, color: Option<scene.Rgba>, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
+    if s.typo.len() == 0 { return }
+    let width = s.typo[0].chars.stroke_width ?? 0.0
+    s.change_type(Restyle { chars: if color is .Some(own) { if w is .Ink { [("fill", colour(own))] } else { [("stroke", colour(own)), ("stroke_width", numeral(if width > 0.0 { width } else { 1.5 }))] } } else { [("stroke", "null")] } }, mut c)?
+}
+/// The colour in one of the bar's wells; none where the edge is.
+fn State.type_well(s: State, w: Well) -> Option<scene.Rgba> {
+    if s.typo.len() == 0 { return .None }
+    if w is .Edge { return s.typo[0].edge() }
+    if s.typo[0].mixes(.Fill) { .None } else { .Some(s.typo[0].chars.fill ?? scene.Rgba { r: 0.0, g: 0.0, b: 0.0 }) }
+}
+
+fn State.plain_number(s: State, x: f64) -> str { (if x == x.round() { "${x.round().to_i64()}" } else { "$x" }).replace(".", s.words.point) }
+
+/// A key of the type settings: bold and italic, the size a pixel on or back, leading two pixels of the size, tracking 20 thousandths of
+/// an em, and the alignment.
+fn State.type_keys(s: State, mut v: ui.View<Msg>) {
+    if s.typo.len() == 0 || s.typo[0].locked { return }
+    let p: view Typo = s.typo[0]
+    s.bind(mut v, .Bold, .Lettering(.Change(p.bolded())))
+    s.bind(mut v, .Italic, .Lettering(.Change(p.slanted())))
+    if p.number(.Size).0 is .Some(_) {
+        s.bind(mut v, .BiggerType, .Lettering(.Nudge { which: .Size, by: 1.0, wheel: false }))
+        s.bind(mut v, .SmallerType, .Lettering(.Nudge { which: .Size, by: -1.0, wheel: false }))
+    }
+    let lead = 200.0 / (p.chars.size ?? 24.0)
+    let now = if p.leading is .Some(x) { x * 100.0 } else { AUTO_LEADING }
+    s.bind(mut v, .LooserLeading, .Lettering(.Set { which: .Leading, to: (now + lead).min(500.0) }))
+    s.bind(mut v, .TighterLeading, .Lettering(.Set { which: .Leading, to: (now - lead).max(50.0) }))
+    if p.number(.Tracking).0 is .Some(_) {
+        s.bind(mut v, .LooserTracking, .Lettering(.Nudge { which: .Tracking, by: 20.0, wheel: false }))
+        s.bind(mut v, .TighterTracking, .Lettering(.Nudge { which: .Tracking, by: -20.0, wheel: false }))
+    }
+    if p.texts.len() > 0 { for (own, to) in [(Shortcut.AlignStart, "start"), (Shortcut.AlignCenter, "center"), (Shortcut.AlignEnd, "end")] { s.bind(mut v, own, .Lettering(.Change(Restyle { text: [("align", quoted(to))] }))) } }
+}
+priv fn Typo.bolded(p: Typo) -> Restyle { Restyle { chars: [("weight", if p.bold() { "400" } else { "700" })] } }
+priv fn Typo.slanted(p: Typo) -> Restyle { Restyle { chars: [("italic", "${!p.italic}")] } }
+
+fn State.type_bar(s: State, mut v: ui.View<Msg>) {
+    if s.typo.len() == 0 { return }
+    let t = s.theme
+    let p: view Typo = s.typo[0]
+    let paragraph = p.texts.len() > 0
+    s.context_bar(mut v, "type", s.bar_held ?? p.bounds, 466.0, 54.0) { mut v =>
+        // With every text locked it shows their values dimmed and takes no input.
+        v.stack("whole", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: if p.locked { 0.5 } else { 1.0 } }) }) { mut v =>
+            v.col("rows", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+                v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: 6.0 }) { mut v =>
+                    s.drops(mut v, "kernel", .Kernel, s.words.t("styles.kernel"), 104.0) { mut v =>
+                        v.stack("tile", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, pad: ui.Insets.all(3.0), style: v.style(ui.Style { radius: 3.0, bg: .Some(t.thin(t.primary, 0.1)) }) }) { mut v => icon(mut v, "icon", .Pilcrow, 10.0, t.primary) }
+                        v.text_box("name", if p.kernel is .Some(k) { "${s.words.t("styles.kernels.${k.name()}")}${if p.overridden { "+" } else { "" }}" } else { "" }, .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.fg, font(11.0)))
+                    }
+                    s.drops(mut v, "family", .Family, s.words.t("inspector.font"), 134.0) { mut v => if p.family == "" { v.spacer("none", .Fill, .Fixed { pt: 1.0 }) } else { s.font_look(mut v, p.family, 14.0, 106.0) } }
+                    s.drops(mut v, "weight", .Heft, s.words.t("inspector.fontWeight"), 48.0) { mut v => v.text_box("value", if p.mixes(.Weight) { "" } else { "${s.nearest_weight(p.family, p.weight)}" }, .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.fg, font(11.0))) }
+                    s.measured(mut v, .Size, .LargeSmall, "inspector.fontSize", "inspector.chooseFontSize", false)
+                    s.measured(mut v, .Leading, .UnfoldVertical, "inspector.leading", "inspector.chooseLeading", false)
+                }
+                v.row("bottom", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: 6.0 }) { mut v =>
+                    v.stack("shelf", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, pad: ui.Insets.all(5.0), style: v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(t.input), bg: .Some(t.canvas), hover_bg: .Some(t.hover()) }) }) { mut v => icon(mut v, "icon", .Bookmark, 14.0, if s.shelf_at is .Some(_) { t.fg } else { t.muted }) }
+                    v.on_input { move e => if e.kind is .Down { button, .. } && button is .Left { .Send(.Lettering(.Shelf(.Some(e.rect)))) } else { .Pass } }
+                    v.describe(0, s.words.t("styles.saved"))
+                    s.tipped(mut v, s.words.t("styles.saved"), "", true)
+                    s.cell(mut v, "letters", 72.0) { mut v =>
+                        let faux = s.faux(p.family, p.italic)
+                        s.toggle(mut v, "bold", .Bold, 14.0, s.words.t(if faux.0 { "inspector.fontStyles.fauxBold" } else { "inspector.fontStyles.bold" }), s.shortcut(.Bold), p.bold(), true, .Lettering(.Change(p.bolded())))
+                        s.toggle(mut v, "italic", .Italic, 14.0, s.words.t(if faux.1 { "inspector.fontStyles.fauxItalic" } else { "inspector.fontStyles.italic" }), s.shortcut(.Italic), p.italic, true, .Lettering(.Change(p.slanted())))
+                        s.small_well(mut v, .Ink, .Type, s.words.t("inspector.textColor"))
+                    }
+                    s.cell(mut v, "edge", 92.0) { mut v =>
+                        v.col("well", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fill }) { mut v => s.small_well(mut v, .Edge, .TypeOutline, s.words.t("inspector.borderColor")) }
+                        s.measured(mut v, .Edge, .ChevronsLeftRight, "inspector.borderWidth", "inspector.chooseBorderWidth", true)
+                    }
+                    s.cell(mut v, "setting", 104.0) { mut v =>
+                        s.toggle(mut v, "vertical", .Columns, 14.0, s.words.t("inspector.textDirection"), s.words.t(if p.vertical { "inspector.vertical" } else { "inspector.horizontal" }), p.vertical, paragraph, .Lettering(.Vertical(!p.vertical)))
+                        let stand: Option<u64> = if p.mixes(.Orientation) { .None } else { place(p.chars.orientation ?? .Mixed) }
+                        s.sampled(mut v, "stand", .Stand, s.words.t("inspector.orientation"), if stand is .Some(i) { s.stand_name(i) } else { "" }, "stand-${stand ?? 0}", stand is .Some(i) && i > 0, p.vertical)
+                        let read = p.base is .Some((_, ruby)) && ruby is .Some(_)
+                        s.press_cell(mut v, "ruby", read, p.base is .Some(_)) { mut v => icon(mut v, "icon", .Ruby, 14.0, if read { t.on_primary } else { t.muted }) }
+                        if p.base is .Some(_) { v.on_input { move e => if e.kind is .Down { button, .. } && button is .Left { .Send(.Lettering(.Ruby(e.rect))) } else { .Pass } } }
+                        v.describe(if p.base is .Some(_) { 0 } else { ui.DISABLED }, s.words.t("inspector.ruby"))
+                        s.tipped(mut v, s.words.t("inspector.ruby"), "", true)
+                        let dots: Option<u64> = if p.mixes(.Emphasis) { .None } else { mark_place(p.chars.emphasis ?? .None) }
+                        s.sampled(mut v, "dots", .Dots, s.words.t("inspector.emphasis"), if dots is .Some(i) { s.words.t("inspector.emphasisMarks.${EMPHASES[i].1}") } else { "" }, "dots-${dots ?? 0}", dots is .Some(i) && i > 0, true)
+                    }
+                    s.cell(mut v, "align", 66.0) { mut v =>
+                        let ways: [(scene.Align, Icon, str, str, str, Shortcut); 3] = [(scene.Align.Start, Icon.AlignLeft, "start", "inspector.alignLeft", "inspector.alignTop", Shortcut.AlignStart), (scene.Align.Center, Icon.AlignCenter, "center", "inspector.alignCenter", "inspector.alignMiddle", Shortcut.AlignCenter), (scene.Align.End, Icon.AlignRight, "end", "inspector.alignRight", "inspector.alignBottom", Shortcut.AlignEnd)]
+                        for (way, i, to, across, column, key) in ways { s.toggle(mut v, to, i, 12.0, s.words.t(if p.vertical { column } else { across }), s.shortcut(key), p.align == way, paragraph, .Lettering(.Change(Restyle { text: [("align", quoted(to))] }))) }
+                    }
+                    s.measured(mut v, .Tracking, .UnfoldHorizontal, "inspector.tracking", "inspector.chooseTracking", false)
+                }
+            }
+            if p.locked {
+                v.rect("still", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+                v.on_input { move _ => .Take }
+                v.decorative()
+            }
+        }
+    }
+}
+priv fn place(o: scene.Orientation) -> Option<u64> {
+    for i in 0..ORIENTATIONS.len() { if ORIENTATIONS[i].0 == o { return .Some(i) } }
+    .None
+}
+priv fn mark_place(e: scene.Emphasis) -> Option<u64> {
+    for i in 0..EMPHASES.len() { if EMPHASES[i].0 == e { return .Some(i) } }
+    .None
+}
+priv fn State.stand_name(s: State, i: u64) -> str { if i == 0 { s.words.t("inspector.auto") } else { s.words.t("inspector.orientations.${ORIENTATIONS[i].1}") } }
+/// The weight of the family's nearest `weight`.
+priv fn State.nearest_weight(s: State, family: str, weight: u16) -> u16 {
+    let (best, off): (u16, i32) = (weight, 100000)
+    for f in s.fonts { if f.name == family { for w in f.weights { if (w.to_i32() - weight.to_i32()).abs() < off {
+        best = w
+        off = (w.to_i32() - weight.to_i32()).abs()
+    } } } }
+    best
+}
+/// Whether the renderer fakes a bold and an italic of the family: it has no bold face for text as upright or slanted as it is, or no
+/// italic one.
+priv fn State.faux(s: State, family: str, italic: bool) -> (bool, bool) {
+    for f in s.fonts {
+        if f.name != family { continue }
+        let slanted = [x.clone() for x in f.faces if x.italic == italic]
+        let bold = false
+        for x in if slanted.len() > 0 { slanted } else { f.faces.clone() } { bold = bold || (if x.weights is .Some((_, most)) { most } else { x.weight }) >= SEMIBOLD }
+        return (!bold, ![x.italic for x in f.faces].contains(true))
+    }
+    (false, false)
+}
+
+/// A group of buttons in one frame, sharing its width.
+@inline
+priv fn State.cell(s: State, mut v: ui.View<Msg>, key: str, wide: f32, body: |mut ui.View<Msg>| -> ()) {
+    let t = s.theme
+    v.row(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 24.0 }, gap: 1.0, pad: ui.Insets.all(1.0), style: v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(t.input), bg: .Some(t.canvas) }) }) { mut v => body(mut v) }
+}
+@inline
+priv fn State.press_cell(s: State, mut v: ui.View<Msg>, key: str, on: bool, can: bool, body: |mut ui.View<Msg>| -> ()) {
+    let t = s.theme
+    v.row(key, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 1.0, style: v.style(ui.Style { radius: 4.0, bg: if on { .Some(t.primary) } else { .None }, hover_bg: if !can { .None } else if on { .Some(t.primary) } else { .Some(t.hover()) }, opacity: if can { 1.0 } else { 0.4 } }) }) { mut v => body(mut v) }
+}
+priv fn State.toggle(s: State, mut v: ui.View<Msg>, key: str, i: Icon, size: f32, label: str, more: str, on: bool, can: bool, move msg: Msg) {
+    let t = s.theme
+    s.press_cell(mut v, key, on, can) { mut v =>
+        if can { v.on_click(msg.clone()) }
+        v.describe(if !can { ui.DISABLED } else if on { ui.CHECKED } else { 0 }, label)
+        icon(mut v, "icon", i, size, if on { t.on_primary } else { t.muted })
+    }
+    s.tipped(mut v, label, more, true)
+}
+/// What opens a list of the bar's, under it.
+@inline
+priv fn State.drops(s: State, mut v: ui.View<Msg>, key: str, what: Pick, label: str, wide: f32, body: |mut ui.View<Msg>| -> ()) {
+    let t = s.theme
+    v.row(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 24.0 }, align: .Center, gap: 4.0, pad: ui.Insets { left: 4.0, right: 5.0 }, style: v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(t.input), bg: .Some(t.canvas), hover_bg: .Some(t.hover()) }) }) { mut v =>
+        body(mut v)
+        icon(mut v, "more", .ChevronDown, 10.0, t.muted)
+    }
+    s.lists(mut v, what, label, "", true)
+}
+/// A press on the node just drawn opens `what` under it.
+priv fn State.lists(s: State, mut v: ui.View<Msg>, what: Pick, label: str, more: str, can: bool) {
+    if can {
+        v.on_input { move e =>
+            let opens = match e.kind {
+                .Down { button, .. } => button is .Left
+                .Key { key, .. } => key is .Enter || key is .Space || key is .Down || key is .Up
+                _ => false
+            }
+            if opens { .Send(.Drop(.Some(Picking { what, at: e.rect }))) } else { .Pass }
+        }
+    }
+    v.describe(if can { 0 } else { ui.DISABLED }, label)
+    s.tipped(mut v, label, more, true)
+}
+/// A button that shows the chosen value's sample, and lists them all.
+priv fn State.sampled(s: State, mut v: ui.View<Msg>, key: str, what: Pick, label: str, name: str, sample: str, on: bool, can: bool) {
+    let t = s.theme
+    s.press_cell(mut v, key, on, can) { mut v =>
+        s.sample_of(mut v, "$sample-${if on { "on" } else { "off" }}")
+        icon(mut v, "more", .ChevronDown, 10.0, if on { t.on_primary } else { t.muted })
+    }
+    s.lists(mut v, what, label, name, can)
+}
+/// A sample the renderer drew, once it has.
+fn State.sample_of(s: State, mut v: ui.View<Msg>, key: str) { if s.samples.lookup(key) is .Some(own) { v.image("sample", ui.Size { w: own.wide, h: own.high }, own.image) } }
+
+/// A colour's button: its glyph over a bar of the colour, as Word's font colour button draws an A; none shows as an empty bar.
+priv fn State.small_well(s: State, mut v: ui.View<Msg>, w: Well, i: Icon, label: str) {
+    let t = s.theme
+    let own = if s.card is .Some((.Color(on), _)) && on == w { Option.Some(s.hsv.color()) } else { s.type_well(w) }
+    v.col("color", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 1.0, style: v.style(ui.Style { radius: 4.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+        icon(mut v, "glyph", i, 14.0, t.fg)
+        v.rect("bar", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 3.0 }, style: v.style(ui.Style { radius: 1.0, bg: if own is .Some(c) { .Some(shown(c)) } else { .None }, border_w: if own is .None { 1.0 } else { 0.0 }, border: .Some(t.input) }) })
+    }
+    s.opens(mut v, .Color(w), label, label)
+}
+
+/// A number: its icon, which a drag changes it by, its field, and the values the arrow beside it lists. A typed number applies on
+/// Enter or on leaving the field, and one outside its range goes back; Auto's shows in parentheses.
+priv fn State.measured(s: State, mut v: ui.View<Msg>, m: Measure, i: Icon, label: str, menu: str, joined: bool) {
+    let t = s.theme
+    let p: view Typo = s.typo[0]
+    let (value, start, auto) = p.number(m)
+    let text = if s.type_draft is .Some((own, typed)) && own == m { typed.clone() } else if value is .Some(x) { s.plain_number(x) } else { "" }
+    let hint = if auto && start is .Some(x) { "(${s.plain_number(x)})" } else { "" }
+    let key = match m { .Size => "size", .Leading => "leading", .Tracking => "tracking", .Edge => "width" }
+    v.row(key, ui.Box { w: if joined { .Fill } else { .Fixed { pt: 78.0 } }, h: if joined { .Fill } else { .Fixed { pt: 24.0 } }, align: .Center, style: v.style(if joined { ui.Style { radius: 4.0, clip_children: true } } else { ui.Style { radius: 6.0, clip_children: true, border_w: 1.0, border: .Some(t.input), bg: .Some(t.canvas) } }) }) { mut v =>
+        v.col("pull", ui.Box { w: .Fixed { pt: 15.0 }, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 2.0 }, style: v.style(ui.Style { opacity: if start is .None { 0.4 } else { 1.0 } }) }) { mut v => icon(mut v, "icon", i, 12.0, t.muted) }
+        v.on_input { move e =>
+            let x = e.rect.x + e.x
+            match e.kind {
+                .Down { button, .. } => if button is .Left { .Send(.Lettering(.Grab { which: m, x })) } else { .Pass }
+                .Move => if s.pulled is .Some(_) { .Send(.Lettering(.Pull { x, by: if e.mods.shift { 10.0 } else if e.mods.opt { 0.1 } else { 1.0 } })) } else { .Pass }
+                .Up { .. } => if s.pulled is .Some(_) { .Send(.Lettering(.Let)) } else { .Pass }
+                .Cancel => .Send(.Lettering(.Quit))
+                _ => .Pass
+            }
+        }
+        v.describe(0, s.words.t(label))
+        let clear = ui.Color.clear()
+        let field = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), color: .Some(if text == "" { t.muted } else { t.fg }), caret_ink: .Some(t.fg), font: font(11.0), pad: ui.Insets.xy(4.0, 3.0) })
+        v.field("value", hint, text, ui.FieldSpec { h: .Fixed { pt: 20.0 }, style: field }) { move typed => .Lettering(.Draft { which: m, text: typed }) }
+        v.on_key(.Enter, ui.Mods {}, .Lettering(.Commit))
+        for (mods, by) in [(ui.Mods {}, 1.0f64), (ui.Mods { shift: true }, 10.0), (ui.Mods { opt: true }, 0.1)] {
+            v.on_key(.Up, mods, .Lettering(.Nudge { which: m, by, wheel: false }))
+            v.on_key(.Down, mods, .Lettering(.Nudge { which: m, by: 0.0 - by, wheel: false }))
+        }
+        s.tipped(mut v, s.words.t(label), "", true)
+        v.rect("part", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(t.input) }) })
+        v.col("more", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(t.hover()) }) }) { mut v => icon(mut v, "icon", .ChevronDown, 10.0, t.muted) }
+        // Its list goes under the whole field and as wide.
+        let wide: f32 = if joined { 61.0 } else { 78.0 }
+        v.on_input { move e => if e.kind is .Down { button, .. } && button is .Left { .Send(.Drop(.Some(Picking { what: .Preset(m), at: ui.Rect { x: e.rect.x + e.rect.w - wide, w: wide, ..e.rect } }))) } else { .Pass } }
+        v.describe(0, s.words.t(menu))
+        s.tipped(mut v, s.words.t(menu), "", true)
+    }
+    // While the field has the keys, the wheel steps it.
+    let focused = s.focus == v.scope_id().child(key).child("value")
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } && focused && dy != 0.0 { .Send(.Lettering(.Nudge { which: m, by: (if dy < 0.0 { 1.0f64 } else { -1.0 }) * if e.mods.shift { 10.0 } else if e.mods.opt { 0.1 } else { 1.0 }, wheel: true })) } else { .Pass } }
+}
+
+/// The rows of a list of the bar's.
+fn State.type_rows(s: State, what: Pick) -> Vec<Row> {
+    if s.typo.len() == 0 { return [] }
+    let p: view Typo = s.typo[0]
+    let out: Vec<Row> = []
+    match what {
+        .Kernel => {
+            if p.kernel is .Some(own) {
+                // Always there, dimmed while the text sets nothing of its own, so they're found before they're needed.
+                out.push(Row { msg: .Some(.Lettering(.Update)), label: s.words.with("styles.updateToMatch", "name", s.words.t("styles.kernels.${own.name()}")), i: .Some(.RefreshCw), off: !p.own })
+                out.push(Row { msg: .Some(.Lettering(.Clear)), label: s.words.t("styles.clearOverrides"), i: .Some(.RemoveFormatting), off: !p.overridden })
+                out.push(Row { label: "" })
+            }
+            for k in scene.KERNELS { out.push(Row { msg: .Some(.Lettering(.Kernel(k))), label: s.words.t("styles.kernels.${k.name()}"), picked: p.kernel == .Some(k) }) }
+        }
+        .Heft => {
+            let weights: Vec<u16> = [400, 700]
+            for f in s.fonts { if f.name == p.family { weights = f.weights.clone() } }
+            let now = s.nearest_weight(p.family, p.weight)
+            for w in weights { out.push(Row { msg: .Some(.Lettering(.Change(Restyle { chars: [("weight", "$w")] }))), label: "$w", picked: !p.mixes(.Weight) && w == now }) }
+        }
+        .Preset(m) => {
+            let (value, _, auto) = p.number(m)
+            if m is .Size && p.fitted || m is .Leading && p.texts.len() > 0 { out.push(Row { msg: .Some(.Lettering(.Auto(m))), label: s.words.t("inspector.auto"), picked: auto }) }
+            for x in m.presets() { out.push(Row { msg: .Some(.Lettering(.Set { which: m, to: x })), label: s.plain_number(x), picked: !auto && value == .Some(x) }) }
+        }
+        .Stand => for i in 0..ORIENTATIONS.len() { out.push(Row { msg: .Some(.Lettering(.Change(Restyle { chars: [("orientation", quoted(ORIENTATIONS[i].1))] }))), label: s.stand_name(i), image: "stand-$i-list", picked: !p.mixes(.Orientation) && ORIENTATIONS[i].0 == (p.chars.orientation ?? .Mixed) }) }
+        .Dots => for i in 0..EMPHASES.len() { out.push(Row { msg: .Some(.Lettering(.Change(Restyle { chars: [("emphasis", quoted(EMPHASES[i].1))] }))), label: s.words.t("inspector.emphasisMarks.${EMPHASES[i].1}"), image: "dots-$i-list", picked: !p.mixes(.Emphasis) && EMPHASES[i].0 == (p.chars.emphasis ?? .None) }) }
+        _ => ()
+    }
+    out
+}
+
+/// A picture the renderer drew of letters in a style, in the window's memory.
+@derive(Copy) struct Sample { image: ui.ImageId, wide: f32, high: f32 }
+/// Draws the samples the bar and its lists show, once for each look of the window, and the saved styles' while they're listed.
+fn State.paint_samples(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, native.C } {
+    if s.typo.len() == 0 || s.renderer.len() == 0 || s.room.scale == 0.0 { return }
+    let look = (s.theme.dark, s.room.scale)
+    if s.sampled_in != .Some(look) {
+        s.sampled_in = .Some(look)
+        for key in s.samples.keys() { if s.samples.lookup(key) is .Some(own) { sh.release_image(own.image) } }
+        s.samples = Map.new()
+        let inks: [(str, f64, scene.Rgba); 3] = [("off", 8.0f64, grey(if look.0 { 165 } else { 98 })), ("on", 8.0, if look.0 { scene.Rgba { r: 0.121569, g: 0.031373, b: 0.047059 } } else { grey(255) }), ("list", 0.0, grey(if look.0 { 245 } else { 17 }))]
+        for (where, size, ink) in inks {
+            for i in 0..ORIENTATIONS.len() { s.draw_sample(mut sh, "stand-$i-$where", stand_text(i), if size == 0.0 { 9.0 } else { size }, ink) }
+            for i in 0..EMPHASES.len() { s.draw_sample(mut sh, "dots-$i-$where", scene.Text { content: scene.RichText.plain("字"), direction: .Vertical, language: "ja", style: scene.TextStyle { chars: scene.CharStyle { emphasis: .Some(EMPHASES[i].0) } } }, if size == 0.0 { 11.0 } else { size }, ink) }
+        }
+    }
+    if s.shelf_at is .None { return }
+    for saved in s.chosen.saved.clone() {
+        let key = "saved ${json(paired(saved.chars))}"
+        if s.samples.contains(key) { continue }
+        let chars: scene.CharStyle = (try std.json.decode<scene.CharStyle>(json(paired(saved.chars)))).ok() ?? scene.CharStyle {}
+        s.draw_sample(mut sh, key, scene.Text { content: scene.RichText.plain("Ag"), style: scene.TextStyle { chars, line_height: .Some(1.5) } }, 0.0, grey(0))
+    }
+}
+priv fn grey(v: u32) -> scene.Rgba { scene.Rgba { r: v.to_f32() / 255.0, g: v.to_f32() / 255.0, b: v.to_f32() / 255.0 } }
+/// Letters that show how an orientation stands characters in a column: kana and a Latin letter; two letters stacked; two lying; and
+/// two digits sharing a cell under a kana.
+priv fn stand_text(i: u64) -> scene.Text {
+    let out = scene.Text { content: scene.RichText.plain("あA"), direction: .Vertical, language: "ja" }
+    match i {
+        1 => {
+            out.content = scene.RichText.plain("A\nB")
+            out.direction = .Horizontal
+            out.style = scene.TextStyle { align: .Some(.Center), line_height: .Some(0.85) }
+        }
+        2 => out.content = scene.RichText { spans: [scene.Span { insert: "AB", attributes: scene.CharStyle { orientation: .Some(.Sideways) } }] }
+        3 => out.content = scene.RichText { spans: [scene.Span { insert: "あ" }, scene.Span { insert: "12", attributes: scene.CharStyle { orientation: .Some(.TateChuYoko) } }] }
+        _ => ()
+    }
+    out
+}
+/// Draws `text` at `size` points in `ink` and keeps it as `key`; or with no size, in its own style, 28 points high at most and 40 wide.
+priv fn State.draw_sample(mut s: State, mut sh: ui.Window, key: str, text: scene.Text, size: f64, ink: scene.Rgba) needs { ui.WindowHost, native.C } {
+    let own = text.clone()
+    if size > 0.0 {
+        own.style.chars.size = .Some(24.0)
+        own.style.chars.fill = .Some(ink)
+    } else if own.style.chars.size is .None { own.style.chars.size = .Some(64.0) }
+    let meta = s.open[0].session.project.meta.clone()
+    let laid: Option<Option<page.Layout>> = try page.layout(mut s.renderer[0].library, meta, own)
+    let .Some(set) = laid ?? .None else { return }
+    let b = set.bounds
+    if b.is_empty() { return }
+    let k = if size > 0.0 { size / 24.0 } else { (28.0 / b.height()).min(40.0 / b.width()) } * s.room.scale
+    let (w, h) = ((b.width() * k).ceil().max(1.0), (b.height() * k).ceil().max(1.0))
+    let map = scene.Projection.of(geom.Affine.scale(k, k).after(geom.Affine.translate(0.0 - b.x0, 0.0 - b.y0)))
+    if (try s.renderer[0].draw(geom.Affine {}, 0, w.to_u32(), h.to_u32(), [.Text { set, map, key: scene.Hash.of("sample $key") }])) is .Err(_) { return }
+    let .Ok(pixels) = try s.renderer[0].read(0) else { return }
+    let data = pixels.clone()
+    for i in 0..data.len() / 4 {
+        let a = data[4 * i + 3].to_u32()
+        if a != 0 && a != 255 { for j in 4 * i..4 * i + 3 { data[j] = std.num.min((data[j].to_u32() * 255 + a / 2) / a, 255).to_u8() } }
+    }
+    let image = sh.upload_image(data, w.to_u64(), h.to_u64())
+    let _ = s.samples.replace(key.clone(), Sample { image, wide: (w / s.room.scale).to_f32(), high: (h / s.room.scale).to_f32() })
+}
+
+fn ruby_id() -> ui.Id { ui.key("root").child("ruby").child("place").child("card").child("ruby") }
+/// The ruby over the characters selected while typing, or over the base the caret is in: one field, and Remove beside it.
+fn State.ruby_card(s: State, mut v: ui.View<Msg>, at: ui.Rect) {
+    let t = s.theme
+    v.stack("ruby", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Lettering(.CloseRuby(false)))
+        v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Lettering(.CloseRuby(true)))
+        v.decorative()
+        v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: (at.x + at.w / 2.0 - 109.0).max(8.0), top: at.y + at.h + 13.0 } }) { mut v =>
+            v.row("card", ui.Box { w: .Fixed { pt: 218.0 }, h: .Fixed { pt: 38.0 }, align: .Center, gap: 4.0, style: v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 12.0, shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.12, pad: ui.Insets.all(6.0) }) }) { mut v =>
+                let field = v.style(ui.Style { bg: .Some(t.floating), hover_bg: .Some(t.floating), color: .Some(if s.ruby == "" { t.muted } else { t.fg }), caret_ink: .Some(t.fg), font: font(12.0), pad: ui.Insets.xy(6.0, 3.0) })
+                v.field("ruby", s.words.t("inspector.ruby"), s.ruby, ui.FieldSpec { w: .Fixed { pt: 176.0 }, h: .Fixed { pt: 24.0 }, style: field }) { move text => .Lettering(.SetRuby(text)) }
+                v.on_key(.Enter, ui.Mods {}, .Lettering(.CloseRuby(true)))
+                if s.ruby != "" { icon_button(mut v, t, "remove", .X, s.words.t("inspector.removeRuby"), 24.0, false, t.muted, .Lettering(.NoRuby)) }
+            }
+        }
+    }
+}
+
+priv fn naming_id(at: Option<u64>) -> ui.Id {
+    let card = ui.key("root").child("shelf").child("place").child("card")
+    if at is .Some(i) { card.child("styles").index(i).child("name") } else { card.child("save").child("name") }
+}
+/// The saved styles, each with a sample of it, and a button that saves the selected text's under a name, in place of the style that
+/// has it.
+fn State.shelf(s: State, mut v: ui.View<Msg>, at: ui.Rect) {
+    let t = s.theme
+    let saved: view Vec<Saved> = s.chosen.saved
+    let list = (saved.len().to_f32() * 45.0 + 4.0).min(288.0)
+    let tall = 29.0 + (if saved.len() > 0 { list } else { 27.0 }) + 37.0
+    let below = at.y + at.h + 4.0
+    let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), radius: 6.0, color: .Some(t.fg), caret_ink: .Some(t.fg), font: font(11.0), pad: ui.Insets.xy(6.0, 3.0) })
+    v.stack("shelf", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, if s.shelf_menu is .Some(_) { .Lettering(.ShelfMenu(.None)) } else if s.naming is .Some(_) { .Lettering(.Name(.None)) } else { .Lettering(.Shelf(.None)) })
+        v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Lettering(.Shelf(.None)))
+        v.decorative()
+        v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: at.x.min(v.vp().w - 280.0), top: if below + tall > v.vp().h - 8.0 { (at.y - 4.0 - tall).max(8.0) } else { below } } }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: 272.0 }, style: floating(mut v, t, 0.0) }) { mut v =>
+                v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: 29.0 }, align: .Center, pad: ui.Insets { left: 12.0, top: 6.0 } }) { mut v => v.text("text", s.words.t("styles.saved"), ink(mut v, t.fg, semibold(11.0))) }
+                if saved.len() == 0 { v.row("none", ui.Box { w: .Fill, h: .Fixed { pt: 27.0 }, pad: ui.Insets { left: 12.0, top: 2.0 } }) { mut v => v.text("text", s.words.t("styles.noneSaved"), ink(mut v, t.muted, font(11.0))) } } else {
+                    v.scroll("styles", ui.Box { w: .Fill, h: .Fixed { pt: list }, gap: 1.0, pad: ui.Insets { left: 4.0, right: 4.0, bottom: 4.0 } }) { mut v => for i in 0..saved.len() { s.saved_row(mut v, i, field) } }
+                }
+                rule(mut v, t, "line", false)
+                v.row("save", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, gap: 4.0, pad: ui.Insets.all(if s.naming is .Some((.None, _)) { 6.0 } else { 4.0 }) }) { mut v =>
+                    if s.naming is .Some((.None, text)) {
+                        v.field("name", s.words.t("styles.nameStyle"), text, ui.FieldSpec { h: .Fixed { pt: 24.0 }, style: field }) { move typed => .Lettering(.Name(.Some((.None, typed)))) }
+                        v.on_key(.Enter, ui.Mods {}, .Lettering(.Save))
+                        pressable(mut v, "ok", s.words.t("styles.save"), .Hug, 24.0, v.style(ui.Style { radius: 6.0, bg: .Some(t.primary), hover_bg: .Some(ui.Color.over_srgb(t.primary, t.fg, 0.1)), pad: ui.Insets.xy(8.0, 0.0) }), ink(mut v, t.on_primary, medium(11.0)), .Lettering(.Save))
+                    } else {
+                        v.row("add", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+                            v.on_click(.Lettering(.Name(.Some((.None, "")))))
+                            icon(mut v, "icon", .Plus, 14.0, t.primary)
+                            v.text("text", s.words.t("styles.saveText"), ink(mut v, t.fg, font(11.0)))
+                        }
+                    }
+                }
+            }
+        }
+        if s.shelf_menu is .Some((i, x, y)) {
+            v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+                v.rect("off", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+                v.on_click(.Lettering(.ShelfMenu(.None)))
+                v.decorative()
+                v.col("at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x.min(v.vp().w - 190.0), top: y } }) { mut v =>
+                    v.col("card", ui.Box { w: .Fixed { pt: 180.0 }, style: floating(mut v, t, 2.0) }) { mut v =>
+                        entry(mut v, t, "update", s.words.t("styles.updateFromText"), t.fg, .Lettering(.Resave(i)))
+                        entry(mut v, t, "rename", s.words.t("styles.rename"), t.fg, .Lettering(.Name(.Some((.Some(i), if i < saved.len() { saved[i].name.clone() } else { "" })))))
+                        entry(mut v, t, "delete", s.words.t("navigator.delete"), t.danger, .Lettering(.Unsave(i)))
+                    }
+                }
+            }
+        }
+    }
+}
+/// A saved style, with a sample of it, its name, and the values a glance asks for: a click applies it.
+priv fn State.saved_row(s: State, mut v: ui.View<Msg>, i: u64, field: ui.StyleId) {
+    let t = s.theme
+    let own: view Saved = s.chosen.saved[i]
+    let chars: scene.CharStyle = (try std.json.decode<scene.CharStyle>(json(paired(own.chars)))).ok() ?? scene.CharStyle {}
+    let over = v.hover_within(v.scope_id().index(i))
+    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, gap: 4.0, pad: ui.Insets { right: 6.0 }, style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.accent) }) }) { mut v =>
+        let renaming: Option<str> = if s.naming is .Some((.Some(at), text)) && at == i { .Some(text.clone()) } else { .None }
+        v.row("apply", ui.Box { w: if renaming is .Some(_) { .Hug } else { .Fill }, h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: 6.0 } }) { mut v =>
+            v.on_click(.Lettering(.Apply(i)))
+            v.describe(0, own.name)
+            // A tile the letters' outermost colour stands out from.
+            let edge = chars.stroke ?? chars.fill ?? scene.Rgba { r: 0.0, g: 0.0, b: 0.0 }
+            let light = 0.2126 * edge.r + 0.7152 * edge.g + 0.0722 * edge.b > 0.6
+            v.row("tile", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.from_rgb(if light { 0x737373 } else { 0xe5e5e5 }, 1.0)), clip_children: true }) }) { mut v => s.sample_of(mut v, "saved ${json(paired(own.chars))}") }
+            if renaming is .None {
+                v.col("about", ui.Box { w: .Fill }) { mut v =>
+                    v.text_box("name", own.name, .Fill, .Fixed { pt: 16.0 }, ink(mut v, t.fg, font(12.0)))
+                    let values: Vec<str> = []
+                    if chars.family is .Some(name) { values.push(name.clone()) }
+                    values.push(if chars.size is .Some(x) { s.plain_number(x) } else { s.words.t("styles.keepsSize") })
+                    if chars.stroke is .Some(_) { values.push("${s.words.t("inspector.border")} ${s.plain_number(chars.stroke_width ?? 0.0)}") }
+                    v.text_box("values", std.text.join(values, " · "), .Fill, .Fixed { pt: 14.0 }, ink(mut v, t.muted, font(10.0)))
+                }
+            }
+        }
+        if renaming is .Some(text) {
+            v.field("name", s.words.t("styles.rename"), text, ui.FieldSpec { h: .Fixed { pt: 24.0 }, style: field }) { move typed => .Lettering(.Name(.Some((.Some(i), typed)))) }
+            v.on_key(.Enter, ui.Mods {}, .Lettering(.Save))
+        }
+        if over || s.shelf_menu is .Some((at, _, _)) && at == i {
+            v.stack("more", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, pad: ui.Insets.all(4.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.hover()) }) }) { mut v => icon(mut v, "icon", .MoreHorizontal, 12.0, t.muted) }
+            v.on_input { move e => if e.kind is .Down { button, .. } && button is .Left { .Send(.Lettering(.ShelfMenu(.Some((i, e.rect.x, e.rect.y + e.rect.h + 4.0))))) } else { .Pass } }
+            v.describe(0, s.words.with("navigator.actionsFor", "page", own.name))
+        }
+    }
+}

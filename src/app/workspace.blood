@@ -31,6 +31,8 @@ fn Around.name(a: Around) -> str { match a { .Default => "default", .Black => "b
     canvas: canvas.Settings = canvas.Settings {}
     /// Where the bars beside a selection are pinned, in points from the canvas's corner; none while they follow it.
     bar: Option<Spot> = .None
+    /// The looks saved from texts, in the order they were saved.
+    saved: Vec<Saved> = []
     stages: Vec<pipeline.Stage> = [.Detect, .Recognize, .Inpaint, .Translate]
 }
 

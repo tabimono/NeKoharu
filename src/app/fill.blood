@@ -5,12 +5,10 @@ namespace app
 
 /// The space between the bar and what it's beside, and the canvas's edges.
 priv const GAP: f32 = 8.0
-priv const TALL: f32 = 42.0
 /// How far its grip is dragged before the bar moves.
 priv const PULL: f32 = 4.0
 
-/// The bar centred below the area, or above when there's no room below, kept inside the canvas; or, once its grip was dragged,
-/// where it was dropped, until its pin is pressed.
+/// The fill's bar, beside the area.
 fn State.fill_bar(s: State, mut v: ui.View<Msg>) {
     let o: view Project = s.open[0]
     let tool = s.chosen.canvas.tool
@@ -18,32 +16,9 @@ fn State.fill_bar(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
     let model = s.pipeline.inpainter.fill
     let (name, act) = (model.name(), s.words.t("fill.generate"))
-    let wide = 24.0 + v.measure_text(name, font(11.0)) + 34.0 + (if model is .Lama { 0.0f32 } else { 244.0 }) + v.measure_text(act, medium(11.0)) + 42.0 + 28.0 + 8.0
-    let k = s.room.scale
-    let (w, h) = ((s.room.width.to_f64() / k).to_f32(), (s.room.height.to_f64() / k).to_f32())
-    let own = o.canvas.view.to_output().map_rect(o.canvas.area[0].bounds.geom())
-    let (left, right, above, below) = ((own.x0 / k).to_f32(), (own.x1 / k).to_f32(), (own.y0 / k).to_f32(), (own.y1 / k).to_f32())
-    let rest = s.chosen.bar ?? Spot { x: (left + right - wide) / 2.0, y: if below + GAP + TALL > h - GAP && above - GAP - TALL >= GAP { above - GAP - TALL } else { below + GAP } }
-    let at = s.hauled ?? rest
-    let pinned = s.chosen.bar is .Some(_)
-    v.col("fill", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: at.x.min(w - GAP - wide).max(GAP), top: at.y.min(h - GAP - TALL).max(GAP) } }) { mut v =>
-        v.row("bar", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: TALL }, align: .Center, gap: 4.0, pad: ui.Insets { right: 6.0 }, style: v.style(ui.Style { bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 12.0, shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.12 }) }) { mut v =>
-            v.col("ends", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fill, align: .Center, pad: ui.Insets { left: 2.0, top: 6.0, bottom: 6.0 } }) { mut v =>
-                if pinned {
-                    v.stack("pin", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 4.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
-                        v.on_click(.Haul { to: .None, done: true })
-                        v.describe(0, s.words.t("canvas.unpinBar"))
-                        icon(mut v, "icon", .Pin, 12.0, t.primary)
-                    }
-                    s.tipped(mut v, s.words.t("canvas.unpinBar"), "", false)
-                }
-                v.col("grip", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "icon", .GripVertical, 12.0, t.muted) }
-                v.describe(0, s.words.t("canvas.moveBar"))
-                v.on_drag { e =>
-                    let moved = s.hauled is .Some(_) || e.dx * e.dx + e.dy * e.dy >= PULL * PULL
-                    if e.kind is .Cancel { .Some(.Haul { to: s.chosen.bar, done: true }) } else if moved { .Some(.Haul { to: .Some(Spot { x: rest.x + e.dx, y: rest.y + e.dy }), done: e.kind is .End }) } else { .None }
-                }
-            }
+    let wide = v.measure_text(name, font(11.0)) + 34.0 + (if model is .Lama { 0.0f32 } else { 244.0 }) + v.measure_text(act, medium(11.0)) + 42.0 + 28.0 + 8.0
+    s.context_bar(mut v, "fill", o.canvas.area[0].bounds.geom(), wide, 28.0) { mut v =>
+        v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
             v.row("model", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), bg: .Some(t.field()), hover_bg: .Some(ui.Color.over_srgb(t.field(), t.fg, 0.03)) }) }) { mut v =>
                 v.text("name", name, ink(mut v, t.fg, font(11.0)))
                 icon(mut v, "more", .ChevronDown, 14.0, t.muted)
@@ -70,6 +45,43 @@ fn State.fill_bar(s: State, mut v: ui.View<Msg>) {
             }
             icon_button(mut v, t, "deselect", .X, s.words.t("fill.deselect"), 28.0, false, t.muted, .Act(.Deselect))
             s.tipped(mut v, s.words.t("fill.deselect"), s.shortcut(.Deselect), true)
+        }
+    }
+}
+
+/// A bar beside a selection on the canvas, as Photoshop's Contextual Task Bar sits by one: centred below `bounds`, on the page, or
+/// above when there's no room below, kept inside the canvas; or, once its grip was dragged, where it was dropped, and so is every
+/// later one, until its pin is pressed. `body` fills `wide` by `tall`.
+@inline
+fn State.context_bar(s: State, mut v: ui.View<Msg>, key: str, bounds: geom.Rect, wide: f32, tall: f32, body: |mut ui.View<Msg>| -> ()) {
+    let t = s.theme
+    let (whole, high) = (wide + 26.0, tall + 14.0)
+    let k = s.room.scale
+    let (w, h) = ((s.room.width.to_f64() / k).to_f32(), (s.room.height.to_f64() / k).to_f32())
+    let own = s.open[0].canvas.view.to_output().map_rect(bounds)
+    let (left, right, above, below) = ((own.x0 / k).to_f32(), (own.x1 / k).to_f32(), (own.y0 / k).to_f32(), (own.y1 / k).to_f32())
+    let rest = s.chosen.bar ?? Spot { x: (left + right - whole) / 2.0, y: if below + GAP + high > h - GAP && above - GAP - high >= GAP { above - GAP - high } else { below + GAP } }
+    let at = s.hauled ?? rest
+    let pinned = s.chosen.bar is .Some(_)
+    v.col(key, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: at.x.min(w - GAP - whole).max(GAP), top: at.y.min(h - GAP - high).max(GAP) } }) { mut v =>
+        v.row("bar", ui.Box { w: .Fixed { pt: whole }, h: .Fixed { pt: high }, align: .Center, pad: ui.Insets { right: 6.0 }, style: v.style(ui.Style { bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 12.0, shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.12 }) }) { mut v =>
+            v.col("ends", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fill, align: .Center, pad: ui.Insets { left: 2.0, top: 6.0, bottom: 6.0 } }) { mut v =>
+                if pinned {
+                    v.stack("pin", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 4.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+                        v.on_click(.Haul { to: .None, done: true })
+                        v.describe(0, s.words.t("canvas.unpinBar"))
+                        icon(mut v, "icon", .Pin, 12.0, t.primary)
+                    }
+                    s.tipped(mut v, s.words.t("canvas.unpinBar"), "", false)
+                }
+                v.col("grip", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "icon", .GripVertical, 12.0, t.muted) }
+                v.describe(0, s.words.t("canvas.moveBar"))
+                v.on_drag { e =>
+                    let moved = s.hauled is .Some(_) || e.dx * e.dx + e.dy * e.dy >= PULL * PULL
+                    if e.kind is .Cancel { .Some(.Haul { to: s.chosen.bar, done: true }) } else if moved { .Some(.Haul { to: .Some(Spot { x: rest.x + e.dx, y: rest.y + e.dy }), done: e.kind is .End }) } else { .None }
+                }
+            }
+            v.col("body", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: tall } }) { mut v => body(mut v) }
         }
         // A press between the buttons isn't the canvas's.
         v.on_input { move e => if e.kind is .Down { .. } || e.kind is .Wheel { .. } { .Take } else { .Pass } }

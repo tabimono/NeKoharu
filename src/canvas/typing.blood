@@ -9,7 +9,7 @@ namespace canvas
 @derive(Copy, Eq) pub enum Scope { Line, Text }
 
 /// The content and selection at a step of Undo or Redo while typing.
-priv struct Held { content: scene.RichText, caret: u64, anchor: u64 }
+struct Held { content: scene.RichText, caret: u64, anchor: u64 }
 
 /// A change typing repeats, which undoes as one while it runs on.
 @derive(Copy, Eq) enum Run { Insert, Delete }
@@ -39,14 +39,14 @@ pub struct Typing {
     /// The content as typing found it, so leaving it unchanged commits nothing.
     priv original: scene.RichText
     pub content: scene.RichText
-    priv caret: u64 = 0
-    priv anchor: u64 = 0
+    caret: u64 = 0
+    anchor: u64 = 0
     /// The marks the next character typed takes, set at the caret.
-    priv held: Option<scene.CharStyle> = .None
+    held: Option<scene.CharStyle> = .None
     priv composition: Option<Composition> = .None
     /// Where moving up and down keeps the caret along the lines.
     priv goal: Option<f32> = .None
-    priv undone: Vec<Held> = []
+    undone: Vec<Held> = []
     priv redone: Vec<Held> = []
     /// The change made last, while the caret hasn't moved since.
     priv run: Option<Run> = .None
@@ -54,6 +54,10 @@ pub struct Typing {
     pub version: u64 = 0
     lettering: page.Lettering
     priv hold: Hold = .None
+    /// While the ruby field is open, the base it's on and the content it opened on.
+    annotating: Option<(scene.Range, scene.RichText)> = .None
+    /// Values still being chosen for the selected characters, which show on them while the content stays as it is.
+    trial: Option<scene.CharStyle> = .None
     /// Names the shown text among all drawn.
     key: scene.Hash
 }
@@ -98,27 +102,32 @@ priv fn Typing.local(t: Typing, at: geom.Point) -> Option<geom.Point> { t.base.t
 
 /// The text as it shows: with the composition at the caret.
 priv fn Typing.shown(t: Typing) -> scene.Text {
-    let content = if t.composition is .Some(c) { t.content.spliced(scene.Range { from: t.caret, to: t.caret }, c.text, t.marks_held()) } else { t.content.clone() }
+    let content = if t.composition is .Some(c) { t.content.spliced(scene.Range { from: t.caret, to: t.caret }, c.text, t.marks_held()) } else if t.trial is .Some(own) { t.content.marked(t.selected(), own) } else { t.content.clone() }
     scene.Text { content, ..t.base.clone() }
 }
 
-/// Lays the shown text out again after a change.
-priv fn Typing.relay(mut t: Typing, mut lib: page.Library) needs { native.C } fails { native.Failed } {
+/// Lays the shown text out again after a change, which ends a preview.
+fn Typing.relay(mut t: Typing, mut lib: page.Library) needs { native.C } fails { native.Failed } {
+    t.trial = .None
+    t.lay_out(mut lib)?
+    t.touch()
+}
+fn Typing.lay_out(mut t: Typing, mut lib: page.Library) needs { native.C } fails { native.Failed } {
     let shown = t.shown()
     t.lettering = page.lettering(mut lib, t.meta, shown)?
     t.key = named(t.meta, shown)
-    t.touch()
 }
 
-/// Marks a change the caret shows from, which ends a run of typing or deleting.
-priv fn Typing.touch(mut t: Typing) {
+/// Marks a change the caret shows from, which closes the ruby field and ends a run of typing or deleting.
+fn Typing.touch(mut t: Typing) {
+    t.annotating = .None
     t.run = .None
     t.version += 1
 }
 
 /// Keeps the content and selection for Undo before a change, unless it goes on the run the last one started, as a word typed
 /// or deleted undoes at once.
-priv fn Typing.keep(mut t: Typing, run: Option<Run>) {
+fn Typing.keep(mut t: Typing, run: Option<Run>) {
     if run is .None || run != t.run { t.undone.push(Held { content: t.content.clone(), caret: t.caret, anchor: t.anchor }) }
     t.redone.clear()
 }
@@ -139,7 +148,7 @@ pub fn Typing.retrace(mut t: Typing, mut lib: page.Library, way: Way) needs { na
 }
 
 /// The marks a character typed now takes: what the caret holds, the first selected character's, or the one's before the caret.
-priv fn Typing.marks_held(t: Typing) -> scene.CharStyle {
+fn Typing.marks_held(t: Typing) -> scene.CharStyle {
     if t.held is .Some(marks) { return marks.clone() }
     let range = t.selected()
     let at = range.from
@@ -377,7 +386,9 @@ pub fn Typing.rebase(mut t: Typing, mut lib: page.Library, meta: scene.Meta, tex
     if meta == t.meta && (scene.Text { content: scene.RichText {}, ..text.clone() }) == (scene.Text { content: scene.RichText {}, ..t.base.clone() }) { return }
     t.meta = meta.clone()
     t.base = text.clone()
+    let annotating = t.annotating.clone()
     t.relay(mut lib)?
+    t.annotating = annotating
 }
 
 /// The offset nearest a page point; the caret's own past the horizon.
@@ -392,7 +403,7 @@ pub fn Typing.compose(mut t: Typing, mut lib: page.Library, text: str, caret: u6
 }
 
 /// Types what the input method composed, as a press or leaving it does.
-priv fn Typing.settle(mut t: Typing) {
+fn Typing.settle(mut t: Typing) {
     let .Some(c) = std.mem.replace(mut t.composition, .None) else { return }
     t.keep(.Some(.Insert))
     let marks = t.marks_held()

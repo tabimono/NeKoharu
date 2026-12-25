@@ -272,8 +272,9 @@ priv fn Renderer.tiles(mut r: Renderer, session: scene.Session, id: scene.Id, fo
     .Some(r.keep_pixels(key, own, level))
 }
 
-/// What a layer draws, in its own coordinates: for a text the box it laid out in, and whether it runs past its frame.
-@derive(Copy, Eq) pub struct Extent { pub box: geom.Rect, pub overflowed: bool }
+/// What a layer draws, in its own coordinates: for a text the box it laid out in, whether it runs past its frame, and the
+/// scale fitting drew it at.
+@derive(Copy, Eq) pub struct Extent { pub box: geom.Rect, pub overflowed: bool, pub scale: Option<f32> = .None }
 
 /// What `id` draws on its own: a layer, a block's clean-up by its own id, or a block's translation; `None` when nothing.
 pub fn Renderer.extent(r: Renderer, frame: Frame, id: scene.Id) -> Option<Extent> { r.extent_in(frame.nodes, id) }
@@ -282,7 +283,7 @@ priv fn Renderer.extent_in(r: Renderer, nodes: Vec<Node>, id: scene.Id) -> Optio
     for node in nodes {
         if (node.letters == .Some(id) || node.letters is .None && node.layer == .Some(id)) && node.content is .Some(d) {
             return match r.kept[d.at].content {
-                .Text(t) => .Some(Extent { box: t.frame, overflowed: t.overflowed })
+                .Text(t) => .Some(Extent { box: t.frame, overflowed: t.overflowed, scale: .Some(t.scale) })
                 .Shape(v) => .Some(Extent { box: v.path.bounds(), overflowed: false })
                 .Pixels(p) => .Some(Extent { box: p.bounds(), overflowed: false })
                 .Drawing => .None

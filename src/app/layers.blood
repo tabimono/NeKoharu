@@ -138,6 +138,7 @@ fn State.follow(mut s: State) {
     s.followed = s.open[0].canvas.selection.clone()
     s.unfolded = s.open[0].canvas.single()
     s.fading = .None
+    s.bar_held = .None
     let rows: Vec<(scene.Id, u64)> = if s.on_page() is .Some(on) { shown_rows(on.layers) } else { [] }
     let picked = s.followed.clone()
     if s.on_page() is .Some(on) { for (id, b) in on.blocks() { if picked.contains(b.cleanup.head.id) || picked.contains(b.mask.head.id) { picked.push(id) } } }
@@ -187,7 +188,7 @@ priv fn State.pick_row(mut s: State, id: scene.Id, add: bool, range: bool) {
 }
 
 /// A patch of one value of a layer, in JSON.
-priv fn patched(id: scene.Id, json: str) -> scene.Op { .UpdateLayer { layer: id.text(), patch: scene.value_of(json) } }
+fn patched(id: scene.Id, json: str) -> scene.Op { .UpdateLayer { layer: id.text(), patch: scene.value_of(json) } }
 
 fn State.on_rows(mut s: State, lanes: work.Lanes, move msg: RowMsg, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
     if s.open.len() == 0 { return }

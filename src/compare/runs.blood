@@ -21,7 +21,7 @@ pub fn run(path: str, config: str, stages: str) needs { native.Torch, native.Sd,
             while runs.current() is .Some(_) {
                 for lane in idle.clone() { if runs.next(lane) is .Some(job) {
                     idle.retain { l => l != lane }
-                    lanes.order(lane, .Do { job, project: s.snapshot() })
+                    lanes.order(lane, .Do { job, project: s.snapshot(), under: [] })
                 } }
                 std.sys.Clock.sleep(std.time.millis(5))
                 for news in lanes.heard() {
@@ -30,7 +30,7 @@ pub fn run(path: str, config: str, stages: str) needs { native.Torch, native.Sd,
                         .Made { job, seen, ops } => {
                             let same = s.project.page(job.page) is .Some(p) && p == seen
                             if same { try { let _ = s.edit(job.stage.name(), ops.clone())? } catch { e => std.sys.Stdio.eprintln("$e") } }
-                            lanes.answer(job.lane(), if same { .Kept } else { .Again(s.snapshot()) })
+                            lanes.answer(job.lane(), if same { .Kept } else { .Again { now: s.snapshot(), shares: [] } })
                         }
                         .Ended { job, reason, alone } => {
                             if reason != "" { std.sys.Stdio.eprintln("${job.stage.name()} failed: $reason") }
