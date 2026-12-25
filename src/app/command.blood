@@ -22,7 +22,7 @@ priv fn State.run_label(s: State) -> str { s.words.t(if s.running() { "inference
 priv fn State.widths(s: State, mut v: ui.View<Msg>) -> (f32, f32) {
     let name = v.measure_text(s.model_name(s.pipeline.translator.model), font(10.0)).ceil() + 1.0
     let run = v.measure_text(s.run_label(), medium(11.0)).ceil() + 1.0
-    ((name + 52.0).min(208.0), run + 38.0)
+    ((name + 52.0).min(248.0), run + 38.0)
 }
 
 fn State.command_bar(s: State, mut v: ui.View<Msg>) {
@@ -32,7 +32,7 @@ fn State.command_bar(s: State, mut v: ui.View<Msg>) {
     v.stack("command", ui.Box { w: .Fill, h: .Fixed { pt: s.room.bar }, style: v.style(ui.Style { bg: .Some(t.title) }) }) { mut v =>
         v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, gap: 4.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
             let on = s.choice is .Some(_)
-            v.row("selector", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(if on { t.thin(t.primary, 0.1) } else { t.thin(t.fg, 0.05) }), hover_bg: .Some(t.thin(t.primary, 0.1)) }) }) { mut v =>
+            v.row("selector", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { bg: .Some(if on { t.thin(t.primary, 0.1) } else { t.thin(t.fg, 0.05) }), hover_bg: .Some(t.thin(t.primary, 0.1)) }) }) { mut v =>
                 v.on_click(.Choose(if on { .None } else { .Some(.Root) }))
                 v.describe(0, s.words.t("inference.selector"))
                 icon(mut v, "icon", if running { .Sparkles } else { .Bot }, 12.0, t.primary)
@@ -41,7 +41,7 @@ fn State.command_bar(s: State, mut v: ui.View<Msg>) {
             }
             let ready = running || s.open[0].page is .Some(_) && (s.chosen.whole || s.open[0].chosen.len() > 0)
             let fill = if running { t.primary } else { t.thin(t.primary, 0.8) }
-            v.row("run", ui.Box { w: .Fixed { pt: run }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(fill), hover_bg: .Some(if ready { t.thin(t.primary, 0.9) } else { fill }), opacity: if ready { 1.0 } else { 0.5 } }) }) { mut v =>
+            v.row("run", ui.Box { w: .Fixed { pt: run }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { bg: .Some(fill), hover_bg: .Some(if ready { t.thin(t.primary, 0.9) } else { fill }), opacity: if ready { 1.0 } else { 0.5 } }) }) { mut v =>
                 if ready { v.on_click(if running { .Stop } else { .Run }) }
                 v.describe(0, s.words.t(if running { "inference.stopProcessing" } else { "inference.runProcessing" }))
                 icon(mut v, "icon", if running { .Square } else { .Play }, 12.0, t.on_primary)
@@ -87,7 +87,7 @@ fn State.choices(s: State, mut v: ui.View<Msg>, choice: Choice) {
 
 /// How a menu or a card floats over what's under it.
 fn floating(mut v: ui.View<Msg>, t: Theme, pad: f32) -> ui.StyleId {
-    v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 8.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets.all(pad) })
+    v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets.all(pad) })
 }
 
 priv fn State.choice_root(s: State, mut v: ui.View<Msg>) {
@@ -100,7 +100,7 @@ priv fn State.choice_root(s: State, mut v: ui.View<Msg>) {
         ("inference.output", s.words.target(s.pipeline.translator.target), .Output)
     ]
     for (key, value, to) in rows {
-        v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.thin(t.primary, 0.1)) }) }) { mut v =>
+        v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { hover_bg: .Some(t.thin(t.primary, 0.1)) }) }) { mut v =>
             v.on_click(.Choose(.Some(to)))
             v.text("label", s.words.t(key), ink(mut v, t.fg, font(11.0)))
             v.row("held", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => v.text_box("value", value, .Hug, .Fixed { pt: 14.0 }, ink(mut v, t.muted, font(11.0))) }
@@ -108,7 +108,7 @@ priv fn State.choice_root(s: State, mut v: ui.View<Msg>) {
         }
     }
     v.col("between", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => rule(mut v, t, "rule", false) }
-    v.row("settings", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.thin(t.primary, 0.1)) }) }) { mut v =>
+    v.row("settings", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { hover_bg: .Some(t.thin(t.primary, 0.1)) }) }) { mut v =>
         v.on_click(.Settings(.Some(.Appearance)))
         icon(mut v, "icon", .Settings, 14.0, t.muted)
         v.text("label", s.words.t("menu.settings"), ink(mut v, t.muted, font(11.0)))
@@ -127,7 +127,7 @@ priv fn State.back_to(s: State, mut v: ui.View<Msg>, title: str) {
 
 priv fn State.option(s: State, mut v: ui.View<Msg>, label: str, detail: str, picked: bool, enabled: bool, move msg: Msg) {
     let t = s.theme
-    v.row(label, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 5.0), style: v.style(ui.Style { radius: 8.0, hover_bg: if enabled { .Some(t.thin(t.primary, 0.1)) } else { .None }, opacity: if enabled { 1.0 } else { 0.5 } }) }) { mut v =>
+    v.row(label, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 5.0), style: v.style(ui.Style { hover_bg: if enabled { .Some(t.thin(t.primary, 0.1)) } else { .None }, opacity: if enabled { 1.0 } else { 0.5 } }) }) { mut v =>
         if enabled { v.on_click(move msg) }
         v.col("about", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
             v.text_box("label", label, .Fill, .Hug, ink(mut v, t.fg, font(11.0)))

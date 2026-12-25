@@ -1,4 +1,4 @@
-/// Koharu's settings: `config.toml` in the user's folder, a table for each part of the app that has any.
+/// Tsurugi's settings: `config.toml` in the user's folder, a table for each part of the app that has any.
 Package {
     name: "config"
     caps: [.Fs]

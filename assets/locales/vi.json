@@ -25,13 +25,13 @@
     "cancel": "Hủy",
     "cancelled": "Đã hủy.",
     "emptyDescription": "Bạn có thể nhờ trợ lý kiểm tra, dịch, chỉnh sửa hoặc xử lý dự án. Trợ lý chỉ xem ảnh trang truyện khi cần.",
-    "emptyTitle": "Bạn muốn Koharu làm gì?",
+    "emptyTitle": "Bạn muốn Tsurugi làm gì?",
     "failed": "Trợ lý chưa thực hiện được yêu cầu.",
     "loading": "Đang tải trợ lý…",
-    "message": "Nhắn cho trợ lý Koharu",
+    "message": "Nhắn cho trợ lý Tsurugi",
     "model": "Mô hình",
     "newChat": "Cuộc trò chuyện mới",
-    "placeholder": "Yêu cầu Koharu hỗ trợ dự án này…",
+    "placeholder": "Yêu cầu Tsurugi hỗ trợ dự án này…",
     "reasoning": "Suy luận",
     "send": "Gửi",
     "thinking": "Đang suy nghĩ…",
@@ -70,7 +70,7 @@
   },
   "errors": {
     "actionFailed": "Không thể hoàn tất thao tác",
-    "fatalTitle": "Koharu không thể tiếp tục",
+    "fatalTitle": "Tsurugi không thể tiếp tục",
     "tryAgain": "Thử lại",
     "unknown": "Ứng dụng gặp lỗi chưa xác định."
   },
@@ -158,7 +158,7 @@
     "ongoing": "Đang ra",
     "popular": "Phổ biến",
     "removeAction": "Gỡ bộ truyện",
-    "removeDescription": "“{{title}}” sẽ được gỡ khỏi tủ truyện. Các dự án của từng chương vẫn được lưu trong Koharu.",
+    "removeDescription": "“{{title}}” sẽ được gỡ khỏi tủ truyện. Các dự án của từng chương vẫn được lưu trong Tsurugi.",
     "removeLabel": "Gỡ {{title}}",
     "removeTitle": "Gỡ bộ truyện này?",
     "search": "Tìm kiếm",
@@ -474,7 +474,7 @@
       "pets": {
         "character": "Nhân vật",
         "deepseek": "DeepSeek",
-        "description": "Sống trên màn hình nền, diễn lại việc Koharu đang làm, và có thể nhấc lên để chuyển chỗ.",
+        "description": "Sống trên màn hình nền, diễn lại việc Tsurugi đang làm, và có thể nhấc lên để chuyển chỗ.",
         "enabled": "Hiện",
         "koharu": "Shimoe Koharu",
         "size": "Kích thước",
@@ -515,14 +515,14 @@
     "features": {
       "brushCleans": "Cọ làm sạch trang",
       "brushCleansDescription": "Khi không chọn lớp nào, cọ vẽ lên lớp làm sạch bên dưới văn bản thay vì lên một lớp mới phía trên trang.",
-      "description": "Các tùy chọn chỉ có trong bản NeKoharu.",
+      "description": "Các tùy chọn không có trong Koharu.",
       "drawing": "Vẽ",
       "mergeDeleteOriginals": "Xóa trang gốc sau khi ghép",
       "mergeDeleteOriginalsDescription": "Xóa các trang nguồn sau khi ghép thành trang đôi. Khi tắt, các trang gốc vẫn ở trong dự án và chỉ các lớp văn bản và làm sạch được chuyển sang trang đôi.",
       "pages": "Trang",
       "pagesPerRequest": "Số trang mỗi yêu cầu",
       "pagesPerRequestDescription": "Số trang tối đa gửi đến mô hình ngôn ngữ trong một yêu cầu. Nếu nhiều hơn một, hình ảnh không được gửi kèm. 1 là dịch từng trang.",
-      "title": "Tính năng NeKoharu",
+      "title": "Tính năng Tsurugi",
       "translation": "Dịch"
     },
     "gallery": {
@@ -536,14 +536,14 @@
       "title": "Thư viện truyện"
     },
     "hardware": {
-      "architecture": "Khả năng tính toán CUDA của GPU này là {{version}}, còn Koharu cần {{required}} trở lên.",
-      "description": "Các bộ xử lý đồ họa (GPU) Koharu tìm thấy và bộ Koharu dùng để chạy mô hình.",
-      "driver": "Trình điều khiển của GPU này hỗ trợ CUDA {{version}}, còn Koharu cần CUDA {{required}} trở lên. Hãy cập nhật trình điều khiển NVIDIA.",
-      "failed": "Koharu không thể khởi động trên GPU này: {{error}}",
+      "architecture": "Khả năng tính toán CUDA của GPU này là {{version}}, còn Tsurugi cần {{required}} trở lên.",
+      "description": "Các bộ xử lý đồ họa (GPU) Tsurugi tìm thấy và bộ Tsurugi dùng để chạy mô hình.",
+      "driver": "Trình điều khiển của GPU này hỗ trợ CUDA {{version}}, còn Tsurugi cần CUDA {{required}} trở lên. Hãy cập nhật trình điều khiển NVIDIA.",
+      "failed": "Tsurugi không thể khởi động trên GPU này: {{error}}",
       "getDrivers": "Tải trình điều khiển NVIDIA",
       "gpus": "Bộ xử lý đồ họa",
       "memoryFree": "Còn trống {{free}}/{{total}}",
-      "none": "Koharu không tìm thấy bộ xử lý đồ họa nào có thể chạy mô hình.",
+      "none": "Tsurugi không tìm thấy bộ xử lý đồ họa nào có thể chạy mô hình.",
       "preparing": "Đang chuẩn bị bộ xử lý đồ họa…",
       "running": "Được chọn tự động cho các mô hình cục bộ",
       "title": "Phần cứng"
@@ -613,7 +613,7 @@
       "title": "Quy trình xử lý",
       "translator": {
         "instructions": "Chỉ dẫn bổ sung",
-        "instructionsDescription": "Bạn có thể ghi cách viết tên riêng, giọng văn hoặc yêu cầu khác bằng bất kỳ ngôn ngữ nào. Koharu sẽ giữ nguyên lời bạn viết và thêm vào sau chỉ dẫn hệ thống.",
+        "instructionsDescription": "Bạn có thể ghi cách viết tên riêng, giọng văn hoặc yêu cầu khác bằng bất kỳ ngôn ngữ nào. Tsurugi sẽ giữ nguyên lời bạn viết và thêm vào sau chỉ dẫn hệ thống.",
         "reasoning": "Suy luận",
         "reasoningDescription": "Cho phép mô hình suy luận khi dịch.",
         "targetLanguageDescription": "Chọn ngôn ngữ cho bản dịch.",
@@ -646,7 +646,7 @@
     "tabs": {
       "appearance": "Giao diện",
       "canvas": "Trang vẽ",
-      "features": "NeKoharu",
+      "features": "Tsurugi",
       "gallery": "Thư viện truyện",
       "hardware": "Phần cứng",
       "keyboard": "Bàn phím",
@@ -659,11 +659,11 @@
       "description": "Chọn phông cho các dự án mới. Muốn dùng những phông này trong dự án đang mở, vào Tệp → Dùng kiểu chữ mặc định.",
       "loadError": "Chưa tải được danh sách phông chữ. Bạn vẫn dùng được những phông đã chọn.",
       "restore": "Đặt lại phông chữ",
-      "restoreDescription": "Các lựa chọn phông ở đây sẽ trở về mặc định của Koharu. Các dự án đã tạo vẫn giữ kiểu chữ riêng.",
+      "restoreDescription": "Các lựa chọn phông ở đây sẽ trở về mặc định của Tsurugi. Các dự án đã tạo vẫn giữ kiểu chữ riêng.",
       "restoreTitle": "Đặt lại phông chữ cho mọi loại chữ viết?",
       "script": "Chữ viết",
       "styles": "Phông cho từng kiểu chữ",
-      "stylesDescription": "Nếu bản gốc dùng chữ viết tay, Koharu sẽ dùng phông ở dòng “Chữ viết tay” cho bản dịch. Kiểu nào chưa chọn phông sẽ dùng phông ở dòng “Kiểu cơ bản (Antique)” của cùng loại chữ viết.",
+      "stylesDescription": "Nếu bản gốc dùng chữ viết tay, Tsurugi sẽ dùng phông ở dòng “Chữ viết tay” cho bản dịch. Kiểu nào chưa chọn phông sẽ dùng phông ở dòng “Kiểu cơ bản (Antique)” của cùng loại chữ viết.",
       "title": "Phông chữ cho bản dịch"
     }
   },
@@ -681,20 +681,19 @@
     "newDescription": "Tạo dự án để lưu trang truyện, lời dịch và các bản xuất.",
     "newProject": "Dự án mới",
     "noResults": "Không tìm thấy dự án phù hợp.",
-    "projectKind": "Dự án Koharu",
+    "projectKind": "Dự án Tsurugi",
     "projectList": "Dự án",
     "projectName": "Tên dự án",
     "projectNamePlaceholder": "Dự án mới của tôi",
     "search": "Tìm dự án",
     "storageHint": "Các dự án được lưu trên máy tính này.",
-    "title": "Dự án",
     "views": "Hiển thị",
     "yourProjects": "Dự án của bạn"
   },
   "startup": {
-    "description": "Koharu đang tải các thành phần AI trên máy và mở không gian làm việc. Lần đầu có thể mất một lúc.",
+    "description": "Tsurugi đang tải các thành phần AI trên máy và mở không gian làm việc. Lần đầu có thể mất một lúc.",
     "status": "Đang khởi động các thành phần AI",
-    "title": "Đang chuẩn bị Koharu"
+    "title": "Đang chuẩn bị Tsurugi"
   },
   "status": {
     "zoom": "Thu phóng"
@@ -782,12 +781,12 @@
   },
   "updater": {
     "available": {
-      "description": "Koharu <strong>{{version}}</strong> đã sẵn sàng để cài đặt",
+      "description": "Tsurugi <strong>{{version}}</strong> đã sẵn sàng để cài đặt",
       "title": "Có bản cập nhật"
     },
     "close": "Đóng",
     "downloading": {
-      "subtitle": "Koharu {{version}}",
+      "subtitle": "Tsurugi {{version}}",
       "title": "Đang tải bản cập nhật…"
     },
     "error": {
@@ -796,7 +795,7 @@
     },
     "later": "Để sau",
     "latest": {
-      "description": "Koharu <strong>{{version}}</strong> là phiên bản mới nhất",
+      "description": "Tsurugi <strong>{{version}}</strong> là phiên bản mới nhất",
       "title": "Bạn đang dùng bản mới nhất"
     },
     "noNotes": "Không có ghi chú phát hành.",

@@ -95,5 +95,5 @@ priv fn gray(v: f32) -> scene.Rgba { scene.Rgba { r: v / 255.0, g: v / 255.0, b:
 /// The colours the canvas draws with, as pages have theirs.
 fn State.colors(s: State) -> canvas.Colors {
     let dark = s.theme.dark
-    canvas.Colors { workspace: s.ground(), selection: s.theme.selection(), ruler: gray(if dark { 0.0 } else { 255.0 }), ink: gray(if dark { 165.0 } else { 98.0 }) }
+    canvas.Colors { workspace: s.ground(), selection: SELECTION, ruler: gray(if dark { 0.0 } else { 255.0 }), ink: gray(if dark { 165.0 } else { 98.0 }) }
 }

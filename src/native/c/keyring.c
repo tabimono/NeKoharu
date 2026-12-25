@@ -94,7 +94,7 @@ static bool unlocked(ring *k, const char *path) {
 
 /* What the credential is found by, as `keyring` names it. */
 static void attributes(DBusMessageIter *at) {
-  const char *pairs[2][2] = {{"service", "koharu"}, {"username", "secrets"}};
+  const char *pairs[2][2] = {{"service", "tsurugi"}, {"username", "secrets"}};
   DBusMessageIter all, one;
   dbus_message_iter_open_container(at, DBUS_TYPE_ARRAY, "{ss}", &all);
   for (int i = 0; i < 2; i++) {
@@ -133,7 +133,7 @@ static bool found(ring *k, char item[256]) {
   dbus_message_unref(said);
   if (!fits) return false;
   const char *own = open_n ? open[0] : locked_n ? locked[0] : "";
-  if (open_n + locked_n > 1) { dbus_set_error(&k->error, DBUS_ERROR_FAILED, "it has more than one key for Koharu"); fits = false; }
+  if (open_n + locked_n > 1) { dbus_set_error(&k->error, DBUS_ERROR_FAILED, "it has more than one key for Tsurugi"); fits = false; }
   else if (strlen(own) < 256) strcpy(item, own);
   if (fits && !open_n && locked_n) fits = unlocked(k, item);
   dbus_free_string_array(open);
@@ -174,7 +174,7 @@ int64_t kh_keyring_get(void) {
 
 static void property(DBusMessageIter *all, const char *name, bool labels) {
   DBusMessageIter one, held;
-  const char *label = "keyring:secrets@koharu";
+  const char *label = "keyring:secrets@tsurugi";
   dbus_message_iter_open_container(all, DBUS_TYPE_DICT_ENTRY, NULL, &one);
   dbus_message_iter_append_basic(&one, DBUS_TYPE_STRING, &name);
   dbus_message_iter_open_container(&one, DBUS_TYPE_VARIANT, labels ? "s" : "a{ss}", &held);

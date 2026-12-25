@@ -3,26 +3,26 @@ Unicode true
 SetCompressor /SOLID lzma
 !include MUI2.nsh
 !include FileFunc.nsh
-!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Koharu"
+!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tsurugi"
 ; Pages are offered to it in Open With, and stay with the programs that open them.
-!define APP "Software\Classes\Applications\koharu.exe"
+!define APP "Software\Classes\Applications\tsurugi.exe"
 !macro opens type
   WriteRegStr HKCU "${APP}\SupportedTypes" ".${type}" ""
 !macroend
-Name "Koharu"
-OutFile "..\..\out\Koharu-setup.exe"
+Name "Tsurugi"
+OutFile "..\..\out\Tsurugi-setup.exe"
 RequestExecutionLevel user
-InstallDir "$LOCALAPPDATA\Programs\Koharu"
+InstallDir "$LOCALAPPDATA\Programs\Tsurugi"
 InstallDirRegKey HKCU "${KEY}" "InstallLocation"
 VIProductVersion "${NUMBERS}"
-VIAddVersionKey ProductName "Koharu"
-VIAddVersionKey FileDescription "Koharu Setup"
+VIAddVersionKey ProductName "Tsurugi"
+VIAddVersionKey FileDescription "Tsurugi Setup"
 VIAddVersionKey FileVersion "${VERSION}"
 VIAddVersionKey LegalCopyright "MIT OR Apache-2.0"
 
 !define MUI_ICON "..\..\assets\icon.ico"
 !define MUI_UNICON "..\..\assets\icon.ico"
-!define MUI_FINISHPAGE_RUN "$INSTDIR\koharu.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\tsurugi.exe"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -36,11 +36,11 @@ VIAddVersionKey LegalCopyright "MIT OR Apache-2.0"
 !macro closed un
 Function ${un}closed
   again:
-  IfFileExists "$INSTDIR\koharu.exe" 0 free
+  IfFileExists "$INSTDIR\tsurugi.exe" 0 free
   ClearErrors
-  FileOpen $0 "$INSTDIR\koharu.exe" a
+  FileOpen $0 "$INSTDIR\tsurugi.exe" a
   IfErrors 0 shut
-  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Koharu is running: close it first." /SD IDCANCEL IDRETRY again
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Tsurugi is running: close it first." /SD IDCANCEL IDRETRY again
   Abort
   shut:
   FileClose $0
@@ -54,15 +54,15 @@ Section
   Call closed
   SetOutPath "$INSTDIR"
   Delete "$INSTDIR\*.dll" ; What an older version had.
-  File "..\..\out\windows\Koharu\*"
+  File "..\..\out\windows\Tsurugi\*"
   WriteUninstaller "$INSTDIR\uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\Koharu.lnk" "$INSTDIR\koharu.exe"
-  WriteRegStr HKCU "Software\Classes\.khr" "" "Koharu.Project"
-  WriteRegStr HKCU "Software\Classes\Koharu.Project" "" "Koharu Project"
-  WriteRegStr HKCU "Software\Classes\Koharu.Project\DefaultIcon" "" "$INSTDIR\koharu.exe,0"
-  WriteRegStr HKCU "Software\Classes\Koharu.Project\shell\open\command" "" '"$INSTDIR\koharu.exe" "%1"'
-  WriteRegStr HKCU "${APP}\shell\open\command" "" '"$INSTDIR\koharu.exe" "%1"'
-  WriteRegStr HKCU "${APP}" "FriendlyAppName" "Koharu"
+  CreateShortcut "$SMPROGRAMS\Tsurugi.lnk" "$INSTDIR\tsurugi.exe"
+  WriteRegStr HKCU "Software\Classes\.khr" "" "Tsurugi.Project"
+  WriteRegStr HKCU "Software\Classes\Tsurugi.Project" "" "Tsurugi Project"
+  WriteRegStr HKCU "Software\Classes\Tsurugi.Project\DefaultIcon" "" "$INSTDIR\tsurugi.exe,0"
+  WriteRegStr HKCU "Software\Classes\Tsurugi.Project\shell\open\command" "" '"$INSTDIR\tsurugi.exe" "%1"'
+  WriteRegStr HKCU "${APP}\shell\open\command" "" '"$INSTDIR\tsurugi.exe" "%1"'
+  WriteRegStr HKCU "${APP}" "FriendlyAppName" "Tsurugi"
   !insertmacro opens khr
   !insertmacro opens png
   !insertmacro opens jpg
@@ -73,9 +73,9 @@ Section
   !insertmacro opens cbz
   !insertmacro opens cbr
   !insertmacro opens pdf
-  WriteRegStr HKCU "${KEY}" "DisplayName" "Koharu"
+  WriteRegStr HKCU "${KEY}" "DisplayName" "Tsurugi"
   WriteRegStr HKCU "${KEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\koharu.exe"
+  WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\tsurugi.exe"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKCU "${KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
@@ -90,16 +90,17 @@ SectionEnd
 Section "Uninstall"
   Call un.closed
   Delete "$INSTDIR\*.dll"
-  Delete "$INSTDIR\koharu.exe"
+  Delete "$INSTDIR\tsurugi.exe"
   Delete "$INSTDIR\LICENSE-MIT"
   Delete "$INSTDIR\LICENSE-APACHE"
+  Delete "$INSTDIR\OFL.txt"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
-  Delete "$SMPROGRAMS\Koharu.lnk"
+  Delete "$SMPROGRAMS\Tsurugi.lnk"
   ReadRegStr $0 HKCU "Software\Classes\.khr" ""
-  StrCmp $0 "Koharu.Project" 0 +2
+  StrCmp $0 "Tsurugi.Project" 0 +2
   DeleteRegKey HKCU "Software\Classes\.khr"
-  DeleteRegKey HKCU "Software\Classes\Koharu.Project"
+  DeleteRegKey HKCU "Software\Classes\Tsurugi.Project"
   DeleteRegKey HKCU "${APP}"
   DeleteRegKey HKCU "${KEY}"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'

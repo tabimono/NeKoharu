@@ -1,4 +1,4 @@
-/// The GGUF models Koharu offers, each pinned to a Hugging Face revision.
+/// The GGUF models Tsurugi offers, each pinned to a Hugging Face revision.
 namespace llm
 
 /// How a model picks its tokens; an unset setting leaves its sampler out.

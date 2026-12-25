@@ -1,4 +1,4 @@
-/// A model of Koharu's own: its file loaded to fit the device's free memory, and one conversation at a time in it. It keeps
+/// A model of Tsurugi's own: its file loaded to fit the device's free memory, and one conversation at a time in it. It keeps
 /// what it decoded after a reply, and the next prompt reuses the prefix they share, as llama-server's slots do. A recurrent
 /// or hybrid model's state can't be cut back to that prefix, nor a sliding window to one it has moved past, so a checkpoint
 /// of that state is kept just short of each prompt's end to go back to.

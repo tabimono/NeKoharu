@@ -106,12 +106,12 @@ fn State.activity_card(s: State, mut v: ui.View<Msg>) {
     let busy = a.download != "" || a.loading != "" || a.stage != "" || s.importing() || s.sending is .Some(_)
     if !busy && a.failures.len() == 0 { return }
     v.col("activity", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { left: 12.0, right: 12.0, top: 12.0, bottom: 8.0 }, style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
-        let style = v.style(ui.Style { bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 16.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.15, clip_children: true })
+        let style = v.style(ui.Style { bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.15, clip_children: true })
         v.col("card", ui.Box { w: if s.folded { .Hug } else { .Fixed { pt: 288.0 } }, style }) { mut v =>
             v.row("title", ui.Box { w: if s.folded { .Hug } else { .Fill }, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                 v.on_click(.Fold)
                 v.text("name", s.words.t("activity.title").upper(), ink(mut v, t.fg, semibold(10.0)))
-                if s.folded && busy { v.rect("busy", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(t.primary), radius: 3.0 }) }) }
+                if s.folded && busy { v.rect("busy", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(t.primary) }) }) }
                 if s.folded && a.failures.len() > 0 { icon(mut v, "failed", .CircleAlert, 12.0, t.danger) }
                 if !s.folded { v.spacer("gap", .Fill, .Fixed { pt: 1.0 }) }
                 icon(mut v, "fold", if s.folded { .ChevronUp } else { .ChevronDown }, 12.0, t.muted)
@@ -153,7 +153,7 @@ fn State.going(s: State, mut v: ui.View<Msg>, key: str, label: str, detail: str,
     let t = s.theme
     v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.all(12.0) }) { mut v =>
         v.col("mark", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
-            if stops { v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(t.primary), radius: 3.0 }) }) } else { icon(mut v, "icon", .Download, 14.0, t.primary) }
+            if stops { v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(t.primary) }) }) } else { icon(mut v, "icon", .Download, 14.0, t.primary) }
         }
         v.col("about", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
             v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
@@ -163,8 +163,8 @@ fn State.going(s: State, mut v: ui.View<Msg>, key: str, label: str, detail: str,
             if detail != "" { v.text_box("detail", detail, .Fill, .Fixed { pt: 13.0 }, ink(mut v, t.muted, font(10.0))) }
             // The card's width without its padding, the mark, and the button.
             let width: f32 = 288.0 - 2.0 - 24.0 - 26.0 - 34.0
-            v.stack("bar", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.well), radius: 2.0 }) }) { mut v =>
-                v.rect("done", ui.Box { w: .Fixed { pt: (width * done).max(4.0) }, h: .Fill, style: v.style(ui.Style { bg: .Some(t.primary), radius: 2.0 }) })
+            v.stack("bar", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.well) }) }) { mut v =>
+                v.rect("done", ui.Box { w: .Fixed { pt: (width * done).max(4.0) }, h: .Fill, style: v.style(ui.Style { bg: .Some(t.primary) }) })
             }
             if foot.0 != "" || foot.1 != "" {
                 v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
@@ -187,7 +187,7 @@ priv fn State.failed(s: State, mut v: ui.View<Msg>, why: str, where: str, what: 
             v.text_box("why", why, .Fill, .Hug, ink(mut v, t.danger, font(11.0)))
             if where != "" { v.text_box("where", where, .Fill, .Fixed { pt: 13.0 }, ink(mut v, t.muted, font(10.0))) }
         }
-        let style = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), border_w: 1.0, border: .Some(t.input), hover_bg: .Some(t.hover()) })
+        let style = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), border_w: 1.0, border: .Some(t.input), hover_bg: .Some(t.hover()) })
         pressable(mut v, "copy", s.words.t(if s.copying == why { "common.copied" } else { "common.copy" }), .Hug, 24.0, style, ink(mut v, t.fg, font(10.0)), .Copy(why.clone()))
         icon_button(mut v, t, "dismiss", .X, s.words.t("activity.dismiss"), 24.0, false, t.muted, .Dismiss(what))
     }

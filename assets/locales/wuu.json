@@ -25,13 +25,13 @@
     "cancel": "取消",
     "cancelled": "取消哉。",
     "emptyDescription": "让智能体检查、翻译、编辑或者处理箇个项目。有需要个辰光，伊才会查看页面图像。",
-    "emptyTitle": "侬想让 Koharu 做啥？",
+    "emptyTitle": "侬想让 Tsurugi 做啥？",
     "failed": "智能体个请求失败哉。",
     "loading": "来勒加载智能体…",
-    "message": "发消息畀 Koharu 智能体",
+    "message": "发消息畀 Tsurugi 智能体",
     "model": "模型",
     "newChat": "新对话",
-    "placeholder": "让 Koharu 帮侬处理箇个项目…",
+    "placeholder": "让 Tsurugi 帮侬处理箇个项目…",
     "reasoning": "推理",
     "send": "发送",
     "thinking": "来勒忖…",
@@ -70,7 +70,7 @@
   },
   "errors": {
     "actionFailed": "迭个操作做弗好",
-    "fatalTitle": "Koharu 运行弗下去哉",
+    "fatalTitle": "Tsurugi 运行弗下去哉",
     "tryAgain": "再试一趟",
     "unknown": "原生应用返转来一个弗晓得个错误。"
   },
@@ -158,7 +158,7 @@
     "ongoing": "连载中",
     "popular": "热门",
     "removeAction": "拿脱系列",
-    "removeDescription": "伊会拿“{{title}}”从侬个系列里拿脱。伊章节个项目还留勒 Koharu 里。",
+    "removeDescription": "伊会拿“{{title}}”从侬个系列里拿脱。伊章节个项目还留勒 Tsurugi 里。",
     "removeLabel": "拿{{title}}拿脱",
     "removeTitle": "拿系列拿脱？",
     "search": "搜",
@@ -474,7 +474,7 @@
       "pets": {
         "character": "角色",
         "deepseek": "DeepSeek",
-        "description": "蹲辣桌面浪，会得跟牢 Koharu 个工作做动作，也好拎起来调只地方。",
+        "description": "蹲辣桌面浪，会得跟牢 Tsurugi 个工作做动作，也好拎起来调只地方。",
         "enabled": "显示",
         "koharu": "下江小春",
         "size": "大小",
@@ -515,14 +515,14 @@
     "features": {
       "brushCleans": "画笔清理页面",
       "brushCleansDescription": "呒没选图层个辰光，画笔画辣文本下头个清理图层浪，勿是页面浪向个新图层。",
-      "description": "NeKoharu 独有个选项。",
+      "description": "Koharu 呒没个选项。",
       "drawing": "画图",
       "mergeDeleteOriginals": "并好以后删脱原来个页面",
       "mergeDeleteOriginalsDescription": "页面并成跨页以后删脱原来个页面。关脱个辰光原来个页面还辣项目里，只有文本搭清理图层搬到跨页浪。",
       "pages": "页面",
       "pagesPerRequest": "每趟请求个页数",
       "pagesPerRequestDescription": "一趟请求顶多发拨语言模型几页。多于一页个辰光勿发图像。1 就是一页一页翻译。",
-      "title": "NeKoharu 功能",
+      "title": "Tsurugi 功能",
       "translation": "翻译"
     },
     "gallery": {
@@ -536,14 +536,14 @@
       "title": "图库"
     },
     "hardware": {
-      "architecture": "伊个 CUDA 计算能力是 {{version}}，Koharu 要 {{required}} 或者更高。",
-      "description": "Koharu 寻着个图形处理器（GPU），搭伊跑模型用个迪只。",
-      "driver": "伊个驱动支持 CUDA {{version}}，Koharu 要 CUDA {{required}} 或者更新个版本。请更新 NVIDIA 驱动。",
-      "failed": "Koharu 勿能够勒迪只 GPU 浪启动：{{error}}",
+      "architecture": "伊个 CUDA 计算能力是 {{version}}，Tsurugi 要 {{required}} 或者更高。",
+      "description": "Tsurugi 寻着个图形处理器（GPU），搭伊跑模型用个迪只。",
+      "driver": "伊个驱动支持 CUDA {{version}}，Tsurugi 要 CUDA {{required}} 或者更新个版本。请更新 NVIDIA 驱动。",
+      "failed": "Tsurugi 勿能够勒迪只 GPU 浪启动：{{error}}",
       "getDrivers": "去拿 NVIDIA 驱动",
       "gpus": "图形处理器",
       "memoryFree": "{{total}} 里向空 {{free}}",
-      "none": "Koharu 呒没寻着好跑模型个图形处理器。",
+      "none": "Tsurugi 呒没寻着好跑模型个图形处理器。",
       "preparing": "来勒准备图形处理器…",
       "running": "自动拣来跑本地模型",
       "title": "硬件"
@@ -613,7 +613,7 @@
       "title": "处理流程",
       "translator": {
         "instructions": "额外指示",
-        "instructionsDescription": "可以勿填，用啥个语言、啥个格式写侪可以，比方讲名字哪能写、语气哪能。Koharu 会照原样接勒自家个系统提示词后头。",
+        "instructionsDescription": "可以勿填，用啥个语言、啥个格式写侪可以，比方讲名字哪能写、语气哪能。Tsurugi 会照原样接勒自家个系统提示词后头。",
         "reasoning": "推理",
         "reasoningDescription": "翻译个辰光用模型推理。",
         "targetLanguageDescription": "选译文要用个目标语言。",
@@ -646,7 +646,7 @@
     "tabs": {
       "appearance": "外观",
       "canvas": "画布",
-      "features": "NeKoharu",
+      "features": "Tsurugi",
       "gallery": "图库",
       "hardware": "硬件",
       "keyboard": "键盘",
@@ -659,7 +659,7 @@
       "description": "每种书写系统里新项目开头用个书体。后首项目保留自家个书体，“文件 → 使用默认书体”好再套用箇些。",
       "loadError": "字体加载失败哉。已经设好个字体还是照用。",
       "restore": "恢复默认",
-      "restoreDescription": "所有书写系统个书体侪会恢复成 Koharu 个默认值，箇搭设定个字体会得弄脱；项目保留自家个书体。",
+      "restoreDescription": "所有书写系统个书体侪会恢复成 Tsurugi 个默认值，箇搭设定个字体会得弄脱；项目保留自家个书体。",
       "restoreTitle": "要恢复默认书体哦？",
       "script": "书写系统",
       "styles": "书体",
@@ -681,20 +681,19 @@
     "newDescription": "建一个清爽个工作区，用来放页面、译文搭导出文件。",
     "newProject": "新建项目",
     "noResults": "呒没搭搿个搜索对得上个项目。",
-    "projectKind": "Koharu 项目",
+    "projectKind": "Tsurugi 项目",
     "projectList": "项目",
     "projectName": "项目名称",
     "projectNamePlaceholder": "我个新项目",
     "search": "搜项目",
     "storageHint": "项目保存在本机里向。",
-    "title": "项目",
     "views": "视图",
     "yourProjects": "侬个项目"
   },
   "startup": {
     "description": "来勒加载本地 AI 运行时搭准备工作区。头一趟启动作兴要等一歇。",
     "status": "来勒初始化本地运行时",
-    "title": "来勒准备 Koharu"
+    "title": "来勒准备 Tsurugi"
   },
   "status": {
     "zoom": "缩放"
@@ -782,12 +781,12 @@
   },
   "updater": {
     "available": {
-      "description": "Koharu <strong>{{version}}</strong> 已经准备好安装哉",
+      "description": "Tsurugi <strong>{{version}}</strong> 已经准备好安装哉",
       "title": "有新版本哉"
     },
     "close": "关闭",
     "downloading": {
-      "subtitle": "Koharu {{version}}",
+      "subtitle": "Tsurugi {{version}}",
       "title": "来勒下载更新…"
     },
     "error": {
@@ -796,7 +795,7 @@
     },
     "later": "后首来再更新",
     "latest": {
-      "description": "Koharu <strong>{{version}}</strong> 已经是最新版本哉",
+      "description": "Tsurugi <strong>{{version}}</strong> 已经是最新版本哉",
       "title": "呒没更新"
     },
     "noNotes": "呒没发行说明。",

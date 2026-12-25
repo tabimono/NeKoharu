@@ -101,7 +101,7 @@ enum Msg {
     /// The script whose styles the settings show, and what one of them sets there.
     Script(str)
     Style { kernel: scene.Kernel, set: Styled }
-    /// Koharu's own styles in place of the user's, asked about first.
+    /// Tsurugi's own styles in place of the user's, asked about first.
     Restore(bool)
     Restored
     /// The pointer came over the GPU's button or left it, and the card's delay is over.
@@ -354,7 +354,7 @@ struct State {
     chat: Chat = Chat {}
     browse: Browse = Browse {}
     reading: Reading = Reading {}
-    /// Whether what Koharu is shows, what a check for a newer version found, its notes as they're set, and whether one goes on.
+    /// Whether what Tsurugi is shows, what a check for a newer version found, its notes as they're set, and whether one goes on.
     about: bool = false
     update: Option<Update> = .None
     notes: Prose = Prose {}

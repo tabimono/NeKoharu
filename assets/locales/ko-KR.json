@@ -25,13 +25,13 @@
     "cancel": "취소",
     "cancelled": "취소되었습니다.",
     "emptyDescription": "에이전트에게 이 프로젝트의 검사, 번역, 편집 또는 처리를 요청하세요. 페이지 이미지는 필요할 때만 확인합니다.",
-    "emptyTitle": "Koharu에게 무엇을 시킬까요?",
+    "emptyTitle": "Tsurugi에게 무엇을 시킬까요?",
     "failed": "에이전트 요청에 실패했습니다.",
     "loading": "에이전트 불러오는 중…",
-    "message": "Koharu 에이전트에게 메시지 보내기",
+    "message": "Tsurugi 에이전트에게 메시지 보내기",
     "model": "모델",
     "newChat": "새 채팅",
-    "placeholder": "Koharu에게 이 프로젝트 작업 요청…",
+    "placeholder": "Tsurugi에게 이 프로젝트 작업 요청…",
     "reasoning": "추론",
     "send": "보내기",
     "thinking": "생각 중…",
@@ -70,7 +70,7 @@
   },
   "errors": {
     "actionFailed": "작업을 완료할 수 없습니다",
-    "fatalTitle": "Koharu를 계속 실행할 수 없습니다",
+    "fatalTitle": "Tsurugi를 계속 실행할 수 없습니다",
     "tryAgain": "다시 시도",
     "unknown": "네이티브 애플리케이션이 알 수 없는 오류를 반환했습니다."
   },
@@ -158,7 +158,7 @@
     "ongoing": "연재 중",
     "popular": "인기",
     "removeAction": "시리즈 제거",
-    "removeDescription": "“{{title}}”을(를) 내 시리즈에서 제거합니다. 회차 프로젝트는 Koharu에 남습니다.",
+    "removeDescription": "“{{title}}”을(를) 내 시리즈에서 제거합니다. 회차 프로젝트는 Tsurugi에 남습니다.",
     "removeLabel": "{{title}} 제거",
     "removeTitle": "시리즈를 제거할까요?",
     "search": "검색",
@@ -474,7 +474,7 @@
       "pets": {
         "character": "캐릭터",
         "deepseek": "DeepSeek",
-        "description": "바탕 화면에서 지내며 Koharu가 하는 일에 맞춰 움직이고, 집어서 옮길 수 있습니다.",
+        "description": "바탕 화면에서 지내며 Tsurugi가 하는 일에 맞춰 움직이고, 집어서 옮길 수 있습니다.",
         "enabled": "표시",
         "koharu": "시모에 코하루",
         "size": "크기",
@@ -515,14 +515,14 @@
     "features": {
       "brushCleans": "브러시로 페이지 정리",
       "brushCleansDescription": "레이어를 선택하지 않으면 브러시가 페이지 위의 새 레이어 대신 텍스트 아래의 정리 레이어에 그립니다.",
-      "description": "NeKoharu 포크 전용 옵션입니다.",
+      "description": "Koharu에는 없는 옵션입니다.",
       "drawing": "그리기",
       "mergeDeleteOriginals": "병합 후 원본 페이지 삭제",
       "mergeDeleteOriginalsDescription": "페이지를 맞춤으로 병합한 후 원본 페이지를 삭제합니다. 꺼져 있으면 원본 페이지가 유지되고 텍스트 및 정리 레이어만 맞춤으로 이동합니다.",
       "pages": "페이지",
       "pagesPerRequest": "요청당 페이지 수",
       "pagesPerRequestDescription": "한 번의 요청으로 언어 모델에 보내는 최대 페이지 수입니다. 두 페이지 이상이면 이미지를 보내지 않습니다. 1이면 한 페이지씩 번역합니다.",
-      "title": "NeKoharu 기능",
+      "title": "Tsurugi 기능",
       "translation": "번역"
     },
     "gallery": {
@@ -536,9 +536,9 @@
       "title": "갤러리"
     },
     "hardware": {
-      "architecture": "CUDA 연산 능력이 {{version}}이지만 Koharu에는 {{required}} 이상이 필요합니다.",
-      "description": "Koharu가 찾은 GPU와 모델을 실행하는 GPU입니다.",
-      "driver": "드라이버가 CUDA {{version}}까지 지원하지만 Koharu에는 CUDA {{required}} 이상이 필요합니다. NVIDIA 드라이버를 업데이트하세요.",
+      "architecture": "CUDA 연산 능력이 {{version}}이지만 Tsurugi에는 {{required}} 이상이 필요합니다.",
+      "description": "Tsurugi가 찾은 GPU와 모델을 실행하는 GPU입니다.",
+      "driver": "드라이버가 CUDA {{version}}까지 지원하지만 Tsurugi에는 CUDA {{required}} 이상이 필요합니다. NVIDIA 드라이버를 업데이트하세요.",
       "failed": "이 GPU에서 시작하지 못했습니다: {{error}}",
       "getDrivers": "NVIDIA 드라이버 받기",
       "gpus": "GPU",
@@ -613,7 +613,7 @@
       "title": "파이프라인",
       "translator": {
         "instructions": "추가 지시",
-        "instructionsDescription": "선택 사항이며 어떤 언어와 형식으로든 쓸 수 있습니다(이름 표기나 말투 등). Koharu는 자체 시스템 프롬프트 뒤에 쓴 그대로 덧붙입니다.",
+        "instructionsDescription": "선택 사항이며 어떤 언어와 형식으로든 쓸 수 있습니다(이름 표기나 말투 등). Tsurugi는 자체 시스템 프롬프트 뒤에 쓴 그대로 덧붙입니다.",
         "reasoning": "추론",
         "reasoningDescription": "번역할 때 모델 추론을 사용합니다.",
         "targetLanguageDescription": "텍스트를 번역할 언어를 선택합니다.",
@@ -646,7 +646,7 @@
     "tabs": {
       "appearance": "모양",
       "canvas": "캔버스",
-      "features": "NeKoharu",
+      "features": "Tsurugi",
       "gallery": "갤러리",
       "hardware": "하드웨어",
       "keyboard": "키보드",
@@ -659,7 +659,7 @@
       "description": "새 프로젝트가 처음에 쓰는 서체를 문자 체계별로 설정합니다. 그 뒤로는 프로젝트가 자체 서체를 가지며, 파일 → 기본 서체 사용으로 이 서체를 다시 적용할 수 있습니다.",
       "loadError": "글꼴을 불러오지 못했습니다. 이미 설정한 글꼴은 그대로 쓰입니다.",
       "restore": "기본값 복원",
-      "restoreDescription": "모든 문자 체계의 서체가 Koharu 기본값으로 돌아가고 여기서 설정한 글꼴은 사라집니다. 프로젝트는 자체 서체를 유지합니다.",
+      "restoreDescription": "모든 문자 체계의 서체가 Tsurugi 기본값으로 돌아가고 여기서 설정한 글꼴은 사라집니다. 프로젝트는 자체 서체를 유지합니다.",
       "restoreTitle": "기본 서체로 복원할까요?",
       "script": "문자 체계",
       "styles": "서체",
@@ -681,20 +681,19 @@
     "newDescription": "페이지, 번역 및 내보내기를 위한 새 작업 공간을 만드세요.",
     "newProject": "새 프로젝트",
     "noResults": "이 검색과 일치하는 프로젝트가 없습니다.",
-    "projectKind": "Koharu 프로젝트",
+    "projectKind": "Tsurugi 프로젝트",
     "projectList": "프로젝트",
     "projectName": "프로젝트 이름",
     "projectNamePlaceholder": "새 프로젝트",
     "search": "프로젝트 검색",
     "storageHint": "프로젝트는 이 컴퓨터에 로컬로 저장됩니다.",
-    "title": "프로젝트",
     "views": "보기",
     "yourProjects": "내 프로젝트"
   },
   "startup": {
     "description": "로컬 AI 런타임을 불러오고 작업 공간을 준비하고 있습니다. 처음 실행할 때는 잠시 걸릴 수 있습니다.",
     "status": "로컬 런타임 초기화 중",
-    "title": "Koharu 준비 중"
+    "title": "Tsurugi 준비 중"
   },
   "status": {
     "zoom": "확대/축소"
@@ -782,12 +781,12 @@
   },
   "updater": {
     "available": {
-      "description": "코하루 <strong>{{version}}</strong>을(를) 설치할 수 있습니다",
+      "description": "Tsurugi <strong>{{version}}</strong>을(를) 설치할 수 있습니다",
       "title": "업데이트 사용 가능"
     },
     "close": "닫기",
     "downloading": {
-      "subtitle": "코하루 {{version}}",
+      "subtitle": "Tsurugi {{version}}",
       "title": "업데이트 다운로드 중…"
     },
     "error": {
@@ -796,7 +795,7 @@
     },
     "later": "나중에",
     "latest": {
-      "description": "코하루 <strong>{{version}}</strong>은(는) 최신 버전입니다",
+      "description": "Tsurugi <strong>{{version}}</strong>은(는) 최신 버전입니다",
       "title": "업데이트 없음"
     },
     "noNotes": "릴리스 노트가 제공되지 않았습니다.",

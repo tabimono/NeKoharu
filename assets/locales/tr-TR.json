@@ -25,13 +25,13 @@
     "cancel": "İptal",
     "cancelled": "İptal edildi.",
     "emptyDescription": "Ajandan bu projeyi incelemesini, çevirmesini, düzenlemesini veya işlemesini isteyin. Sayfa görüntülerini yalnızca gerektiğinde görür.",
-    "emptyTitle": "Koharu ne yapsın?",
+    "emptyTitle": "Tsurugi ne yapsın?",
     "failed": "Ajan isteği başarısız oldu.",
     "loading": "Ajan yükleniyor…",
-    "message": "Koharu Ajanına mesaj gönder",
+    "message": "Tsurugi Ajanına mesaj gönder",
     "model": "Model",
     "newChat": "Yeni sohbet",
-    "placeholder": "Koharu’dan bu proje üzerinde çalışmasını isteyin…",
+    "placeholder": "Tsurugi’den bu proje üzerinde çalışmasını isteyin…",
     "reasoning": "Akıl yürütme",
     "send": "Gönder",
     "thinking": "Düşünüyor…",
@@ -70,7 +70,7 @@
   },
   "errors": {
     "actionFailed": "İşlem tamamlanamadı",
-    "fatalTitle": "Koharu devam edemedi",
+    "fatalTitle": "Tsurugi devam edemedi",
     "tryAgain": "Tekrar dene",
     "unknown": "Yerel uygulama bilinmeyen bir hata döndürdü."
   },
@@ -158,7 +158,7 @@
     "ongoing": "Devam eden",
     "popular": "Popüler",
     "removeAction": "Seriyi kaldır",
-    "removeDescription": "Bu, “{{title}}” serisini serilerinizden kaldırır. Bölümlerinin projeleri Koharu’da kalır.",
+    "removeDescription": "Bu, “{{title}}” serisini serilerinizden kaldırır. Bölümlerinin projeleri Tsurugi’de kalır.",
     "removeLabel": "{{title}} serisini kaldır",
     "removeTitle": "Seri kaldırılsın mı?",
     "search": "Ara",
@@ -474,7 +474,7 @@
       "pets": {
         "character": "Karakter",
         "deepseek": "DeepSeek",
-        "description": "Masaüstünde yaşar, Koharu’nun yaptığı işi canlandırır ve tutulup taşınabilir.",
+        "description": "Masaüstünde yaşar, Tsurugi’nin yaptığı işi canlandırır ve tutulup taşınabilir.",
         "enabled": "Göster",
         "koharu": "Shimoe Koharu",
         "size": "Boyut",
@@ -515,14 +515,14 @@
     "features": {
       "brushCleans": "Fırça sayfayı temizler",
       "brushCleansDescription": "Katman seçili değilken fırça, sayfanın üstündeki yeni bir katman yerine metnin altındaki temizlik katmanına boyar.",
-      "description": "Yalnızca NeKoharu çatalına özgü seçenekler.",
+      "description": "Koharu’da olmayan seçenekler.",
       "drawing": "Çizim",
       "mergeDeleteOriginals": "Birleştirme sonrası orijinal sayfaları sil",
       "mergeDeleteOriginalsDescription": "Sayfalar bir açılıma birleştirildikten sonra kaynak sayfaları siler. Kapalıyken orijinal sayfalar projede kalır ve yalnızca metin ve temizlik katmanları açılıma taşınır.",
       "pages": "Sayfalar",
       "pagesPerRequest": "İstek başına sayfa",
       "pagesPerRequestDescription": "Dil modeline tek istekte gönderilen en fazla sayfa sayısı. Birden fazlası görselleri olmadan gider. 1 ise sayfa sayfa çevrilir.",
-      "title": "NeKoharu Özellikleri",
+      "title": "Tsurugi Özellikleri",
       "translation": "Çeviri"
     },
     "gallery": {
@@ -536,14 +536,14 @@
       "title": "Galeri"
     },
     "hardware": {
-      "architecture": "CUDA işlem kapasitesi {{version}}; Koharu ise {{required}} veya üzerini gerektiriyor.",
-      "description": "Koharu'nun bulduğu grafik işlemciler (GPU) ve modellerini çalıştırdığı işlemci.",
-      "driver": "Sürücüsü CUDA {{version}} sürümünü destekliyor; Koharu ise CUDA {{required}} veya daha yenisini gerektiriyor. NVIDIA sürücüsünü güncelleyin.",
-      "failed": "Koharu bu işlemcide başlatılamadı: {{error}}",
+      "architecture": "CUDA işlem kapasitesi {{version}}; Tsurugi ise {{required}} veya üzerini gerektiriyor.",
+      "description": "Tsurugi'nin bulduğu grafik işlemciler (GPU) ve modellerini çalıştırdığı işlemci.",
+      "driver": "Sürücüsü CUDA {{version}} sürümünü destekliyor; Tsurugi ise CUDA {{required}} veya daha yenisini gerektiriyor. NVIDIA sürücüsünü güncelleyin.",
+      "failed": "Tsurugi bu işlemcide başlatılamadı: {{error}}",
       "getDrivers": "NVIDIA sürücülerini indir",
       "gpus": "Grafik işlemciler",
       "memoryFree": "{{total}} içinde {{free}} boş",
-      "none": "Koharu, model çalıştırabileceği bir grafik işlemci bulamadı.",
+      "none": "Tsurugi, model çalıştırabileceği bir grafik işlemci bulamadı.",
       "preparing": "Grafik işlemci hazırlanıyor…",
       "running": "Yerel modeller için otomatik seçildi",
       "title": "Donanım"
@@ -613,7 +613,7 @@
       "title": "İşlem hattı",
       "translator": {
         "instructions": "Ek talimatlar",
-        "instructionsDescription": "İsteğe bağlı, herhangi bir dilde ve biçimde; örneğin bir adın yazılışı ya da üslup. Koharu bunları kendi sistem isteminin ardından olduğu gibi ekler.",
+        "instructionsDescription": "İsteğe bağlı, herhangi bir dilde ve biçimde; örneğin bir adın yazılışı ya da üslup. Tsurugi bunları kendi sistem isteminin ardından olduğu gibi ekler.",
         "reasoning": "Akıl yürütme",
         "reasoningDescription": "Çeviri sırasında model akıl yürütmesini kullanır.",
         "targetLanguageDescription": "Metnin çevrileceği dili seçin.",
@@ -646,7 +646,7 @@
     "tabs": {
       "appearance": "Görünüm",
       "canvas": "Tuval",
-      "features": "NeKoharu",
+      "features": "Tsurugi",
       "gallery": "Galeri",
       "hardware": "Donanım",
       "keyboard": "Klavye",
@@ -659,7 +659,7 @@
       "description": "Her yeni projenin başladığı stiller, yazı sistemine göre. Sonrasında proje kendi stillerini tutar: Dosya → Varsayılan Stilleri Kullan bunları yeniden uygular.",
       "loadError": "Yazı tipleri yüklenemedi. Önceden ayarlanan yazı tipleri yine kullanılır.",
       "restore": "Varsayılanları geri yükle",
-      "restoreDescription": "Tüm yazı sistemlerinin stilleri Koharu'nunkilere döner. Burada ayarladığınız yazı tipleri kaybolur; projeler kendi stillerini korur.",
+      "restoreDescription": "Tüm yazı sistemlerinin stilleri Tsurugi'ninkilere döner. Burada ayarladığınız yazı tipleri kaybolur; projeler kendi stillerini korur.",
       "restoreTitle": "Varsayılan stiller geri yüklensin mi?",
       "script": "Yazı sistemi",
       "styles": "Stiller",
@@ -681,20 +681,19 @@
     "newDescription": "Sayfalarınız, çevirileriniz ve dışa aktarımlarınız için temiz bir çalışma alanı oluşturun.",
     "newProject": "Yeni proje",
     "noResults": "Bu aramayla eşleşen proje yok.",
-    "projectKind": "Koharu projesi",
+    "projectKind": "Tsurugi projesi",
     "projectList": "Projeler",
     "projectName": "Proje adı",
     "projectNamePlaceholder": "Yeni projem",
     "search": "Proje ara",
     "storageHint": "Projeler bu bilgisayarda yerel olarak saklanır.",
-    "title": "Projeler",
     "views": "Görünüm",
     "yourProjects": "Projeleriniz"
   },
   "startup": {
     "description": "Yerel yapay zekâ çalışma zamanları yükleniyor ve çalışma alanı hazırlanıyor. İlk açılış biraz sürebilir.",
     "status": "Yerel çalışma zamanları başlatılıyor",
-    "title": "Koharu hazırlanıyor"
+    "title": "Tsurugi hazırlanıyor"
   },
   "status": {
     "zoom": "Yakınlaştırma"
@@ -782,12 +781,12 @@
   },
   "updater": {
     "available": {
-      "description": "Koharu <strong>{{version}}</strong> yüklenmeye hazır",
+      "description": "Tsurugi <strong>{{version}}</strong> yüklenmeye hazır",
       "title": "Güncelleme mevcut"
     },
     "close": "Kapat",
     "downloading": {
-      "subtitle": "Koharu {{version}}",
+      "subtitle": "Tsurugi {{version}}",
       "title": "Güncelleme indiriliyor…"
     },
     "error": {
@@ -796,7 +795,7 @@
     },
     "later": "Daha sonra",
     "latest": {
-      "description": "Koharu <strong>{{version}}</strong> en son sürüm",
+      "description": "Tsurugi <strong>{{version}}</strong> en son sürüm",
       "title": "Güncelleme yok"
     },
     "noNotes": "Sürüm notu sağlanmadı.",

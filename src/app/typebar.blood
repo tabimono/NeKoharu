@@ -551,13 +551,13 @@ fn State.type_bar(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
     let p: view Typo = s.typo[0]
     let paragraph = p.texts.len() > 0
-    s.context_bar(mut v, "type", s.bar_held ?? p.bounds, 466.0, 54.0) { mut v =>
+    s.context_bar(mut v, "type", s.bar_held ?? p.bounds, 490.0, 54.0) { mut v =>
         // With every text locked it shows their values dimmed and takes no input.
         v.stack("whole", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: if p.locked { 0.5 } else { 1.0 } }) }) { mut v =>
             v.col("rows", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
                 v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: 6.0 }) { mut v =>
-                    s.drops(mut v, "kernel", .Kernel, s.words.t("styles.kernel"), 104.0) { mut v =>
-                        v.stack("tile", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, pad: ui.Insets.all(3.0), style: v.style(ui.Style { radius: 3.0, bg: .Some(t.thin(t.primary, 0.1)) }) }) { mut v => icon(mut v, "icon", .Pilcrow, 10.0, t.primary) }
+                    s.drops(mut v, "kernel", .Kernel, s.words.t("styles.kernel"), 116.0) { mut v =>
+                        v.stack("tile", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(t.thin(t.primary, 0.1)) }) }) { mut v => icon(mut v, "icon", .Pilcrow, 10.0, t.primary) }
                         v.text_box("name", if p.kernel is .Some(k) { "${s.words.t("styles.kernels.${k.name()}")}${if p.overridden { "+" } else { "" }}" } else { "" }, .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.fg, font(11.0)))
                     }
                     s.drops(mut v, "family", .Family, s.words.t("inspector.font"), 134.0) { mut v => if p.family == "" { v.spacer("none", .Fill, .Fixed { pt: 1.0 }) } else { s.font_look(mut v, p.family, 14.0, 106.0) } }
@@ -566,7 +566,7 @@ fn State.type_bar(s: State, mut v: ui.View<Msg>) {
                     s.measured(mut v, .Leading, .UnfoldVertical, "inspector.leading", "inspector.chooseLeading", false)
                 }
                 v.row("bottom", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: 6.0 }) { mut v =>
-                    v.stack("shelf", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, pad: ui.Insets.all(5.0), style: v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(t.input), bg: .Some(t.canvas), hover_bg: .Some(t.hover()) }) }) { mut v => icon(mut v, "icon", .Bookmark, 14.0, if s.shelf_at is .Some(_) { t.fg } else { t.muted }) }
+                    v.stack("shelf", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, pad: ui.Insets.all(5.0), style: v.style(ui.Style { border_w: 1.0, border: .Some(t.input), bg: .Some(t.canvas), hover_bg: .Some(t.hover()) }) }) { mut v => icon(mut v, "icon", .Bookmark, 14.0, if s.shelf_at is .Some(_) { t.fg } else { t.muted }) }
                     v.on_input { move e => if e.kind is .Down { button, .. } && button is .Left { .Send(.Lettering(.Shelf(.Some(e.rect)))) } else { .Pass } }
                     v.describe(0, s.words.t("styles.saved"))
                     s.tipped(mut v, s.words.t("styles.saved"), "", true)
@@ -576,7 +576,7 @@ fn State.type_bar(s: State, mut v: ui.View<Msg>) {
                         s.toggle(mut v, "italic", .Italic, 14.0, s.words.t(if faux.1 { "inspector.fontStyles.fauxItalic" } else { "inspector.fontStyles.italic" }), s.shortcut(.Italic), p.italic, true, .Lettering(.Change(p.slanted())))
                         s.small_well(mut v, .Ink, .Type, s.words.t("inspector.textColor"))
                     }
-                    s.cell(mut v, "edge", 92.0) { mut v =>
+                    s.cell(mut v, "edge", 110.0) { mut v =>
                         v.col("well", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fill }) { mut v => s.small_well(mut v, .Edge, .TypeOutline, s.words.t("inspector.borderColor")) }
                         s.measured(mut v, .Edge, .ChevronsLeftRight, "inspector.borderWidth", "inspector.chooseBorderWidth", true)
                     }
@@ -642,12 +642,12 @@ priv fn State.faux(s: State, family: str, italic: bool) -> (bool, bool) {
 @inline
 priv fn State.cell(s: State, mut v: ui.View<Msg>, key: str, wide: f32, body: |mut ui.View<Msg>| -> ()) {
     let t = s.theme
-    v.row(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 24.0 }, gap: 1.0, pad: ui.Insets.all(1.0), style: v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(t.input), bg: .Some(t.canvas) }) }) { mut v => body(mut v) }
+    v.row(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 24.0 }, gap: 1.0, pad: ui.Insets.all(1.0), style: v.style(ui.Style { border_w: 1.0, border: .Some(t.input), bg: .Some(t.canvas) }) }) { mut v => body(mut v) }
 }
 @inline
 priv fn State.press_cell(s: State, mut v: ui.View<Msg>, key: str, on: bool, can: bool, body: |mut ui.View<Msg>| -> ()) {
     let t = s.theme
-    v.row(key, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 1.0, style: v.style(ui.Style { radius: 4.0, bg: if on { .Some(t.primary) } else { .None }, hover_bg: if !can { .None } else if on { .Some(t.primary) } else { .Some(t.hover()) }, opacity: if can { 1.0 } else { 0.4 } }) }) { mut v => body(mut v) }
+    v.row(key, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 1.0, style: v.style(ui.Style { bg: if on { .Some(t.primary) } else { .None }, hover_bg: if !can { .None } else if on { .Some(t.primary) } else { .Some(t.hover()) }, opacity: if can { 1.0 } else { 0.4 } }) }) { mut v => body(mut v) }
 }
 priv fn State.toggle(s: State, mut v: ui.View<Msg>, key: str, i: Icon, size: f32, label: str, more: str, on: bool, can: bool, move msg: Msg) {
     let t = s.theme
@@ -662,7 +662,7 @@ priv fn State.toggle(s: State, mut v: ui.View<Msg>, key: str, i: Icon, size: f32
 @inline
 priv fn State.drops(s: State, mut v: ui.View<Msg>, key: str, what: Pick, label: str, wide: f32, body: |mut ui.View<Msg>| -> ()) {
     let t = s.theme
-    v.row(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 24.0 }, align: .Center, gap: 4.0, pad: ui.Insets { left: 4.0, right: 5.0 }, style: v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(t.input), bg: .Some(t.canvas), hover_bg: .Some(t.hover()) }) }) { mut v =>
+    v.row(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 24.0 }, align: .Center, gap: 4.0, pad: ui.Insets { left: 4.0, right: 5.0 }, style: v.style(ui.Style { border_w: 1.0, border: .Some(t.input), bg: .Some(t.canvas), hover_bg: .Some(t.hover()) }) }) { mut v =>
         body(mut v)
         icon(mut v, "more", .ChevronDown, 10.0, t.muted)
     }
@@ -699,9 +699,9 @@ fn State.sample_of(s: State, mut v: ui.View<Msg>, key: str) { if s.samples.looku
 priv fn State.small_well(s: State, mut v: ui.View<Msg>, w: Well, i: Icon, label: str) {
     let t = s.theme
     let own = if s.card is .Some((.Color(on), _)) && on == w { Option.Some(s.hsv.color()) } else { s.type_well(w) }
-    v.col("color", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 1.0, style: v.style(ui.Style { radius: 4.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+    v.col("color", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 1.0, style: v.style(ui.Style { hover_bg: .Some(t.hover()) }) }) { mut v =>
         icon(mut v, "glyph", i, 14.0, t.fg)
-        v.rect("bar", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 3.0 }, style: v.style(ui.Style { radius: 1.0, bg: if own is .Some(c) { .Some(shown(c)) } else { .None }, border_w: if own is .None { 1.0 } else { 0.0 }, border: .Some(t.input) }) })
+        v.rect("bar", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 3.0 }, style: v.style(ui.Style { bg: if own is .Some(c) { .Some(shown(c)) } else { .None }, border_w: if own is .None { 1.0 } else { 0.0 }, border: .Some(t.input) }) })
     }
     s.opens(mut v, .Color(w), label, label)
 }
@@ -715,7 +715,7 @@ priv fn State.measured(s: State, mut v: ui.View<Msg>, m: Measure, i: Icon, label
     let text = if s.type_draft is .Some((own, typed)) && own == m { typed.clone() } else if value is .Some(x) { s.plain_number(x) } else { "" }
     let hint = if auto && start is .Some(x) { "(${s.plain_number(x)})" } else { "" }
     let key = match m { .Size => "size", .Leading => "leading", .Tracking => "tracking", .Edge => "width" }
-    v.row(key, ui.Box { w: if joined { .Fill } else { .Fixed { pt: 78.0 } }, h: if joined { .Fill } else { .Fixed { pt: 24.0 } }, align: .Center, style: v.style(if joined { ui.Style { radius: 4.0, clip_children: true } } else { ui.Style { radius: 6.0, clip_children: true, border_w: 1.0, border: .Some(t.input), bg: .Some(t.canvas) } }) }) { mut v =>
+    v.row(key, ui.Box { w: if joined { .Fill } else { .Fixed { pt: 84.0 } }, h: if joined { .Fill } else { .Fixed { pt: 24.0 } }, align: .Center, style: v.style(if joined { ui.Style { clip_children: true } } else { ui.Style { clip_children: true, border_w: 1.0, border: .Some(t.input), bg: .Some(t.canvas) } }) }) { mut v =>
         v.col("pull", ui.Box { w: .Fixed { pt: 15.0 }, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 2.0 }, style: v.style(ui.Style { opacity: if start is .None { 0.4 } else { 1.0 } }) }) { mut v => icon(mut v, "icon", i, 12.0, t.muted) }
         v.on_input { move e =>
             let x = e.rect.x + e.x
@@ -740,7 +740,7 @@ priv fn State.measured(s: State, mut v: ui.View<Msg>, m: Measure, i: Icon, label
         v.rect("part", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(t.input) }) })
         v.col("more", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(t.hover()) }) }) { mut v => icon(mut v, "icon", .ChevronDown, 10.0, t.muted) }
         // Its list goes under the whole field and as wide.
-        let wide: f32 = if joined { 61.0 } else { 78.0 }
+        let wide: f32 = if joined { 79.0 } else { 84.0 }
         v.on_input { move e => if e.kind is .Down { button, .. } && button is .Left { .Send(.Drop(.Some(Picking { what: .Preset(m), at: ui.Rect { x: e.rect.x + e.rect.w - wide, w: wide, ..e.rect } }))) } else { .Pass } }
         v.describe(0, s.words.t(menu))
         s.tipped(mut v, s.words.t(menu), "", true)
@@ -860,7 +860,7 @@ fn State.ruby_card(s: State, mut v: ui.View<Msg>, at: ui.Rect) {
         v.on_click(.Lettering(.CloseRuby(true)))
         v.decorative()
         v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: (at.x + at.w / 2.0 - 109.0).max(8.0), top: at.y + at.h + 13.0 } }) { mut v =>
-            v.row("card", ui.Box { w: .Fixed { pt: 218.0 }, h: .Fixed { pt: 38.0 }, align: .Center, gap: 4.0, style: v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 12.0, shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.12, pad: ui.Insets.all(6.0) }) }) { mut v =>
+            v.row("card", ui.Box { w: .Fixed { pt: 218.0 }, h: .Fixed { pt: 38.0 }, align: .Center, gap: 4.0, style: v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.12, pad: ui.Insets.all(6.0) }) }) { mut v =>
                 let field = v.style(ui.Style { bg: .Some(t.floating), hover_bg: .Some(t.floating), color: .Some(if s.ruby == "" { t.muted } else { t.fg }), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(12.0), pad: ui.Insets.xy(6.0, 3.0) })
                 v.field("ruby", s.words.t("inspector.ruby"), s.ruby, ui.FieldSpec { w: .Fixed { pt: 176.0 }, h: .Fixed { pt: 24.0 }, style: field }) { move text => .Lettering(.SetRuby(text)) }
                 v.on_key(.Enter, ui.Mods {}, .Lettering(.CloseRuby(true)))
@@ -883,7 +883,7 @@ fn State.shelf(s: State, mut v: ui.View<Msg>, at: ui.Rect) {
     let list = (saved.len().to_f32() * 45.0 + 4.0).min(288.0)
     let tall = 29.0 + (if saved.len() > 0 { list } else { 27.0 }) + 37.0
     let below = at.y + at.h + 4.0
-    let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), radius: 6.0, color: .Some(t.fg), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(11.0), pad: ui.Insets.xy(6.0, 3.0) })
+    let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), color: .Some(t.fg), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(11.0), pad: ui.Insets.xy(6.0, 3.0) })
     v.stack("shelf", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, fade_enter: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, if s.shelf_menu is .Some(_) { .Lettering(.ShelfMenu(.None)) } else if s.naming is .Some(_) { .Lettering(.Name(.None)) } else { .Lettering(.Shelf(.None)) })
         v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
@@ -900,9 +900,9 @@ fn State.shelf(s: State, mut v: ui.View<Msg>, at: ui.Rect) {
                     if s.naming is .Some((.None, text)) {
                         v.field("name", s.words.t("styles.nameStyle"), text, ui.FieldSpec { h: .Fixed { pt: 24.0 }, style: field }) { move typed => .Lettering(.Name(.Some((.None, typed)))) }
                         v.on_key(.Enter, ui.Mods {}, .Lettering(.Save))
-                        pressable(mut v, "ok", s.words.t("styles.save"), .Hug, 24.0, v.style(ui.Style { radius: 6.0, bg: .Some(t.primary), hover_bg: .Some(ui.Color.over_srgb(t.primary, t.fg, 0.1)), pad: ui.Insets.xy(8.0, 0.0) }), ink(mut v, t.on_primary, medium(11.0)), .Lettering(.Save))
+                        pressable(mut v, "ok", s.words.t("styles.save"), .Hug, 24.0, v.style(ui.Style { bg: .Some(t.primary), hover_bg: .Some(ui.Color.over_srgb(t.primary, t.fg, 0.1)), pad: ui.Insets.xy(8.0, 0.0) }), ink(mut v, t.on_primary, medium(11.0)), .Lettering(.Save))
                     } else {
-                        v.row("add", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+                        v.row("add", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { hover_bg: .Some(t.hover()) }) }) { mut v =>
                             v.on_click(.Lettering(.Name(.Some((.None, "")))))
                             icon(mut v, "icon", .Plus, 14.0, t.primary)
                             v.text("text", s.words.t("styles.saveText"), ink(mut v, t.fg, font(11.0)))
@@ -933,7 +933,7 @@ priv fn State.saved_row(s: State, mut v: ui.View<Msg>, i: u64, field: ui.StyleId
     let own: view Saved = s.chosen.saved[i]
     let chars: scene.CharStyle = (try std.json.decode<scene.CharStyle>(json(paired(own.chars)))).ok() ?? scene.CharStyle {}
     let over = v.hover_within(v.scope_id().index(i))
-    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, gap: 4.0, pad: ui.Insets { right: 6.0 }, style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.accent) }) }) { mut v =>
+    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, gap: 4.0, pad: ui.Insets { right: 6.0 }, style: v.style(ui.Style { hover_bg: .Some(t.accent) }) }) { mut v =>
         let renaming: Option<str> = if s.naming is .Some((.Some(at), text)) && at == i { .Some(text.clone()) } else { .None }
         v.row("apply", ui.Box { w: if renaming is .Some(_) { .Hug } else { .Fill }, h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: 6.0 } }) { mut v =>
             v.on_click(.Lettering(.Apply(i)))
@@ -941,7 +941,7 @@ priv fn State.saved_row(s: State, mut v: ui.View<Msg>, i: u64, field: ui.StyleId
             // A tile the letters' outermost colour stands out from.
             let edge = chars.stroke ?? chars.fill ?? scene.Rgba { r: 0.0, g: 0.0, b: 0.0 }
             let light = 0.2126 * edge.r + 0.7152 * edge.g + 0.0722 * edge.b > 0.6
-            v.row("tile", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.from_rgb(if light { 0x737373 } else { 0xe5e5e5 }, 1.0)), clip_children: true }) }) { mut v => s.sample_of(mut v, "saved ${json(paired(own.chars))}") }
+            v.row("tile", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if light { 0x737373 } else { 0xe5e5e5 }, 1.0)), clip_children: true }) }) { mut v => s.sample_of(mut v, "saved ${json(paired(own.chars))}") }
             if renaming is .None {
                 v.col("about", ui.Box { w: .Fill }) { mut v =>
                     v.text_box("name", own.name, .Fill, .Fixed { pt: 16.0 }, ink(mut v, t.fg, font(12.0)))
@@ -958,7 +958,7 @@ priv fn State.saved_row(s: State, mut v: ui.View<Msg>, i: u64, field: ui.StyleId
             v.on_key(.Enter, ui.Mods {}, .Lettering(.Save))
         }
         if over || s.shelf_menu is .Some((at, _, _)) && at == i {
-            v.stack("more", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, pad: ui.Insets.all(4.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.hover()) }) }) { mut v => icon(mut v, "icon", .MoreHorizontal, 12.0, t.muted) }
+            v.stack("more", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, pad: ui.Insets.all(4.0), style: v.style(ui.Style { hover_bg: .Some(t.hover()) }) }) { mut v => icon(mut v, "icon", .MoreHorizontal, 12.0, t.muted) }
             v.on_input { move e => if e.kind is .Down { button, .. } && button is .Left { .Send(.Lettering(.ShelfMenu(.Some((i, e.rect.x, e.rect.y + e.rect.h + 4.0))))) } else { .Pass } }
             v.describe(0, s.words.with("navigator.actionsFor", "page", own.name))
         }

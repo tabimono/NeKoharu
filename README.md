@@ -1,13 +1,15 @@
-<h1 align="center">Koharu</h1>
+<p align="center"><img src="assets/icon.svg" width="96" alt=""></p>
+
+<h1 align="center">Tsurugi</h1>
 
 <p align="center">A local-first manga translator, written in <a href="https://github.com/anomalyco/blood"><b>Blood</b></a>.</p>
 
 This is a native rewrite of [koharu-rs/koharu](https://github.com/koharu-rs/koharu): the same features and the same `.khr` projects, without a web view. The Rust and TypeScript version it was checked against is on the `main` branch.
 
-Koharu finds the text on a page, reads it, removes it, translates it, and sets the translation in its place.
+Tsurugi finds the text on a page, reads it, removes it, translates it, and sets the translation in its place.
 
 > [!NOTE]
-> Koharu runs its vision models and LLMs **locally** on your machine. Pages and text leave it only through a hosted provider you choose.
+> Tsurugi runs its vision models and LLMs **locally** on your machine. Pages and text leave it only through a hosted provider you choose.
 
 ## Features
 
@@ -30,7 +32,7 @@ Language models, PaddleOCR-VL, and the generative inpainting models run on the G
 
 ## Machine Learning Models
 
-Koharu uses separate models for detection, OCR, inpainting, and translation.
+Tsurugi uses separate models for detection, OCR, inpainting, and translation.
 
 ### Computer Vision Models
 
@@ -101,11 +103,11 @@ Ollama and LM Studio, at their local addresses or a base URL you set, and one Op
 Both builds are made on Linux and need only [Podman](https://podman.io/) and [Blood](https://github.com/anomalyco/blood); the first one builds the image with everything else.
 
 ```bash
-# Linux x86-64: out/Koharu-x86_64.AppImage
-scripts/blood build app.main -o out/koharu
+# Linux x86-64: out/Tsurugi-x86_64.AppImage
+scripts/blood build app.main -o out/tsurugi
 scripts/appimage
 
-# Windows x64: out/Koharu-setup.exe
+# Windows x64: out/Tsurugi-setup.exe
 scripts/windows
 ```
 
@@ -117,5 +119,5 @@ Run a package's tests with `scripts/blood test src/canvas`.
 
 Copyright 2025-2026 Mayo Takanashi and Koharu contributors.
 
-Koharu is dual-licensed under the [MIT License](LICENSE-MIT) or the
-[Apache License, Version 2.0](LICENSE-APACHE), at your option.
+Tsurugi is dual-licensed under the [MIT License](LICENSE-MIT) or the
+[Apache License, Version 2.0](LICENSE-APACHE), at your option. Its interface is set in IBM Plex Mono and its name in Anton, both under the [SIL Open Font License](assets/fonts/OFL.txt).

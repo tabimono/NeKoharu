@@ -105,13 +105,13 @@ fn State.weights_of(s: State, kernel: scene.Kernel) -> Vec<Row> needs { native.C
 /// A script's letters, before its name.
 fn State.sample(s: State, mut v: ui.View<Msg>, mark: str) {
     let t = s.theme
-    v.row("mark", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 4.0, bg: .Some(t.thin(t.primary, 0.1)) }) }) { mut v => v.text("letters", mark, ink(mut v, t.primary, medium(11.0))) }
+    v.row("mark", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(t.thin(t.primary, 0.1)) }) }) { mut v => v.text("letters", mark, ink(mut v, t.primary, medium(11.0))) }
     v.decorative()
 }
 /// A star that's filled while it's `on`.
 fn State.star(s: State, mut v: ui.View<Msg>, key: str, size: f32, box: f32, label: str, on: bool, move msg: Msg) {
     let t = s.theme
-    v.row(key, ui.Box { w: .Fixed { pt: box }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+    v.row(key, ui.Box { w: .Fixed { pt: box }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(t.hover()) }) }) { mut v =>
         v.on_click(move msg)
         v.describe(if on { ui.CHECKED } else { 0 }, label)
         v.stack("star", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size } }) { mut v =>
@@ -134,7 +134,7 @@ fn State.star(s: State, mut v: ui.View<Msg>, key: str, size: f32, box: f32, labe
 fn State.typesetting(s: State, mut v: ui.View<Msg>) needs { native.C } {
     let t = s.theme
     s.section(mut v, "settings.typesetting.styles", "settings.typesetting.stylesDescription") { mut v =>
-        // The script, as Firefox's Fonts for, and a way back to Koharu's own styles, as a browser's Reset settings.
+        // The script, as Firefox's Fonts for, and a way back to Tsurugi's own styles, as a browser's Reset settings.
         v.row("script", ui.Box { w: .Fill, h: .Fixed { pt: 60.0 }, align: .Center, gap: 12.0 }) { mut v =>
             v.text("name", s.words.t("settings.typesetting.script"), ink(mut v, t.fg, medium(12.0)))
             v.col("box", ui.Box { w: .Fixed { pt: 192.0 }, h: .Hug }) { mut v =>
@@ -144,7 +144,7 @@ fn State.typesetting(s: State, mut v: ui.View<Msg>) needs { native.C } {
                 }
             }
             v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
-            pressable(mut v, "restore", s.words.t("settings.typesetting.restore"), .Hug, 28.0, v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.hover()), pad: ui.Insets.xy(10.0, 0.0) }), ink(mut v, t.muted, medium(12.8)), .Restore(true))
+            pressable(mut v, "restore", s.words.t("settings.typesetting.restore"), .Hug, 28.0, v.style(ui.Style { hover_bg: .Some(t.hover()), pad: ui.Insets.xy(10.0, 0.0) }), ink(mut v, t.muted, medium(12.8)), .Restore(true))
         }
         for kernel in scene.KERNELS { if kernel.group() == kernel && kernel != .Mincho && kernel != .Brush && kernel != .Design { s.style_row(mut v, kernel, true) } }
         for group in GROUPS {
@@ -165,7 +165,7 @@ priv fn State.style_row(s: State, mut v: ui.View<Msg>, kernel: scene.Kernel, rul
     if ruled { rule(mut v, t, "above-row-${kernel.name()}", false) }
     v.row("row-${kernel.name()}", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, align: .Center, gap: 12.0, style: v.style(ui.Style { opacity: if s.listing { 0.6 } else { 1.0 } }) }) { mut v =>
         v.text_box("name", name, .Fixed { pt: 144.0 }, .Fixed { pt: 15.0 }, ink(mut v, t.fg, font(12.0)))
-        let wide = widths(v.vp()).0 - 42.0 - 144.0 - 112.0 - 32.0 - 36.0
+        let wide = widths(v.vp()).0 - 42.0 - 144.0 - 144.0 - 32.0 - 36.0
         v.col("font", ui.Box { w: .Fixed { pt: wide }, h: .Hug }) { mut v =>
             s.opener(mut v, .Font(kernel), s.words.with("styles.font", "name", name), true, s.listing) { mut v =>
                 if own.family is .Some(family) { s.font_look(mut v, family, 14.0, wide - 40.0) } else {
@@ -173,14 +173,14 @@ priv fn State.style_row(s: State, mut v: ui.View<Msg>, kernel: scene.Kernel, rul
                 }
             }
         }
-        v.col("weight", ui.Box { w: .Fixed { pt: 112.0 }, h: .Hug }) { mut v =>
+        v.col("weight", ui.Box { w: .Fixed { pt: 144.0 }, h: .Hug }) { mut v =>
             s.opener(mut v, .Weight(kernel), s.words.with("styles.weight", "name", name), true, s.listing) { mut v =>
                 let plain = own.weight is .None && !base
                 v.text_box("value", if plain { s.words.t("styles.defaultWeight") } else { "${own.weight ?? 400}" }, .Fill, .Fixed { pt: 15.0 }, ink(mut v, if plain { t.muted } else { t.fg }, font(12.0)))
             }
         }
         let on = own.italic == .Some(true)
-        v.row("italic", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 8.0, hover_bg: if s.listing { .None } else { .Some(t.hover()) } }) }) { mut v =>
+        v.row("italic", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: if s.listing { .None } else { .Some(t.hover()) } }) }) { mut v =>
             if !s.listing { v.on_click(.Style { kernel, set: .Italic(!on) }) }
             v.describe(if on { ui.CHECKED } else { 0 }, s.words.with("styles.italic", "name", name))
             icon(mut v, "icon", .Italic, 16.0, if on { t.primary } else { t.muted })
@@ -270,7 +270,7 @@ fn State.pick_font(s: State, mut v: ui.View<Msg>, what: Pick) needs { native.C }
     rule(mut v, t, "under", false)
     if what is .Font(kernel) && kernel != .Antique {
         let on = own is .None
-        v.row("fallback", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: if on { .Some(t.accent) } else { .None }, hover_bg: .Some(if on { t.accent } else { t.hover() }) }) }) { mut v =>
+        v.row("fallback", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { bg: if on { .Some(t.accent) } else { .None }, hover_bg: .Some(if on { t.accent } else { t.hover() }) }) }) { mut v =>
             v.on_click(.Style { kernel, set: .Family(.None) })
             v.text_box("label", s.fallback(), .Fill, .Fixed { pt: 14.0 }, ink(mut v, if on { t.on_accent } else { t.fg }, font(11.0)))
         }

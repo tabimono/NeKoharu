@@ -1,4 +1,4 @@
-/// The gallery: the sites Koharu reads, searched together or looked through by their lists, and the series the user opened. A
+/// The gallery: the sites Tsurugi reads, searched together or looked through by their lists, and the series the user opened. A
 /// chapter opens as a project, its pages loaded into it in order.
 namespace app
 

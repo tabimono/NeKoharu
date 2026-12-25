@@ -1,15 +1,36 @@
 /// Small controls in the interface's own look.
 namespace app
 
-fn font(size: f32) -> ui.Font { ui.Font.sized(size, ui.FACE_REGULAR) }
-fn medium(size: f32) -> ui.Font { ui.Font.sized(size, ui.FACE_MEDIUM) }
-fn semibold(size: f32) -> ui.Font { ui.Font.sized(size, ui.FACE_SEMIBOLD) }
+/// The interface's own faces, and the one its name is written in. A letter none of them has is drawn in one of the system's.
+const PLAIN: u8 = ui.FACE_USER
+const MEDIUM: u8 = ui.FACE_USER + 1
+const BOLD: u8 = ui.FACE_USER + 2
+const POSTER: u8 = ui.FACE_USER + 3
+priv const FACES: [(str, u8); 4] = [("IBMPlexMono-Regular", 0), ("IBMPlexMono-Medium", 1), ("IBMPlexMono-SemiBold", 2), ("Anton-Regular", 0)]
+
+/// Gives the window its faces, which it reads from files: kept in `store`, written there once.
+fn load_faces(mut sh: ui.Window, store: str) needs { ui.WindowHost, native.C, std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all("$store/fonts")
+    let face = PLAIN
+    for (name, weight) in FACES {
+        let path = "$store/fonts/$name.ttf"
+        let bytes = (try native.data("fonts/$name")).ok() ?? []
+        let kept = (try std.sys.Fs.read(path)).ok() ?? []
+        if kept != bytes { let _ = try std.sys.Fs.write(path, bytes) }
+        let _ = sh.font(face, path, weight)
+        face += 1
+    }
+}
+
+fn font(size: f32) -> ui.Font { ui.Font.sized(size, PLAIN) }
+fn medium(size: f32) -> ui.Font { ui.Font.sized(size, MEDIUM) }
+fn semibold(size: f32) -> ui.Font { ui.Font.sized(size, BOLD) }
 
 fn ink(mut v: ui.View<Msg>, color: ui.Color, f: ui.Font) -> ui.StyleId { v.style(ui.Style { color: .Some(color), font: f }) }
 
 /// A button showing one icon, filled when it's `on`.
 fn icon_button(mut v: ui.View<Msg>, t: Theme, key: str, i: Icon, label: str, size: f32, on: bool, color: ui.Color, move msg: Msg) {
-    let style = v.style(ui.Style { radius: 6.0, bg: if on { .Some(t.accent) } else { .None }, hover_bg: .Some(if on { t.accent } else { t.hover() }) })
+    let style = v.style(ui.Style { bg: if on { .Some(t.accent) } else { .None }, hover_bg: .Some(if on { t.accent } else { t.hover() }) })
     v.stack(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style }) { mut v =>
         v.on_click(move msg)
         v.describe(0, label)
@@ -22,7 +43,7 @@ fn icon_button(mut v: ui.View<Msg>, t: Theme, key: str, i: Icon, label: str, siz
 fn button(mut v: ui.View<Msg>, t: Theme, key: str, label: str, enabled: bool, danger: bool, w: ui.Sizing, move msg: Msg) {
     let (fill, over) = if danger { (t.faint_danger(false), t.faint_danger(true)) } else { (t.primary, ui.Color.over_srgb(t.primary, t.fg, 0.1)) }
     let style = v.style(ui.Style {
-        radius: 8.0, pad: ui.Insets.xy(14.0, 0.0), opacity: if enabled { 1.0 } else { 0.5 }
+        pad: ui.Insets.xy(14.0, 0.0), opacity: if enabled { 1.0 } else { 0.5 }
         bg: .Some(fill), hover_bg: .Some(if enabled { over } else { fill })
     })
     pressable(mut v, key, label, w, 34.0, style, ink(mut v, if danger { t.danger } else { t.on_primary }, medium(12.0)), move msg)
@@ -30,7 +51,7 @@ fn button(mut v: ui.View<Msg>, t: Theme, key: str, label: str, enabled: bool, da
 
 /// A quiet button.
 fn plain_button(mut v: ui.View<Msg>, t: Theme, key: str, label: str, move msg: Msg) {
-    let style = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(14.0, 0.0), border_w: 1.0, border: .Some(t.input), hover_bg: .Some(t.hover()) })
+    let style = v.style(ui.Style { pad: ui.Insets.xy(14.0, 0.0), border_w: 1.0, border: .Some(t.input), hover_bg: .Some(t.hover()) })
     pressable(mut v, key, label, .Hug, 34.0, style, ink(mut v, t.fg, medium(12.0)), move msg)
 }
 

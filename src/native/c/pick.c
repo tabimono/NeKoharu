@@ -91,7 +91,7 @@ int64_t kh_pick(uint8_t folder, const uint8_t *name, size_t name_n, const uint8_
   char token[32], filter[64], *called = strndup((const char *)file, file_n);
   const char *none = "", *own = token;
   dbus_bool_t yes = true;
-  snprintf(token, sizeof token, "koharu%d", (int)getpid());
+  snprintf(token, sizeof token, "tsurugi%d", (int)getpid());
   snprintf(filter, sizeof filter, "%.*s", (int)name_n, (const char *)name);
   dbus_message_iter_init_append(ask, &at);
   dbus_message_iter_append_basic(&at, DBUS_TYPE_STRING, &none);

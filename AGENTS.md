@@ -1,6 +1,6 @@
-# Working on Koharu
+# Working on Tsurugi
 
-Koharu is a local-first manga translator: a native desktop app in Blood for Linux and Windows, kept buildable for macOS. This file holds durable decision rules and the traps of building and testing. Architecture, model inventories, and anything else a refactor can change belong in the packages' own comments.
+Tsurugi, NeKoharu before it, is a local-first manga translator: a native desktop app in Blood for Linux and Windows, kept buildable for macOS. This file holds durable decision rules and the traps of building and testing. Architecture, model inventories, and anything else a refactor can change belong in the packages' own comments.
 
 ## Product
 
@@ -68,7 +68,7 @@ Koharu is a local-first manga translator: a native desktop app in Blood for Linu
 ## Building and testing
 
 - The reference is the Rust and TypeScript Koharu this app was rewritten from: the `main` branch, upstream's `522efea8`. The `.khr` format stays as it released it.
-- `scripts/blood` runs the pinned toolchain in its image: `scripts/blood check src/app`, `scripts/blood test src/canvas`, `scripts/blood build app.main -o out/koharu`. `scripts/appimage` packs that build.
+- `scripts/blood` runs the pinned toolchain in its image: `scripts/blood check src/app`, `scripts/blood test src/canvas`, `scripts/blood build app.main -o out/tsurugi`. `scripts/appimage` packs that build.
 - After a change to layout or drawing, compare with the reference: `src/compare/package.blood` says how.
 - HarfBuzz is built in the image with FreeType support, since the distribution's is older and sets text differently.
 - `vendor/ui` is a patched copy of the toolchain 0.0.21's; it builds with later ones, so a newer toolchain needs no merge of it. Its loop is run by `src/app/main.blood` itself, because a closure that needs services can't pass through `Window.run_with`.
@@ -90,7 +90,7 @@ Koharu is a local-first manga translator: a native desktop app in Blood for Linu
 - The gallery signs in through the user's own browser over its debugging port (`src/work/door.blood`). Try that only on the headless screen, without an account; WEBTOON's host can't be reached from this network.
 - The pet is compared with `out/compare pets ART ID SCRIPT FRAMES`: the same clips, tick by tick, against frames the reference drew up. Her window is an X11 dock under Wayland too. sway keeps such a window where it first put it, so watch her walk and fall on an X server with a window manager and a compositor of its own.
 - Closures nest three deep at most when each is passed on by a function that inlines its own: past that the build says "unsupported closure". Give the inner part a function.
-- `scripts/windows` builds the Windows program and its installer on Linux, in the image of `ci/windows/Dockerfile` over the Linux one; `--in` runs a command there. Never build for `windows-x64` in the Linux image: the compiler then keeps header lists without Microsoft's, and every later Windows build fails with "errno 11 … verify" until the newest `.d` files in `~/.cache/koharu-build/blood/v1/ws/*/f*/k2-objects` are moved away.
+- `scripts/windows` builds the Windows program and its installer on Linux, in the image of `ci/windows/Dockerfile` over the Linux one; `--in` runs a command there. Never build for `windows-x64` in the Linux image: the compiler then keeps header lists without Microsoft's, and every later Windows build fails with "errno 11 … verify" until the newest `.d` files in `~/.cache/tsurugi-build/blood/v1/ws/*/f*/k2-objects` are moved away.
 - A Blood package may give the linker no resources: `ci/windows/dress.py` adds the icon, version and manifest to the finished program. The installer carries the C++ runtime's `vcruntime140`, `msvcp140` and `concrt140` libraries for the models, which are downloaded later.
 - C leaves the order of a call's arguments open, and Windows' is the other way round: never pass `f(&x)` beside `x`.
 - Windows is tried under Wine on the headless screen. Its registry, keys among it, is only written once `wineserver -w` returns, and its DirectWrite sees only fonts named in the registry. Wine stands in for neither Windows' look, dialogs, IME nor drag and drop.
@@ -101,3 +101,6 @@ Koharu is a local-first manga translator: a native desktop app in Blood for Linu
 - PDFium's library exports a FreeType of its own without color fonts: `freetype` stands before it among the libraries `src/native` links, or the whole app, HarfBuzz too, gets that one.
 - Chapter marks live in the project file's own `chapters` table, made on the first mark: released Koharu ignores it, so the format stays 1.7.0.
 - What the canvas shows without an edit, such as a value being tried, has to clear `Project.drawn`, or it isn't drawn until something else changes.
+- The look is Blood's own site's: near-black, blood red `#dc1f3a`, square corners, one monospaced face. Colours are in `src/app/theme.blood`; give no style a `radius`, except a marker over a picture.
+- The interface's fonts are `assets/fonts`, built into the program and written to the store for the window to open. A letter is 0.6 of its size wide, more than a system face's: measure a label or leave it room, and look at Russian, French and Spanish.
+- What still says `koharu` has to: the `koharu/…` model references, the `koharu` attributes and `.khr` of projects, upstream's repositories, and the GitHub repository's address, `tabimono/NeKoharu`.

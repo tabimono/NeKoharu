@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Packs out/koharu, as scripts/blood built it, into out/Koharu-x86_64.AppImage.
+# Packs out/tsurugi, as scripts/blood built it, into out/Tsurugi-x86_64.AppImage.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ "${1:-}" != --packing ]; then exec scripts/blood --in scripts/appimage --packing; fi
@@ -8,29 +8,30 @@ sum=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 held="/root/.cache/tools/appimage-runtime-20251108"
 if [ ! -f "$held" ]; then mkdir -p "$(dirname "$held")"; curl -fsSL "$runtime" -o "$held.new"; echo "$sum  $held.new" | sha256sum -c --quiet; mv "$held.new" "$held"; fi
 dir=$(mktemp -d)
-install -D out/koharu "$dir/usr/bin/koharu"
-install -Dm644 assets/icon.png "$dir/koharu.png"
-cat > "$dir/koharu.desktop" <<'DESKTOP'
+install -D out/tsurugi "$dir/usr/bin/tsurugi"
+install -Dm644 assets/fonts/OFL.txt "$dir/usr/share/licenses/tsurugi/OFL.txt"
+install -Dm644 assets/icon.png "$dir/tsurugi.png"
+cat > "$dir/tsurugi.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
-Name=Koharu
+Name=Tsurugi
 Comment=Manga translator
-Exec=koharu %F
-Icon=koharu
+Exec=tsurugi %F
+Icon=tsurugi
 Categories=Graphics;
-MimeType=application/x-koharu-project;image/png;image/jpeg;image/webp;image/avif;image/jxl;application/vnd.comicbook+zip;application/vnd.comicbook-rar;application/pdf;
+MimeType=application/x-tsurugi-project;image/png;image/jpeg;image/webp;image/avif;image/jxl;application/vnd.comicbook+zip;application/vnd.comicbook-rar;application/pdf;
 DESKTOP
-ln -s usr/bin/koharu "$dir/AppRun"
+ln -s usr/bin/tsurugi "$dir/AppRun"
 # Fontconfig, FreeType, Wayland, libxcb and the C and C++ libraries are the desktop's own: its fonts' settings and its GPU driver need them.
 mkdir "$dir/usr/lib"
-ldd out/koharu | awk '$3 ~ /^\// { print $3 }' | while read -r lib; do
+ldd out/tsurugi | awk '$3 ~ /^\// { print $3 }' | while read -r lib; do
   case $(basename "$lib") in
     libharfbuzz.* | libcurl.* | libnghttp2.* | libssl.* | libcrypto.* | libarchive.* | libnettle.* | libacl.* | liblzma.* | liblz4.* | libbz2.* | libxml2.* | libxxhash.* | libzstd.* | libicu* | libpng* | libsqlite3.* | libwgpu_native.* | libkhjinja.* | libavif.* | librav1e.* | libjpeg.* | libwebp.* | libsharpyuv.* | libdav1d.* | libjxl* | libhwy.* | libbrotli* | liblcms2.* | libpdfium.* | libxkbcommon.* | libxcb-randr.* | libxcb-shape.*) install -m644 "$lib" "$dir/usr/lib/" ;;
   esac
 done
-patchelf --set-rpath '$ORIGIN/../lib' "$dir/usr/bin/koharu"
+patchelf --set-rpath '$ORIGIN/../lib' "$dir/usr/bin/tsurugi"
 for lib in "$dir"/usr/lib/*; do patchelf --set-rpath '$ORIGIN' "$lib"; done
 mksquashfs "$dir" "$dir.squashfs" -root-owned -noappend -comp zstd -Xcompression-level 19 -quiet -no-progress
 cat "$held" "$dir.squashfs" > out/new.AppImage
 chmod +x out/new.AppImage
-mv out/new.AppImage out/Koharu-x86_64.AppImage # one that runs can't be written over
+mv out/new.AppImage out/Tsurugi-x86_64.AppImage # one that runs can't be written over

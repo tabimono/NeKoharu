@@ -225,7 +225,7 @@ priv fn browsed(net: native.Net, prompt: Prompt -> (), goes: () -> bool) -> Opti
     let .Some((browser, own)) = code(listener, state, seconds() + PATIENCE, goes)? else { return .None }
     match try exchanged(net, own, verifier, back, goes) {
         .Ok(t) => {
-            show(move browser, "Signed in to ChatGPT", "You can close this tab and return to Koharu.")
+            show(move browser, "Signed in to ChatGPT", "You can close this tab and return to Tsurugi.")
             .Some(std.json.encode(signed(t, .None)))
         }
         .Err(Refused { message }) => {

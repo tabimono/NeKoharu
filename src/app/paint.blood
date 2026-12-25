@@ -47,7 +47,7 @@ fn paint(mut s: State, mut sh: ui.Window, size: ui.Size) needs { ui.WindowHost, 
     }
     if s.copied is .Some(text) { let _ = sh.clipboard_write(text) }
     s.copied = .None
-    let title = if s.open.len() > 0 { "${s.open[0].name} — Koharu" } else { "Koharu" }
+    let title = if s.open.len() > 0 { "${s.open[0].name} — Tsurugi" } else { "Tsurugi" }
     if title != s.title { let _ = sh.set_title(title) }
     s.title = title
     if s.dressed != s.theme.dark { let _ = sh.set_theme(if s.theme.dark { .Dark } else { .Light }) }

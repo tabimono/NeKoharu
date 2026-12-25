@@ -173,7 +173,7 @@ fn State.settings_page(s: State, mut v: ui.View<Msg>, tab: Tab) needs { native.C
     let t = s.theme
     v.row("settings", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.title) }) }) { mut v =>
         v.col("nav", ui.Box { w: .Fixed { pt: NAV }, h: .Fill, pad: ui.Insets.xy(12.0, 16.0) }) { mut v =>
-            v.row("back", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+            v.row("back", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { hover_bg: .Some(t.hover()) }) }) { mut v =>
                 v.on_click(.Settings(.None))
                 icon(mut v, "icon", .ArrowLeft, 16.0, t.muted)
                 v.text("label", s.words.t("settings.backToEditor"), ink(mut v, t.muted, medium(12.0)))
@@ -184,7 +184,7 @@ fn State.settings_page(s: State, mut v: ui.View<Msg>, tab: Tab) needs { native.C
                 for (own, key, i) in TABS {
                     let on = own == tab
                     let color = if on { t.on_accent } else { t.muted }
-                    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: if on { .Some(t.accent) } else { .None }, hover_bg: .Some(if on { t.accent } else { t.hover() }) }) }) { mut v =>
+                    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { bg: if on { .Some(t.accent) } else { .None }, hover_bg: .Some(if on { t.accent } else { t.hover() }) }) }) { mut v =>
                         v.on_click(.Settings(.Some(own)))
                         icon(mut v, "icon", i, 16.0, color)
                         v.text("label", s.words.t("settings.tabs.$key"), ink(mut v, color, font(12.0)))
@@ -192,7 +192,7 @@ fn State.settings_page(s: State, mut v: ui.View<Msg>, tab: Tab) needs { native.C
                 }
             }
         }
-        v.col("main", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.canvas), radii: .Some(ui.CornerRadii { tl: 16.0, tr: 0.0, br: 0.0, bl: 0.0 }), shadow_blur: 12.0, shadow_alpha: 0.08, clip_children: true }) }) { mut v =>
+        v.col("main", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.canvas), shadow_blur: 12.0, shadow_alpha: 0.08, clip_children: true }) }) { mut v =>
             v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, pad: ui.Insets.xy(32.0, 0.0) }) { mut v => v.text("title", s.words.t("settings.title"), ink(mut v, t.fg, semibold(13.0))) }
             rule(mut v, t, "rule", false)
             let key = ""
@@ -222,7 +222,7 @@ fn State.section(s: State, mut v: ui.View<Msg>, key: str, about: str, rows: |mut
             v.text("title", s.words.t(key), ink(mut v, t.fg, semibold(12.0)))
             if about != "" { v.text_box("text", s.words.t(about), .Fill, .Hug, ink(mut v, t.muted, font(11.0))) }
         }
-        v.col("rows", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(20.0, 0.0), style: v.style(ui.Style { bg: .Some(t.panel), border_w: 1.0, border: .Some(t.border), radius: 12.0 }) }) { mut v => rows(mut v) }
+        v.col("rows", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(20.0, 0.0), style: v.style(ui.Style { bg: .Some(t.panel), border_w: 1.0, border: .Some(t.border) }) }) { mut v => rows(mut v) }
     }
 }
 /// A setting: its name and what it does, and its control.
@@ -244,7 +244,7 @@ fn State.choice_box(s: State, mut v: ui.View<Msg>, what: Pick, label: str, value
     let t = s.theme
     s.opener(mut v, what, label, false, false) { mut v =>
         if badge != "" {
-            v.row("badge", ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 9.0, border_w: 1.0, border: .Some(t.border) }) }) { mut v => v.text("name", badge, ink(mut v, t.fg, medium(9.0))) }
+            v.row("badge", ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { border_w: 1.0, border: .Some(t.border) }) }) { mut v => v.text("name", badge, ink(mut v, t.fg, medium(9.0))) }
         }
         v.text_box("value", value, .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.fg, font(if badge == "" { 12.0 } else { 11.0 })))
     }
@@ -254,8 +254,8 @@ fn State.choice_box(s: State, mut v: ui.View<Msg>, what: Pick, label: str, value
 @inline
 fn State.opener(s: State, mut v: ui.View<Msg>, what: Pick, label: str, quiet: bool, still: bool, body: |mut ui.View<Msg>| -> ()) {
     let t = s.theme
-    let look = if quiet { ui.Style { radius: 8.0, hover_bg: if still { .None } else { .Some(t.hover()) } } } else {
-        ui.Style { radius: 8.0, border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), bg: .Some(t.field()), hover_bg: .Some(ui.Color.over_srgb(t.field(), t.fg, 0.03)) }
+    let look = if quiet { ui.Style { hover_bg: if still { .None } else { .Some(t.hover()) } } } else {
+        ui.Style { border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), bg: .Some(t.field()), hover_bg: .Some(ui.Color.over_srgb(t.field(), t.fg, 0.03)) }
     }
     v.row("choice", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 10.0, right: 8.0 }, style: v.style(look) }) { mut v =>
         body(mut v)
@@ -276,10 +276,10 @@ fn State.opener(s: State, mut v: ui.View<Msg>, what: Pick, label: str, quiet: bo
 priv fn State.flip(s: State, mut v: ui.View<Msg>, label: str, on: bool, move msg: Msg) {
     let t = s.theme
     let fill = if on { t.primary } else if t.dark { t.thin(t.input, 0.8) } else { t.input }
-    v.row("switch", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 18.0 }, align: .Center, pad: ui.Insets { left: if on { 15.0 } else { 1.0 } }, style: v.style(ui.Style { radius: 9.0, bg: .Some(fill), hover_bg: .Some(fill) }) }) { mut v =>
+    v.row("switch", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 18.0 }, align: .Center, pad: ui.Insets { left: if on { 15.0 } else { 1.0 } }, style: v.style(ui.Style { bg: .Some(fill), hover_bg: .Some(fill) }) }) { mut v =>
         v.on_click(move msg)
         v.describe(if on { ui.CHECKED } else { 0 }, label)
-        v.rect("thumb", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { radius: 8.0, animate: true, bg: .Some(if !t.dark { t.canvas } else if on { t.on_primary } else { t.fg }) }) })
+        v.rect("thumb", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { animate: true, bg: .Some(if !t.dark { t.canvas } else if on { t.on_primary } else { t.fg }) }) })
     }
 }
 
@@ -288,7 +288,7 @@ fn State.number_field(s: State, mut v: ui.View<Msg>, n: Number, key: str, width:
     let t = s.theme
     v.col(key, ui.Box { w: .Fixed { pt: width }, h: .Hug, gap: 4.0 }) { mut v =>
         v.text_box("name", s.words.t(key), .Fill, .Hug, ink(mut v, t.muted, font(10.0)))
-        let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), radius: 8.0, color: .Some(if s.written(n) == "" { t.muted } else { t.fg }), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(12.0), pad: ui.Insets.xy(10.0, 7.0) })
+        let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), color: .Some(if s.written(n) == "" { t.muted } else { t.fg }), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(12.0), pad: ui.Insets.xy(10.0, 7.0) })
         v.field("value", if n is .Window { "" } else { s.words.t("model.default") }, s.written(n), ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: field }) { move text => .Number { which: n, text } }
         v.on_key(.Up, ui.Mods {}, .Step { which: n, by: 1.0 })
         v.on_key(.Down, ui.Mods {}, .Step { which: n, by: -1.0 })
@@ -311,7 +311,7 @@ priv fn State.appearance(s: State, mut v: ui.View<Msg>) {
     }
     s.pet_rows(mut v)
 }
-/// What this fork adds to Koharu and can be set.
+/// What this app adds to Koharu and can be set.
 priv fn State.features(s: State, mut v: ui.View<Msg>) {
     let (drops, cleans) = (s.chosen.drop_joined, s.chosen.canvas.cleans)
     s.section(mut v, "settings.features.pages", "") { mut v =>
@@ -434,11 +434,11 @@ fn State.lay_areas(mut s: State, host: u64) needs { ui.WindowHost, native.C } {
 /// The interface's themes.
 priv fn State.looks(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
-    v.row("looks", ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, pad: ui.Insets.all(2.0), style: v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(t.input), bg: .Some(t.canvas) }) }) { mut v =>
+    v.row("looks", ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, pad: ui.Insets.all(2.0), style: v.style(ui.Style { border_w: 1.0, border: .Some(t.input), bg: .Some(t.canvas) }) }) { mut v =>
         for look in LOOKS {
             let on = s.chosen.look == look
             let color = if on { t.on_primary } else { t.muted }
-            v.row(look.name(), ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0, style: v.style(ui.Style { radius: 10.0, bg: if on { .Some(t.primary) } else { .None }, hover_bg: .Some(if on { t.thin(t.primary, 0.9) } else { t.hover() }) }) }) { mut v =>
+            v.row(look.name(), ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0, style: v.style(ui.Style { bg: if on { .Some(t.primary) } else { .None }, hover_bg: .Some(if on { t.thin(t.primary, 0.9) } else { t.hover() }) }) }) { mut v =>
                 v.on_click(.Look(look))
                 icon(mut v, "icon", match look { .Light => .Sun, .Dark => .Moon, .System => .Monitor }, 14.0, color)
                 v.text("label", s.words.t("settings.appearance.themes.${look.name()}"), ink(mut v, color, medium(10.0)))

@@ -59,7 +59,7 @@ pub fn Place.models(p: Place, goes: () -> bool) -> Vec<(str, str)> needs { std.s
     }
 }
 
-/// A running program and its folder. Its input closes with Koharu, however Koharu ends, which ends it too.
+/// A running program and its folder. Its input closes with Tsurugi, however Tsurugi ends, which ends it too.
 priv struct Running { child: std.sys.IoChild, folder: str, heard: std.bytes.Bytes, sent: u64 = 0 }
 
 /// Starts `program` in a new folder, whose `gemini` it has in place of the user's `~/.gemini`: their rules, hooks and MCP servers
@@ -67,14 +67,14 @@ priv struct Running { child: std.sys.IoChild, folder: str, heard: std.bytes.Byte
 /// program finds it.
 priv fn Running.start(p: Place, program: str, goes: () -> bool) -> Result<Running, Broke> needs { std.sys.Fs, std.sys.Random, std.sys.Process } {
     let temp = p.set("TMPDIR")
-    let folder = "${if temp == "" { "/tmp" } else { temp }}/koharu-${std.enc.hex_str((try std.sys.Random.bytes(12)).ok() ?? [])}"
+    let folder = "${if temp == "" { "/tmp" } else { temp }}/tsurugi-${std.enc.hex_str((try std.sys.Random.bytes(12)).ok() ?? [])}"
     if (try std.sys.Fs.create_dir_mode(folder, 0o700)) is .Err(e) { return .Err(Broke { message: "${e.kind}" }) }
     // The sign-in answers, not a key of the user's environment.
     let command = p.command(program, ["acp", "--disable-telemetry", "--gemini-dir=$folder/gemini"], [("GEMINI_API_KEY", ""), ("GOOGLE_API_KEY", "")])
     match move (try std.sys.spawn_io(command, std.sys.SpawnOptions { stderr: .Null, ..std.sys.SpawnOptions.piped() })) {
         .Ok(child) => {
             let r = Running { child: move child, folder, heard: std.bytes.Bytes.new() }
-            let hello = r.call("initialize", "{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"auth\":{\"terminal\":false}},\"clientInfo\":{\"name\":\"koharu\",\"version\":\"0.128.0\"}}", goes, { _ => .None })
+            let hello = r.call("initialize", "{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"auth\":{\"terminal\":false}},\"clientInfo\":{\"name\":\"tsurugi\",\"version\":\"0.128.0\"}}", goes, { _ => .None })
             if hello is .Err(b) {
                 r.close()
                 return .Err(b)

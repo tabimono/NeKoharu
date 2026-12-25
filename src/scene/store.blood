@@ -40,7 +40,7 @@ const CONFIGURE: str = "PRAGMA busy_timeout=0; PRAGMA locking_mode=EXCLUSIVE; PR
 priv fn failed(f: native.Failed) -> Error {
     match f.code & 0xff {
         5 | 6 => .Busy
-        26 => .Corrupt("this is not a Koharu project")
+        26 => .Corrupt("this is not a Tsurugi project")
         _ => .Io(f.message.clone())
     }
 }
@@ -110,7 +110,7 @@ priv fn open_file(path: str, move meta: Meta) -> (native.Db, Project) needs { na
     let db = connect(path, false)?
     try {
         script(db, CONFIGURE)?
-        if run(db, "PRAGMA application_id", [])?.rows[0][0].int() != APPLICATION { fail Error.Corrupt("this is not a Koharu project") }
+        if run(db, "PRAGMA application_id", [])?.rows[0][0].int() != APPLICATION { fail Error.Corrupt("this is not a Tsurugi project") }
         let project = load(db, move meta)?
         sweep(db, project)?
         (db, project)

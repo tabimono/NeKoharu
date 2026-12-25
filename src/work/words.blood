@@ -57,7 +57,7 @@ fn Words.loaded(mut w: Words, mut store: runtime.Store, reference: str, eyes: bo
     let own = reference[KOHARU.len()..reference.len()].clone()
     let named = own.split(":")
     let size = if named.len() > 1 { named[1].clone() } else { "" }
-    let .Some(entry) = llm.entry_of(named[0]) else { fail native.Failed { code: 1, message: "Koharu has no model ${named[0]}" } }
+    let .Some(entry) = llm.entry_of(named[0]) else { fail native.Failed { code: 1, message: "Tsurugi has no model ${named[0]}" } }
     let .Some(q) = entry.quantization(size) else { fail native.Failed { code: 1, message: "${named[0]} has no $size quantization" } }
     let sees = eyes && entry.projector != ""
     if w.device is .None { w.device = .Some(store.llama({ t => moved(t) })?) }

@@ -25,13 +25,13 @@
     "cancel": "Annuler",
     "cancelled": "Annulé.",
     "emptyDescription": "Demandez à l’agent d’analyser, de traduire, de modifier ou de traiter ce projet. Il ne consultera les images des pages qu’en cas de besoin.",
-    "emptyTitle": "Que doit faire Koharu ?",
+    "emptyTitle": "Que doit faire Tsurugi ?",
     "failed": "La requête de l’agent a échoué.",
     "loading": "Chargement de l’agent…",
-    "message": "Message à l’agent Koharu",
+    "message": "Message à l’agent Tsurugi",
     "model": "Modèle",
     "newChat": "Nouvelle discussion",
-    "placeholder": "Demandez à Koharu de travailler sur ce projet…",
+    "placeholder": "Demandez à Tsurugi de travailler sur ce projet…",
     "reasoning": "Raisonnement",
     "send": "Envoyer",
     "thinking": "Réflexion…",
@@ -70,7 +70,7 @@
   },
   "errors": {
     "actionFailed": "Impossible de terminer cette action",
-    "fatalTitle": "Koharu ne peut pas continuer",
+    "fatalTitle": "Tsurugi ne peut pas continuer",
     "tryAgain": "Réessayer",
     "unknown": "L’application native a renvoyé une erreur inconnue."
   },
@@ -158,7 +158,7 @@
     "ongoing": "En cours",
     "popular": "Populaires",
     "removeAction": "Retirer la série",
-    "removeDescription": "Cela retire « {{title}} » de vos séries. Les projets de ses chapitres restent dans Koharu.",
+    "removeDescription": "Cela retire « {{title}} » de vos séries. Les projets de ses chapitres restent dans Tsurugi.",
     "removeLabel": "Retirer {{title}}",
     "removeTitle": "Retirer la série ?",
     "search": "Rechercher",
@@ -474,7 +474,7 @@
       "pets": {
         "character": "Personnage",
         "deepseek": "DeepSeek",
-        "description": "Elle vit sur votre bureau, mime ce que fait Koharu et se laisse soulever et déplacer.",
+        "description": "Elle vit sur votre bureau, mime ce que fait Tsurugi et se laisse soulever et déplacer.",
         "enabled": "Afficher",
         "koharu": "Shimoe Koharu",
         "size": "Taille",
@@ -515,14 +515,14 @@
     "features": {
       "brushCleans": "Le pinceau nettoie la page",
       "brushCleansDescription": "Sans calque sélectionné, le pinceau peint sur le nettoyage sous le texte plutôt que sur un nouveau calque au-dessus de la page.",
-      "description": "Options propres au fork NeKoharu.",
+      "description": "Options que Koharu n’a pas.",
       "drawing": "Dessin",
       "mergeDeleteOriginals": "Supprimer les pages d'origine après la fusion",
       "mergeDeleteOriginalsDescription": "Supprime les pages sources une fois fusionnées en double page. Désactivé, elles restent dans le projet et seuls leurs calques de texte et de nettoyage passent dans la double page.",
       "pages": "Pages",
       "pagesPerRequest": "Pages par requête",
       "pagesPerRequestDescription": "Nombre maximal de pages envoyées au modèle de langage en une requête. À plusieurs, elles partent sans leurs images. Avec 1, la traduction se fait page par page.",
-      "title": "Fonctions NeKoharu",
+      "title": "Fonctions Tsurugi",
       "translation": "Traduction"
     },
     "gallery": {
@@ -536,14 +536,14 @@
       "title": "Galerie"
     },
     "hardware": {
-      "architecture": "Sa capacité de calcul CUDA est {{version}}, mais Koharu nécessite {{required}} ou plus.",
-      "description": "Les processeurs graphiques (GPU) trouvés par Koharu, et celui sur lequel il exécute ses modèles.",
-      "driver": "Son pilote prend en charge CUDA {{version}}, mais Koharu nécessite CUDA {{required}} ou plus récent. Mettez à jour le pilote NVIDIA.",
-      "failed": "Koharu n’a pas pu démarrer dessus : {{error}}",
+      "architecture": "Sa capacité de calcul CUDA est {{version}}, mais Tsurugi nécessite {{required}} ou plus.",
+      "description": "Les processeurs graphiques (GPU) trouvés par Tsurugi, et celui sur lequel il exécute ses modèles.",
+      "driver": "Son pilote prend en charge CUDA {{version}}, mais Tsurugi nécessite CUDA {{required}} ou plus récent. Mettez à jour le pilote NVIDIA.",
+      "failed": "Tsurugi n’a pas pu démarrer dessus : {{error}}",
       "getDrivers": "Télécharger les pilotes NVIDIA",
       "gpus": "Processeurs graphiques",
       "memoryFree": "{{free}} libres sur {{total}}",
-      "none": "Koharu n’a trouvé aucun processeur graphique sur lequel exécuter des modèles.",
+      "none": "Tsurugi n’a trouvé aucun processeur graphique sur lequel exécuter des modèles.",
       "preparing": "Préparation du processeur graphique…",
       "running": "Sélectionné automatiquement pour les modèles locaux",
       "title": "Matériel"
@@ -613,7 +613,7 @@
       "title": "Pipeline",
       "translator": {
         "instructions": "Instructions supplémentaires",
-        "instructionsDescription": "Facultatives, dans n’importe quelle langue et sous n’importe quelle forme, comme l’orthographe d’un nom ou le ton. Koharu les ajoute telles quelles après sa propre instruction système.",
+        "instructionsDescription": "Facultatives, dans n’importe quelle langue et sous n’importe quelle forme, comme l’orthographe d’un nom ou le ton. Tsurugi les ajoute telles quelles après sa propre instruction système.",
         "reasoning": "Raisonnement",
         "reasoningDescription": "Utiliser le raisonnement du modèle pendant la traduction.",
         "targetLanguageDescription": "Choisissez la langue dans laquelle traduire le texte.",
@@ -646,7 +646,7 @@
     "tabs": {
       "appearance": "Apparence",
       "canvas": "Zone de travail",
-      "features": "NeKoharu",
+      "features": "Tsurugi",
       "gallery": "Galerie",
       "hardware": "Matériel",
       "keyboard": "Clavier",
@@ -659,7 +659,7 @@
       "description": "Les styles avec lesquels chaque nouveau projet commence, par écriture. Ensuite, le projet garde les siens : Fichier → Utiliser les styles par défaut lui redonne ceux-ci.",
       "loadError": "Impossible de charger les polices. Les polices déjà définies restent utilisées.",
       "restore": "Rétablir les valeurs par défaut",
-      "restoreDescription": "Les styles de toutes les écritures reviennent à ceux de Koharu. Les polices définies ici sont perdues ; les projets gardent leurs propres styles.",
+      "restoreDescription": "Les styles de toutes les écritures reviennent à ceux de Tsurugi. Les polices définies ici sont perdues ; les projets gardent leurs propres styles.",
       "restoreTitle": "Rétablir les styles par défaut ?",
       "script": "Écriture",
       "styles": "Styles",
@@ -681,20 +681,19 @@
     "newDescription": "Créez un espace de travail vierge pour vos pages, traductions et exports.",
     "newProject": "Nouveau projet",
     "noResults": "Aucun projet ne correspond à cette recherche.",
-    "projectKind": "Projet Koharu",
+    "projectKind": "Projet Tsurugi",
     "projectList": "Projets",
     "projectName": "Nom du projet",
     "projectNamePlaceholder": "Mon nouveau projet",
     "search": "Rechercher un projet",
     "storageHint": "Les projets sont stockés localement sur cet ordinateur.",
-    "title": "Projets",
     "views": "Vue",
     "yourProjects": "Vos projets"
   },
   "startup": {
     "description": "Chargement des environnements d’IA locaux et préparation de l’espace de travail. Le premier lancement peut prendre un moment.",
     "status": "Initialisation des environnements locaux",
-    "title": "Préparation de Koharu"
+    "title": "Préparation de Tsurugi"
   },
   "status": {
     "zoom": "Zoom"
@@ -782,12 +781,12 @@
   },
   "updater": {
     "available": {
-      "description": "Koharu <strong>{{version}}</strong> est prêt à être installé",
+      "description": "Tsurugi <strong>{{version}}</strong> est prêt à être installé",
       "title": "Mise à jour disponible"
     },
     "close": "Fermer",
     "downloading": {
-      "subtitle": "Koharu {{version}}",
+      "subtitle": "Tsurugi {{version}}",
       "title": "Téléchargement de la mise à jour…"
     },
     "error": {
@@ -796,7 +795,7 @@
     },
     "later": "Plus tard",
     "latest": {
-      "description": "Koharu <strong>{{version}}</strong> est la dernière version",
+      "description": "Tsurugi <strong>{{version}}</strong> est la dernière version",
       "title": "Aucune mise à jour"
     },
     "noNotes": "Aucune note de version fournie.",

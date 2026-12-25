@@ -22,7 +22,7 @@ impl std.Show for Error {
             .NotFound(what) => "$what was not found"
             .Rejected(why) => why.clone()
             .Locked { op, layer } => "op $op: layer $layer is locked"
-            .Version(v) => "this Koharu cannot open project version $v"
+            .Version(v) => "this Tsurugi cannot open project version $v"
             .Corrupt(why) => "the project file is invalid: $why"
             .Busy => "the project is open in another window"
             .Io(why) => why.clone()

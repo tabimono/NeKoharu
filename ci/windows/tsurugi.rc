@@ -1,7 +1,7 @@
-// What Windows shows of koharu.exe; VERSION and NUMBERS come from scripts/windows.
+// What Windows shows of tsurugi.exe; VERSION and NUMBERS come from scripts/windows.
 #include <winver.h>
 1 ICON "../../assets/icon.ico"
-1 24 "koharu.manifest"
+1 24 "tsurugi.manifest"
 1 VERSIONINFO
 FILEVERSION NUMBERS
 PRODUCTVERSION NUMBERS
@@ -12,11 +12,11 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "FileDescription", "Koharu"
+      VALUE "FileDescription", "Tsurugi"
       VALUE "FileVersion", VERSION
-      VALUE "InternalName", "koharu"
-      VALUE "OriginalFilename", "koharu.exe"
-      VALUE "ProductName", "Koharu"
+      VALUE "InternalName", "tsurugi"
+      VALUE "OriginalFilename", "tsurugi.exe"
+      VALUE "ProductName", "Tsurugi"
       VALUE "ProductVersion", VERSION
     END
   END

@@ -27,7 +27,7 @@ pub fn Pets.release(move p: Pets) {
     std.sync.Channel.release<Told>(move told)
 }
 
-/// What Koharu does, as the pet follows it.
+/// What Tsurugi does, as the pet follows it.
 priv struct Busy { runs: Vec<Under> = [], downloads: Vec<u64> = [], ended: Option<pets.Reaction> = .None }
 priv struct Under { run: u64, began: u64, stage: Option<pipeline.Stage> = .None, failed: bool = false }
 /// Follows the runs and the downloads; how a run ended is kept in `ended` until the pet shows it.
@@ -58,7 +58,7 @@ priv fn Busy.hear(mut b: Busy, told: Told) needs { std.sys.Clock } {
         }
     }
 }
-/// What Koharu is busy with: the newest run's stage, or else a download.
+/// What Tsurugi is busy with: the newest run's stage, or else a download.
 priv fn Busy.mood(b: Busy) -> pets.Mood {
     let newest: Option<pipeline.Stage> = .None
     for r in b.runs { if r.stage is .Some(s) { newest = .Some(s) } }

@@ -4,7 +4,7 @@ namespace app
 struct Library { root: str }
 
 fn Library.open() -> Library needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
-    let root = "${runtime.data_folder()}/Koharu/projects"
+    let root = "${runtime.data_folder()}/Tsurugi/projects"
     std.sys.Fs.make_dir_all(root)?
     Library { root }
 }

@@ -149,7 +149,7 @@ void kh_browse(const uint8_t *url, size_t n) {
 }
 
 /* The credential, as the `keyring` crate names it and keeps it, in UTF-16. */
-static wchar_t *const TARGET = L"secrets.koharu";
+static wchar_t *const TARGET = L"secrets.tsurugi";
 int64_t kh_keyring_get(void) {
   kh_result *r = kh_result_new();
   CREDENTIALW *held;
@@ -173,7 +173,7 @@ int64_t kh_keyring_set(const uint8_t *text, size_t n) {
 
 /* What keeps the computer from sleeping by itself for `kh_awake_end`; -1 when nothing does. Handles have 32 bits that count. */
 int32_t kh_awake(void) {
-  REASON_CONTEXT why = {.Version = POWER_REQUEST_CONTEXT_VERSION, .Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING, .Reason.SimpleReasonString = L"Koharu is running models or downloading them"};
+  REASON_CONTEXT why = {.Version = POWER_REQUEST_CONTEXT_VERSION, .Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING, .Reason.SimpleReasonString = L"Tsurugi is running models or downloading them"};
   HANDLE held = PowerCreateRequest(&why);
   if (held == INVALID_HANDLE_VALUE) return -1;
   PowerSetRequest(held, PowerRequestSystemRequired);

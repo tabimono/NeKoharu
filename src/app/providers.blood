@@ -13,7 +13,7 @@ fn State.vendor_name(s: State, vendor: str) -> str {
         "openai" => "OpenAI", "anthropic" => "Anthropic", "gcp.gemini" => "Google Gemini", "xai" => "xAI", "deepseek" => "DeepSeek", "minimax" => "MiniMax", "moonshot" => "Moonshot AI",
         "zai" => "Z.ai", "mistral" => "Mistral AI", "xiaomimimo" => "Xiaomi MiMo", "cohere" => "Cohere", "openrouter" => "OpenRouter", "opencode" => "OpenCode Zen", "opencode-go" => "OpenCode Go",
         "groq" => "Groq", "together" => "Together AI", "huggingface" => "Hugging Face", "venice" => "Venice", "doubleword" => "Doubleword", "chatgpt" => "ChatGPT", "copilot" => "GitHub Copilot",
-        "grok" => "Grok", "antigravity" => "Google Antigravity", "ollama" => "Ollama", "lmstudio" => "LM Studio", "koharu" => "Koharu", "openai-compatible" => s.words.t("settings.providers.openaiCompatible"),
+        "grok" => "Grok", "antigravity" => "Google Antigravity", "ollama" => "Ollama", "lmstudio" => "LM Studio", "koharu" => "Tsurugi", "openai-compatible" => s.words.t("settings.providers.openaiCompatible"),
         _ => vendor.clone(),
     }
 }
@@ -135,7 +135,7 @@ priv fn State.provider(s: State, mut v: ui.View<Msg>, vendor: str, on: bool, rig
 /// A field a provider's settings are typed into.
 priv fn State.slot_style(s: State, mut v: ui.View<Msg>, empty: bool, bad: bool) -> ui.StyleId {
     let t = s.theme
-    v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(if bad { t.danger } else { t.input }), pressed_border: .Some(if bad { t.danger } else { t.primary }), radius: 8.0, color: .Some(if empty { t.muted } else { t.fg }), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(12.0), pad: ui.Insets.xy(10.0, 7.0) })
+    v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(if bad { t.danger } else { t.input }), pressed_border: .Some(if bad { t.danger } else { t.primary }), color: .Some(if empty { t.muted } else { t.fg }), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(12.0), pad: ui.Insets.xy(10.0, 7.0) })
 }
 priv fn State.typed_in(s: State, slot: Slot, vendor: str) -> Option<str> { if s.typed is .Some(own) && own.slot == slot && own.vendor == vendor { .Some(own.text.clone()) } else { .None } }
 
@@ -163,7 +163,7 @@ priv fn State.key_field(s: State, mut v: ui.View<Msg>, vendor: str, on: bool) {
 }
 priv fn State.warning(s: State, mut v: ui.View<Msg>) -> ui.StyleId {
     let t = s.theme
-    v.style(ui.Style { radius: 8.0, bg: .Some(t.thin(t.danger, if t.dark { 0.2 } else { 0.1 })), hover_bg: .Some(t.thin(t.danger, if t.dark { 0.3 } else { 0.2 })), pad: ui.Insets.xy(10.0, 0.0) })
+    v.style(ui.Style { bg: .Some(t.thin(t.danger, if t.dark { 0.2 } else { 0.1 })), hover_bg: .Some(t.thin(t.danger, if t.dark { 0.3 } else { 0.2 })), pad: ui.Insets.xy(10.0, 0.0) })
 }
 priv fn State.address_field(s: State, mut v: ui.View<Msg>, vendor: str) {
     let t = s.theme
@@ -193,16 +193,16 @@ priv fn State.sign_in(s: State, mut v: ui.View<Msg>, vendor: str, on: bool) {
 }
 priv fn State.outline(s: State, mut v: ui.View<Msg>) -> ui.StyleId {
     let t = s.theme
-    v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(if t.dark { t.input } else { t.border }), bg: .Some(t.field()), hover_bg: .Some(t.hover()), pad: ui.Insets.xy(10.0, 0.0) })
+    v.style(ui.Style { border_w: 1.0, border: .Some(if t.dark { t.input } else { t.border }), bg: .Some(t.field()), hover_bg: .Some(t.hover()), pad: ui.Insets.xy(10.0, 0.0) })
 }
 priv fn State.waiting(s: State, mut v: ui.View<Msg>, vendor: str, prompt: Option<accounts.Prompt>) {
     let t = s.theme
     let (url, code) = if prompt is .Some(p) { (p.url.clone(), p.code.clone()) } else { ("", "") }
-    v.col("waiting", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.all(10.0), style: v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(t.border), bg: .Some(t.thin(t.well, 0.4)) }) }) { mut v =>
+    v.col("waiting", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.all(10.0), style: v.style(ui.Style { border_w: 1.0, border: .Some(t.border), bg: .Some(t.thin(t.well, 0.4)) }) }) { mut v =>
         if code != "" {
-            v.row("code", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { radius: 4.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+            v.row("code", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { hover_bg: .Some(t.hover()) }) }) { mut v =>
                 v.on_click(.Copy(code.clone()))
-                v.text("text", code, ink(mut v, t.fg, ui.Font.sized(16.0, ui.FACE_MONO)))
+                v.text("text", code, ink(mut v, t.fg, ui.Font.sized(16.0, PLAIN)))
             }
         }
         // The provider's own program, which signs the user in.
@@ -212,7 +212,7 @@ priv fn State.waiting(s: State, mut v: ui.View<Msg>, vendor: str, prompt: Option
         } else { v.text_box("hint", s.words.t(if url == "" { "settings.providers.signingIn" } else if code != "" { "settings.providers.deviceCodeHint" } else { "settings.providers.browserHint" }), .Fill, .Hug, ink(mut v, t.muted, font(11.0))) }
         v.row("ways", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
             if url != "" { pressable(mut v, "open", s.words.t("settings.providers.openPage"), .Hug, 28.0, s.outline(mut v), ink(mut v, t.fg, medium(12.8)), .Browse(url.clone())) }
-            pressable(mut v, "cancel", s.words.t("common.cancel"), .Hug, 28.0, v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.hover()), pad: ui.Insets.xy(10.0, 0.0) }), ink(mut v, t.fg, medium(12.8)), .StopSignIn)
+            pressable(mut v, "cancel", s.words.t("common.cancel"), .Hug, 28.0, v.style(ui.Style { hover_bg: .Some(t.hover()), pad: ui.Insets.xy(10.0, 0.0) }), ink(mut v, t.fg, medium(12.8)), .StopSignIn)
         }
     }
 }

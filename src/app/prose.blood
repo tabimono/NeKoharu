@@ -3,14 +3,14 @@ namespace app
 
 @derive(Copy, Eq) enum Tint { Plain, Muted, Link, Danger }
 /// How a stretch of text is set.
-@derive(Copy) struct Hand { size: f32 = 12.0, line: f32 = 20.0, face: u8 = ui.FACE_REGULAR, tint: Tint = .Plain, code: bool = false, struck: bool = false }
+@derive(Copy) struct Hand { size: f32 = 12.0, line: f32 = 20.0, face: u8 = PLAIN, tint: Tint = .Plain, code: bool = false, struck: bool = false }
 /// A stretch of the text set one way, and the page it links to.
 struct Span { from: u64, to: u64, hand: Hand, link: str = "" }
 
 /// A stretch on one line: where its line is, and where each caret stop in it is across.
 struct Set { from: u64, to: u64, y: f32, hand: Hand, link: str, stops: Vec<u64>, across: Vec<f32> }
 /// What's drawn under the text: a block's ground, or a line.
-@derive(Copy) struct Ground { x: f32, y: f32, w: f32, h: f32, line: bool, radius: f32 = 0.0 }
+@derive(Copy) struct Ground { x: f32, y: f32, w: f32, h: f32, line: bool }
 
 @derive(Default) struct Prose {
     /// The words alone, which selecting copies.
@@ -88,7 +88,7 @@ priv fn Setter.block(mut s: Setter, batch: md.Batch, i: u64, mut inlines: md.Inl
         }
         .EndItem => s.due = s.due.max(2.0)
         .Heading { level, text } => {
-            let own = if level < 3 { Hand { size: 14.0, face: ui.FACE_SEMIBOLD } } else { Hand { face: if level == 3 { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } } }
+            let own = if level < 3 { Hand { size: 14.0, face: BOLD } } else { Hand { face: if level == 3 { BOLD } else { PLAIN } } }
             s.begin(if level < 3 { 16.0 } else if level == 3 { 12.0 } else { 0.0 })
             s.words(text.slice(batch.text), mut inlines, own, false, s.x(), s.wide - s.x())
             s.due = if level < 3 { 8.0 } else if level == 3 { 4.0 } else { 0.0 }
@@ -109,9 +109,9 @@ priv fn Setter.block(mut s: Setter, batch: md.Batch, i: u64, mut inlines: md.Inl
             s.begin(8.0)
             let (x, top) = (s.x(), s.y)
             s.y += 8.0
-            s.put(text.slice(batch.text), x + 8.0, s.wide - x - 16.0, Hand { face: ui.FACE_MONO })
+            s.put(text.slice(batch.text), x + 8.0, s.wide - x - 16.0, Hand { face: PLAIN })
             s.y += 8.0
-            s.p.grounds.push(Ground { x, y: top, w: s.wide - x, h: s.y - top, line: false, radius: 6.0 })
+            s.p.grounds.push(Ground { x, y: top, w: s.wide - x, h: s.y - top, line: false })
             s.due = 8.0
         }
         .Raw { text } => {
@@ -156,7 +156,7 @@ priv fn Setter.row(mut s: Setter, cells: Vec<md.Span>, text: [u8], mut inlines: 
     for i in 0..cells.len() {
         if i > 0 { s.p.plain.push("\t") }
         s.y = top + 7.0
-        s.words(cells[i].slice(text), mut inlines, Hand { face: if head { ui.FACE_MEDIUM } else { ui.FACE_REGULAR } }, true, x + i.to_f32() * wide + 7.0, wide - 13.0)
+        s.words(cells[i].slice(text), mut inlines, Hand { face: if head { MEDIUM } else { PLAIN } }, true, x + i.to_f32() * wide + 7.0, wide - 13.0)
         low = low.max(s.y + 6.0)
     }
     s.y = low.max(top + 33.0)
@@ -184,24 +184,24 @@ priv fn Setter.words(mut s: Setter, text: [u8], mut inlines: md.Inlines, hand: H
 priv fn heard(e: md.Inline, base: Hand, mut own: Hand, mut bold: u64, mut link: str, mut out: Vec<(str, Hand, str)>) {
     match e {
         .Text { text } | .Html { text } => out.push((std.text.from_utf8_lossy(text), own, link.clone()))
-        .Code { text } => out.push((std.text.from_utf8_lossy(text), Hand { face: ui.FACE_MONO, code: true, ..own }, link.clone()))
+        .Code { text } => out.push((std.text.from_utf8_lossy(text), Hand { face: PLAIN, code: true, ..own }, link.clone()))
         .Autolink { kind, text, safe } => {
             let word = std.text.from_utf8_lossy(text)
-            out.push((word.clone(), Hand { tint: .Link, face: ui.FACE_MEDIUM, ..own }, if kind is .Www { "http://$word" } else if safe { word } else { "" }))
+            out.push((word.clone(), Hand { tint: .Link, face: MEDIUM, ..own }, if kind is .Www { "http://$word" } else if safe { word } else { "" }))
         }
         // The interface's fonts have no slanted face, so emphasis is heavier.
         .Open { tag } => match tag {
             .Del => own.struck = true
             _ => {
                 bold += if tag is .Strong { 1000 } else { 1 }
-                own.face = if bold >= 1000 { ui.FACE_BOLD } else { ui.FACE_MEDIUM }
+                own.face = if bold >= 1000 { BOLD } else { MEDIUM }
             }
         }
         .Close { tag } => match tag {
             .Del => own.struck = false
             _ => {
                 bold -= if tag is .Strong { 1000 } else { 1 }
-                own.face = if bold >= 1000 { ui.FACE_BOLD } else if bold > 0 { ui.FACE_MEDIUM } else { base.face }
+                own.face = if bold >= 1000 { BOLD } else if bold > 0 { MEDIUM } else { base.face }
             }
         }
         .Link { dest, safe, .. } | .Image { dest, safe, .. } => {
@@ -264,7 +264,7 @@ priv fn Setter.flow(mut s: Setter, x: f32, wide: f32, spans: Vec<Span>, tall: f3
                     own.stops.push(stops[i])
                     own.across.push(x - base + if stops[i] == p.from { begins[n] } else { across[i] })
                 } }
-                if p.hand.code { s.p.grounds.push(Ground { x: own.across[0] - 4.0, y: s.y + 1.0, w: own.across[own.across.len() - 1] - own.across[0] + 8.0, h: tall - 2.0, line: false, radius: 4.0 }) }
+                if p.hand.code { s.p.grounds.push(Ground { x: own.across[0] - 4.0, y: s.y + 1.0, w: own.across[own.across.len() - 1] - own.across[0] + 8.0, h: tall - 2.0, line: false }) }
                 s.p.sets.push(own)
             }
             // An empty line still takes a caret.
@@ -315,7 +315,7 @@ fn Prose.link(p: Prose, x: f32, y: f32) -> str {
 fn Prose.draw(p: Prose, mut v: ui.View<Msg>, t: Theme, tint: Tint, chosen: scene.Range) {
     for i in 0..p.grounds.len() {
         let g = p.grounds[i]
-        v.col("g$i", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: g.x, top: g.y } }) { mut v => v.rect("in", ui.Box { w: .Fixed { pt: g.w }, h: .Fixed { pt: g.h }, style: v.style(ui.Style { bg: .Some(if g.line { t.border } else { t.well }), radius: g.radius }) }) }
+        v.col("g$i", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: g.x, top: g.y } }) { mut v => v.rect("in", ui.Box { w: .Fixed { pt: g.w }, h: .Fixed { pt: g.h }, style: v.style(ui.Style { bg: .Some(if g.line { t.border } else { t.well }) }) }) }
     }
     for i in 0..p.marks.len() {
         let (x, y, word) = p.marks[i].clone()

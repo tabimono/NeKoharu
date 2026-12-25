@@ -59,7 +59,7 @@ priv fn talked(c: Talked, w: Told, catalog: hosted.Catalog, keys: std.json.Value
                 let q = locals[0].request(talk)
                 let shown = (try locals[0].written(q)).ok() ?? ""
                 let want = if at < asked.len() { (try std.json.decode<str>(asked[at])).ok() ?? "" } else { "" }
-                let (shown, want) = (unminted(shown), unminted(want))
+                let (shown, want) = (unminted(as_koharu(shown)), unminted(want))
                 if wrong == "" && !same_words(shown, want) { wrong = "prompt $at is ${since(std.json.encode(shown), std.json.encode(want))}" }
                 at += 1
                 if wrong != "" { return .Err(llm.Unanswered { long: false, message: "another prompt" }) }
@@ -71,7 +71,7 @@ priv fn talked(c: Talked, w: Told, catalog: hosted.Catalog, keys: std.json.Value
             match try line.talk(talk) {
                 .Err(m) => .Err(llm.Unanswered { long: m.why == .TooLong, message: m.message })
                 .Ok(call) => {
-                    sent.push(Sent { method: call.method.clone(), url: call.url.clone(), headers: [[name.clone(), value.clone()] for (name, value) in call.headers], body: call.body.clone() })
+                    sent.push(Sent { method: call.method.clone(), url: call.url.clone(), headers: [[name.clone(), value.clone()] for (name, value) in call.headers], body: as_koharu(call.body) })
                     let came = hosted.Came { status: 500, headers: [("content-type", "text/event-stream")], body: "{}" }
                     if c.replies[std.num.min(replied, c.replies.len() - 1)] is .List { items } {
                         came.status = (items[0].as_u64() ?? 0).to_u32()
@@ -112,6 +112,8 @@ priv fn talked(c: Talked, w: Told, catalog: hosted.Catalog, keys: std.json.Value
     if sent.len() != w.requests.len() { return "${sent.len()} requests, not ${w.requests.len()}" }
     ""
 }
+/// What a model is told, under the name the original has in it.
+priv fn as_koharu(told: str) -> str { told.replace("Tsurugi", "Koharu") }
 priv fn piece(h: llm.Heard) -> Heard { match h { .Text(t) => Heard { r#type: "text", delta: t.clone() }, .Thought(t) => Heard { r#type: "reasoning", delta: t.clone() } } }
 priv fn hear(all: std.sync.Mutex<Vec<Heard>>, h: Heard) { all.with({ own => own.push(h.clone()) }) }
 /// The pieces of what the model said together, as they come apart where each reads them.

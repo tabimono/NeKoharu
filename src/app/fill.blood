@@ -19,7 +19,7 @@ fn State.fill_bar(s: State, mut v: ui.View<Msg>) {
     let wide = v.measure_text(name, font(11.0)) + 34.0 + (if model is .Lama { 0.0f32 } else { 244.0 }) + v.measure_text(act, medium(11.0)) + 42.0 + 28.0 + 8.0
     s.context_bar(mut v, "fill", o.canvas.area[0].bounds.geom(), wide, 28.0) { mut v =>
         v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
-            v.row("model", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), bg: .Some(t.field()), hover_bg: .Some(ui.Color.over_srgb(t.field(), t.fg, 0.03)) }) }) { mut v =>
+            v.row("model", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), bg: .Some(t.field()), hover_bg: .Some(ui.Color.over_srgb(t.field(), t.fg, 0.03)) }) }) { mut v =>
                 v.text("name", name, ink(mut v, t.fg, font(11.0)))
                 icon(mut v, "more", .ChevronDown, 14.0, t.muted)
             }
@@ -33,11 +33,11 @@ fn State.fill_bar(s: State, mut v: ui.View<Msg>) {
             }
             v.describe(0, s.words.t("fill.model"))
             if !(model is .Lama) {
-                let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), radius: 8.0, color: .Some(t.fg), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(11.0), pad: ui.Insets.xy(8.0, 5.0) })
+                let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), color: .Some(t.fg), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(11.0), pad: ui.Insets.xy(8.0, 5.0) })
                 v.field("prompt", s.words.t("fill.prompt"), s.asked, ui.FieldSpec { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 28.0 }, style: field }) { move text => .Ask(text) }
                 v.on_key(.Enter, ui.Mods {}, .Fill)
             }
-            v.row("generate", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(t.primary), hover_bg: .Some(ui.Color.over_srgb(t.primary, t.fg, 0.1)) }) }) { mut v =>
+            v.row("generate", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { bg: .Some(t.primary), hover_bg: .Some(ui.Color.over_srgb(t.primary, t.fg, 0.1)) }) }) { mut v =>
                 v.on_click(.Fill)
                 v.describe(0, act)
                 icon(mut v, "icon", .Sparkles, 14.0, t.on_primary)
@@ -64,10 +64,10 @@ fn State.context_bar(s: State, mut v: ui.View<Msg>, key: str, bounds: geom.Rect,
     let at = s.hauled ?? rest
     let pinned = s.chosen.bar is .Some(_)
     v.col(key, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: at.x.min(w - GAP - whole).max(GAP), top: at.y.min(h - GAP - high).max(GAP) } }) { mut v =>
-        v.row("bar", ui.Box { w: .Fixed { pt: whole }, h: .Fixed { pt: high }, align: .Center, pad: ui.Insets { right: 6.0 }, style: v.style(ui.Style { bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 12.0, shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.12 }) }) { mut v =>
+        v.row("bar", ui.Box { w: .Fixed { pt: whole }, h: .Fixed { pt: high }, align: .Center, pad: ui.Insets { right: 6.0 }, style: v.style(ui.Style { bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.12 }) }) { mut v =>
             v.col("ends", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fill, align: .Center, pad: ui.Insets { left: 2.0, top: 6.0, bottom: 6.0 } }) { mut v =>
                 if pinned {
-                    v.stack("pin", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 4.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+                    v.stack("pin", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(t.hover()) }) }) { mut v =>
                         v.on_click(.Haul { to: .None, done: true })
                         v.describe(0, s.words.t("canvas.unpinBar"))
                         icon(mut v, "icon", .Pin, 12.0, t.primary)

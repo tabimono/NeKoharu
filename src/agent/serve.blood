@@ -142,7 +142,7 @@ priv fn Desk.response(d: Desk, all: Vec<Tool>, r: Request, wake: () -> ()) -> Re
     let result = match method {
         "initialize" => {
             let wanted = text_at(params, "protocolVersion")
-            "\"result\":{\"protocolVersion\":\"${if VERSIONS.to_vec().contains(wanted) { wanted } else { VERSIONS[3].clone() }}\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"koharu\",\"version\":\"${pipeline.VERSION}\"}}"
+            "\"result\":{\"protocolVersion\":\"${if VERSIONS.to_vec().contains(wanted) { wanted } else { VERSIONS[3].clone() }}\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"tsurugi\",\"version\":\"${pipeline.VERSION}\"}}"
         }
         "ping" => "\"result\":{}"
         "tools/list" => if (try listing()) is .Ok(list) { "\"result\":{\"tools\":${list.encode()}}" } else { error(-32603, "the tools can't be read") }

@@ -74,7 +74,7 @@ int64_t kh_float_open(void) {
   xcb_void_cookie_t made = xcb_create_window_checked(f->x, DEPTH, f->window, f->root, 0, 0, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, visual, XCB_CW_BACK_PIXEL | XCB_CW_BORDER_PIXEL | XCB_CW_BIT_GRAVITY | XCB_CW_EVENT_MASK | XCB_CW_COLORMAP, own);
   xcb_generic_error_t *e = xcb_request_check(f->x, made);
   if (e) return free(e), failed(r, f, "the X server made no window");
-  xcb_change_property(f->x, XCB_PROP_MODE_REPLACE, f->window, atom(f->x, "_NET_WM_NAME"), atom(f->x, "UTF8_STRING"), 8, 10, "Koharu pet");
+  xcb_change_property(f->x, XCB_PROP_MODE_REPLACE, f->window, atom(f->x, "_NET_WM_NAME"), atom(f->x, "UTF8_STRING"), 8, 10, "Tsurugi pet");
   xcb_atom_t dock = atom(f->x, "_NET_WM_WINDOW_TYPE_DOCK");
   xcb_change_property(f->x, XCB_PROP_MODE_REPLACE, f->window, atom(f->x, "_NET_WM_WINDOW_TYPE"), XCB_ATOM_ATOM, 32, 1, &dock);
   const uint32_t every = UINT32_MAX, hints[9] = {1 /* whether it takes the keyboard: no */}, place[18] = {1 /* where it puts itself */};

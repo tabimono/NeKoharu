@@ -272,7 +272,7 @@ fn State.find_panel(s: State, mut v: ui.View<Msg>) {
         v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
             s.small(mut v, "swap", if q.replacing { .ChevronDown } else { .ChevronRight }, "find.toggleReplace", .Some(.Seek(.Replacing)))
             v.stack("box", ui.Box { w: .Fixed { pt: wide - 10.0 - 56.0 }, h: .Hug }) { mut v =>
-                if s.box_of(.Find) is .Some(i) { s.boxed(mut v, "field", i, s.words.t("menu.find"), wide - 66.0, t.fg, t.input, 6.0, true) }
+                if s.box_of(.Find) is .Some(i) { s.boxed(mut v, "field", i, s.words.t("menu.find"), wide - 66.0, t.fg, t.input, true) }
                 v.row("ways", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, justify: .End, pad: ui.Insets.xy(2.0, 0.0), style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
                     s.matching(mut v, "case", .CaseSensitive, "find.matchCase", q.case, .Case)
                     s.matching(mut v, "word", .WholeWord, "find.wholeWord", q.word, .Word)
@@ -284,7 +284,7 @@ fn State.find_panel(s: State, mut v: ui.View<Msg>) {
             let (one, all) = (s.words.t("find.replace"), s.words.t("find.all"))
             let (a, b) = (s.replace_one, s.replace_all)
             v.row("bottom", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 28.0 } }) { mut v =>
-                if s.box_of(.Replacement) is .Some(i) { s.boxed(mut v, "field", i, s.words.t("find.replaceWith"), s.replace_wide, t.fg, t.input, 6.0, true) }
+                if s.box_of(.Replacement) is .Some(i) { s.boxed(mut v, "field", i, s.words.t("find.replaceWith"), s.replace_wide, t.fg, t.input, true) }
                 s.act_button(mut v, "one", one, one, a, current && at is .Some(i) && !s.plain[i].locked, .Seek(.Reword(false)))
                 s.act_button(mut v, "all", all, s.words.t("find.replaceAll"), b, [s.plain[i].locked for i in s.found].contains(false), .Seek(.Reword(true)))
             }
@@ -295,7 +295,7 @@ fn State.find_panel(s: State, mut v: ui.View<Msg>) {
             v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
             let scope = "${s.words.t(match q.within { .Both => "find.both", .Source => "inspector.source", .Lettering => "inspector.translation" })} · ${s.words.t(if q.everywhere { "find.allPages" } else { "find.thisPage" })}"
             let room = wide - 10.0 - 28.0 - v.measure_text(count, font(10.0)) - 48.0 - 8.0
-            v.row("scope", ui.Box { w: .Fixed { pt: (v.measure_text(scope, font(10.0)) + 27.0).min(room) }, h: .Fixed { pt: 24.0 }, align: .Center, gap: 2.0, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+            v.row("scope", ui.Box { w: .Fixed { pt: (v.measure_text(scope, font(10.0)) + 27.0).min(room) }, h: .Fixed { pt: 24.0 }, align: .Center, gap: 2.0, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { hover_bg: .Some(t.hover()) }) }) { mut v =>
                 v.text_box("name", scope, .Fill, .Fixed { pt: 13.0 }, ink(mut v, t.muted, font(10.0)))
                 icon(mut v, "more", .ChevronDown, 12.0, t.muted)
             }
@@ -316,7 +316,7 @@ priv fn State.small(s: State, mut v: ui.View<Msg>, key: str, i: Icon, label: str
 priv fn State.matching(s: State, mut v: ui.View<Msg>, key: str, i: Icon, label: str, on: bool, msg: SeekMsg) {
     let t = s.theme
     v.stack(key, ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 28.0 }, pad: ui.Insets { top: 2.0 } }) { mut v =>
-        v.stack("in", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, pad: ui.Insets.all(5.0), style: v.style(ui.Style { radius: 5.0, bg: if on { .Some(t.primary) } else { .None }, hover_bg: .Some(if on { t.primary } else { t.hover() }) }) }) { mut v =>
+        v.stack("in", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, pad: ui.Insets.all(5.0), style: v.style(ui.Style { bg: if on { .Some(t.primary) } else { .None }, hover_bg: .Some(if on { t.primary } else { t.hover() }) }) }) { mut v =>
             v.on_click(.Seek(msg.clone()))
             v.describe(if on { ui.CHECKED } else { 0 }, s.words.t(label))
             icon(mut v, "icon", i, 14.0, if on { t.on_primary } else { t.muted })
@@ -326,7 +326,7 @@ priv fn State.matching(s: State, mut v: ui.View<Msg>, key: str, i: Icon, label: 
 }
 priv fn State.act_button(s: State, mut v: ui.View<Msg>, key: str, text: str, label: str, wide: f32, on: bool, move msg: Msg) {
     let t = s.theme
-    v.row(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(t.input), hover_bg: if on { .Some(t.hover()) } else { .None }, opacity: if on { 1.0 } else { 0.5 } }) }) { mut v =>
+    v.row(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { border_w: 1.0, border: .Some(t.input), hover_bg: if on { .Some(t.hover()) } else { .None }, opacity: if on { 1.0 } else { 0.5 } }) }) { mut v =>
         if on { v.on_click(move msg) }
         v.describe(if on { 0 } else { ui.DISABLED }, label)
         v.text("text", text, ink(mut v, t.fg, font(11.0)))
@@ -351,7 +351,7 @@ fn State.scope_menu(s: State, mut v: ui.View<Msg>, at: ui.Rect) {
                     if head == "find.pages" { v.col("line", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 3.0) }) { mut v => rule(mut v, t, "rule", false) } }
                     v.row(head, ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => v.text("name", s.words.t(head), ink(mut v, t.muted, font(10.0))) }
                     for (name, on, msg) in list {
-                        v.row(name, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+                        v.row(name, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { hover_bg: .Some(t.hover()) }) }) { mut v =>
                             v.on_click(.Seek(msg.clone()))
                             v.describe(if on { ui.CHECKED } else { 0 }, name)
                             v.text_box("name", name, .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.fg, font(11.0)))
@@ -390,7 +390,7 @@ fn State.results(s: State, mut v: ui.View<Msg>) {
             }
             let p: view Plain = s.plain[hit.at]
             let current = at == .Some(hit.at)
-            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: hit.tall }, gap: 6.0, pad: ui.Insets.all(4.0), style: v.style(ui.Style { radius: 6.0, bg: if current { .Some(t.accent) } else { .None }, hover_bg: .Some(if current { t.accent } else { t.hover() }) }) }) { mut v =>
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: hit.tall }, gap: 6.0, pad: ui.Insets.all(4.0), style: v.style(ui.Style { bg: if current { .Some(t.accent) } else { .None }, hover_bg: .Some(if current { t.accent } else { t.hover() }) }) }) { mut v =>
                 v.on_click(.Seek(.Go(hit.at)))
                 reading_number(mut v, t, p.number, p.sfx)
                 v.col("parts", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>

@@ -1,6 +1,6 @@
 # What `scripts/windows` needs over the Linux image: Microsoft's headers and libraries (taking its licence), and the C libraries
 # behind `src/native` for Windows in /opt/win, whose `bin` goes into the installer. After a change raise the number in that script.
-FROM localhost/koharu-blood:13
+FROM localhost/tsurugi-blood:13
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends python3-minimal llvm nsis zstd && rm -rf /var/lib/apt/lists/*
 COPY windows/clang.cfg /usr/lib/llvm-19/bin/x86_64-pc-windows-msvc.cfg
 RUN set -e; curl -fsSL https://github.com/Jake-Shadle/xwin/releases/download/0.10.0/xwin-0.10.0-x86_64-unknown-linux-musl.tar.gz -o /tmp/x.tgz; \

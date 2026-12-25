@@ -93,7 +93,7 @@ priv fn common(a: Vec<(f64, f64)>, b: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
 /// then the one they reach furthest on both sides of, all together, so a tail or a wide corner of a single band can't
 /// pull it aside, nor can one long band pull it past a short one's reach and leave that line no room. Photoshop's area
 /// type centres each line in its own span, so the lines of a lopsided shape, such as a balloon's share beside another
-/// text, wander from side to side; a letterer keeps a balloon's lines on one axis, and so does Koharu.
+/// text, wander from side to side; a letterer keeps a balloon's lines on one axis, and so does Tsurugi.
 fn axis(bands: Vec<Vec<(f64, f64)>>) -> Option<f64> {
     let best: Option<(u64, f64, f64)> = .None
     for band in bands {

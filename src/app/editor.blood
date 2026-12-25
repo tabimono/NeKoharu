@@ -69,7 +69,7 @@ fn State.title_bar(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
     v.stack("bar", ui.Box { w: .Fill, h: .Fixed { pt: s.room.top }, style: v.style(ui.Style { bg: .Some(t.title) }) }) { mut v =>
         v.row("name", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
-            if s.open.len() == 0 { return v.text("project", "Koharu", ink(mut v, t.muted, font(11.0))) }
+            if s.open.len() == 0 { return v.text("project", "Tsurugi", ink(mut v, t.muted, font(11.0))) }
             let o: view Project = s.open[0]
             v.text("project", o.name, ink(mut v, t.fg, medium(11.0)))
             if s.settings_at is .None && o.page is .Some(id) {
@@ -80,18 +80,18 @@ fn State.title_bar(s: State, mut v: ui.View<Msg>) {
             v.col("logo", ui.Box { w: .Fixed { pt: LOGO }, h: .Fill, align: .Center, justify: .Center }) { mut v => s.logo(mut v, 16.0) }
             for (menu, key) in MENUS {
                 let on = s.menu is .Some(own) && own.top() == menu
-                let style = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(6.0, 0.0), bg: if on { .Some(t.hover()) } else { .None }, hover_bg: .Some(t.hover()) })
+                let style = v.style(ui.Style { pad: ui.Insets.xy(6.0, 0.0), bg: if on { .Some(t.hover()) } else { .None }, hover_bg: .Some(t.hover()) })
                 pressable(mut v, key, s.words.t(key), .Hug, 24.0, style, ink(mut v, t.muted, medium(11.0)), .Menu(if on { .None } else { .Some(menu) }))
             }
         }
         v.row("window", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => s.window_buttons(mut v) }
         if s.settings_at is .None && s.open.len() > 0 {
             v.row("modes", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { right: 8.0 + 3.0 * WINDOW_BUTTON } }) { mut v =>
-                v.row("mode", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(t.canvas), border_w: 1.0, border: .Some(t.input), radius: 6.0 }) }) { mut v =>
+                v.row("mode", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(t.canvas), border_w: 1.0, border: .Some(t.input) }) }) { mut v =>
                     for (key, i, read) in [("reader.read", Icon.BookOpen, true), ("reader.edit", Icon.PenLine, false)] {
                         let picked = read == s.reading.on
                         let color = if picked { t.on_primary } else { t.muted }
-                        let style = v.style(ui.Style { radius: 5.0, bg: if picked { .Some(t.primary) } else { .None }, hover_bg: .Some(if picked { t.primary } else { t.hover() }) })
+                        let style = v.style(ui.Style { bg: if picked { .Some(t.primary) } else { .None }, hover_bg: .Some(if picked { t.primary } else { t.hover() }) })
                         v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
                             v.on_click(.Reader(.Mode(read)))
                             v.describe(if picked { ui.CHECKED } else { 0 }, s.words.t(key))
@@ -130,14 +130,17 @@ fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
         .Help => []
         _ => [("menu.zoomIn", s.shortcut(.ZoomIn), .ZoomIn, true), ("menu.zoomOut", s.shortcut(.ZoomOut), .ZoomOut, true), ("menu.fit", s.shortcut(.Fit), .Fit, true), ("menu.actualSize", s.shortcut(.ActualSize), .ActualSize, true), ("menu.original", s.shortcut(.Original), .Original, true), ("menu.rulers", s.shortcut(.Rulers), .Rulers, true), ("menu.grid", s.shortcut(.Grid), .Grid, true), ("menu.snapToGrid", s.shortcut(.Snap), .Snap, grid.shown), ("menu.history", "", .History, true)]
     }
+    let wide: f32 = 230.0
+    for (key, keys, _, _) in entries { wide = wide.max(v.measure_text(s.words.t(key), font(12.0)) + v.measure_text(keys, font(10.0)) + if keys == "" { 30.0 } else { 60.0 }) }
+    if menu.top() == .File { for key in ["navigator.importing", "menu.import", "menu.export", "menu.exportSelected"] { wide = wide.max(v.measure_text(s.words.t(key), font(12.0)) + 52.0) } }
     v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, fade_enter: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Menu(.None))
         v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.on_click(.Menu(.None))
         v.decorative()
         v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top: s.room.top - 4.0 } }) { mut v =>
-            let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 8.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets.all(4.0) })
-            v.col("card", ui.Box { w: .Fixed { pt: 230.0 }, style: card }) { mut v =>
+            let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets.all(4.0) })
+            v.col("card", ui.Box { w: .Fixed { pt: wide }, style: card }) { mut v =>
                 if menu.top() == .File {
                     let still = !held || s.open[0].session.project.order.len() == 0 || s.sending is .Some(_)
                     s.submenu(mut v, "import", menu, .Import, if s.importing() { "navigator.importing" } else { "menu.import" }, !held || s.importing() || s.settings_at is .Some(_), s.importing())
@@ -147,7 +150,7 @@ fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
                 for (key, keys, act, can) in entries {
                     if act is .UseStyles || act is .CloseProject || act is .Unload || act is .Rulers || act is .History { v.col("above-$key", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => rule(mut v, t, "rule", false) } }
                     let enabled = can && (held || act is .Unload) && (s.settings_at is .None && !s.reading.on || act is .CloseProject || act is .UseStyles || act is .SaveStyles || act is .Unload)
-                    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: if enabled { .Some(t.hover()) } else { .None }, opacity: if enabled { 1.0 } else { 0.45 } }) }) { mut v =>
+                    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { hover_bg: if enabled { .Some(t.hover()) } else { .None }, opacity: if enabled { 1.0 } else { 0.45 } }) }) { mut v =>
                         if enabled { v.on_click(.Act(act)) }
                         let on = act is .Original && held && s.open[0].canvas.original || act is .Rulers && s.chosen.canvas.rulers || act is .Grid && grid.shown || act is .History && s.history is .Some(_) || act is .Snap && grid.snap
                         v.text_box("name", s.words.t(key), .Fill, .Hug, ink(mut v, t.fg, font(12.0)))
@@ -175,14 +178,14 @@ fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
         }
         if menu != menu.top() {
             let row: f32 = if menu == .Import { 0.0 } else if menu == .Export { 1.0 } else { 2.0 }
-            v.col("beside", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left + 228.0, top: s.room.top - 4.0 + row * 28.0 } }) { mut v => if menu == .Import { s.import_card(mut v) } else { s.send_card(mut v, menu == .ExportSelected) } }
+            v.col("beside", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left + wide - 2.0, top: s.room.top - 4.0 + row * 28.0 } }) { mut v => if menu == .Import { s.import_card(mut v) } else { s.send_card(mut v, menu == .ExportSelected) } }
         }
     }
 }
 
 priv fn State.entry(s: State, mut v: ui.View<Msg>, key: str, enabled: bool, move msg: Msg) {
     let t = s.theme
-    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: if enabled { .Some(t.hover()) } else { .None }, opacity: if enabled { 1.0 } else { 0.45 } }) }) { mut v =>
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { hover_bg: if enabled { .Some(t.hover()) } else { .None }, opacity: if enabled { 1.0 } else { 0.45 } }) }) { mut v =>
         if enabled { v.on_click(move msg) }
         v.describe(if enabled { 0 } else { ui.DISABLED }, s.words.t(key))
         v.text("name", s.words.t(key), ink(mut v, t.fg, font(12.0)))
@@ -192,7 +195,7 @@ priv fn State.entry(s: State, mut v: ui.View<Msg>, key: str, enabled: bool, move
 /// An entry of the File menu that opens another beside it, which goes on when it's `busy`.
 priv fn State.submenu(s: State, mut v: ui.View<Msg>, key: str, menu: Menu, own: Menu, label: str, off: bool, busy: bool) {
     let t = s.theme
-    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, bg: if menu == own { .Some(t.hover()) } else { .None }, hover_bg: if off { .None } else { .Some(t.hover()) }, opacity: if off { 0.45 } else { 1.0 } }) }) { mut v =>
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { bg: if menu == own { .Some(t.hover()) } else { .None }, hover_bg: if off { .None } else { .Some(t.hover()) }, opacity: if off { 0.45 } else { 1.0 } }) }) { mut v =>
         if !off { v.on_click(.Menu(.Some(if menu == own { .File } else { own }))) }
         if busy { icon(mut v, "busy", .LoaderCircle, 14.0, t.fg) }
         v.text_box("name", s.words.t(label), .Fill, .Hug, ink(mut v, t.fg, font(12.0)))
@@ -251,8 +254,8 @@ priv fn State.page(s: State, mut v: ui.View<Msg>, i: u64, on: scene.Page) {
     let (dragged, target) = if s.taken is .Some(own) && own.moved { (own.page == id, own.page != id && own.over == .Some(i)) } else { (false, false) }
     let over = v.hover_within(v.scope_id().child(key))
     let fill: Option<ui.Color> = if shown { .Some(t.accent) } else if chosen { .Some(t.hover()) } else { .None }
-    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 76.0 }, align: .Center, gap: 10.0, pad: ui.Insets { left: 6.0, right: 2.0 }, style: v.style(ui.Style { radius: 12.0, bg: fill, hover_bg: .Some(if shown { t.accent } else { t.hover() }), opacity: if dragged { 0.5 } else { 1.0 }, border_w: if target { 2.0 } else { 0.0 }, border: if target { .Some(t.thin(t.primary, 0.6)) } else { .None } }) }) { mut v =>
-        v.col("box", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 64.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(t.well), radius: 8.0, clip_children: true }) }) { mut v =>
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 76.0 }, align: .Center, gap: 10.0, pad: ui.Insets { left: 6.0, right: 2.0 }, style: v.style(ui.Style { bg: fill, hover_bg: .Some(if shown { t.accent } else { t.hover() }), opacity: if dragged { 0.5 } else { 1.0 }, border_w: if target { 2.0 } else { 0.0 }, border: if target { .Some(t.thin(t.primary, 0.6)) } else { .None } }) }) { mut v =>
+        v.col("box", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 64.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(t.well), clip_children: true }) }) { mut v =>
             if o.thumbs.get_cloned(id) is .Some(own) && !own.image.is_none() { v.image("image", ui.Size { w: own.width, h: own.height }, own.image) }
         }
         v.col("about", ui.Box { w: .Fill, h: .Fixed { pt: 60.0 }, gap: 3.0 }) { mut v =>
@@ -267,7 +270,7 @@ priv fn State.page(s: State, mut v: ui.View<Msg>, i: u64, on: scene.Page) {
                     }
                 } else { v.text_box("name", name, .Fill, .Fixed { pt: 14.0 }, ink_of) }
                 if over {
-                    v.stack("more", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: v.style(ui.Style { radius: 5.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+                    v.stack("more", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: v.style(ui.Style { hover_bg: .Some(t.hover()) }) }) { mut v =>
                         v.describe(0, s.words.with("navigator.actionsFor", "page", name))
                         v.col("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(3.0) }) { mut v => icon(mut v, "icon", .MoreHorizontal, 14.0, t.muted) }
                     }
@@ -308,7 +311,7 @@ priv fn State.page_menu(s: State, mut v: ui.View<Msg>, x: f32, y: f32, pages: Ve
     }
 }
 fn entry(mut v: ui.View<Msg>, t: Theme, key: str, label: str, color: ui.Color, move msg: Msg) {
-    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { hover_bg: .Some(t.hover()) }) }) { mut v =>
         v.on_click(move msg)
         v.text("label", label, ink(mut v, color, font(11.0)))
     }
@@ -376,9 +379,9 @@ priv fn State.status(s: State, mut v: ui.View<Msg>) {
                 let place = ((percent - 10.0) / 790.0).max(0.0).min(1.0)
                 let track = 120.0
                 v.stack("slider", ui.Box { w: .Fixed { pt: track }, h: .Fixed { pt: 16.0 } }) { mut v =>
-                    v.col("track", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.input), radius: 2.0 }) }) }
+                    v.col("track", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.input) }) }) }
                     v.row("thumb", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: place * (track - 12.0) } }) { mut v =>
-                        v.rect("dot", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, style: v.style(ui.Style { bg: .Some(t.primary), radius: 6.0 }) })
+                        v.rect("dot", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, style: v.style(ui.Style { bg: .Some(t.primary) }) })
                     }
                 }
                 v.describe(0, s.words.t("status.zoom"))

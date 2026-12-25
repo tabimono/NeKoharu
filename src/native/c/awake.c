@@ -11,7 +11,7 @@ int32_t kh_awake(void) {
   if (bus) {
     dbus_connection_set_exit_on_disconnect(bus, false);
     DBusMessage *ask = dbus_message_new_method_call("org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "Inhibit");
-    const char *what = "idle", *who = "Koharu", *why = "Koharu is running models or downloading them", *mode = "block";
+    const char *what = "idle", *who = "Tsurugi", *why = "Tsurugi is running models or downloading them", *mode = "block";
     dbus_message_append_args(ask, DBUS_TYPE_STRING, &what, DBUS_TYPE_STRING, &who, DBUS_TYPE_STRING, &why, DBUS_TYPE_STRING, &mode, DBUS_TYPE_INVALID);
     DBusMessage *said = dbus_connection_send_with_reply_and_block(bus, ask, 1000, &error);
     dbus_message_unref(ask);

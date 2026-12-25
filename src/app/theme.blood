@@ -1,4 +1,4 @@
-/// The interface's colours, light and dark.
+/// The interface's colours, light and dark: blood red on black or white, as Blood's own site is. Its corners are square.
 namespace app
 
 @derive(Copy) struct Theme {
@@ -24,13 +24,13 @@ priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
 fn Theme.of(dark: bool) -> Theme {
     if dark {
         Theme {
-            dark, fg: rgb(0xf5f5f5), muted: rgb(0xa5a5a5), primary: rgb(0xf07b89), on_primary: rgb(0x1f080c), accent: rgb(0x3b151b), on_accent: rgb(0xffc4cb), danger: rgb(0xff8b94)
-            border: rgb(0x2a2a2a), input: rgb(0x404040), title: rgb(0x100c0e), panel: rgb(0x0b0b0b), floating: rgb(0x111111), well: rgb(0x161616), canvas: rgb(0x000000)
+            dark, fg: rgb(0xf2f2f2), muted: rgb(0x909090), primary: rgb(0xdc1f3a), on_primary: rgb(0xffffff), accent: rgb(0x34080f), on_accent: rgb(0xff5a6e), danger: rgb(0xff8b94)
+            border: rgb(0x262626), input: rgb(0x3a3a3a), title: rgb(0x0a0a0a), panel: rgb(0x0a0a0a), floating: rgb(0x101010), well: rgb(0x171717), canvas: rgb(0x000000)
         }
     } else {
         Theme {
-            dark, fg: rgb(0x111111), muted: rgb(0x626262), primary: rgb(0xd85b6a), on_primary: rgb(0xffffff), accent: rgb(0xfff0f2), on_accent: rgb(0x9e3c4c), danger: rgb(0xbd3f4d)
-            border: rgb(0xe5e5e5), input: rgb(0xd3d3d3), title: rgb(0xfff6f7), panel: rgb(0xffffff), floating: rgb(0xffffff), well: rgb(0xf2f2f2), canvas: rgb(0xffffff)
+            dark, fg: rgb(0x0a0a0a), muted: rgb(0x5e5e5e), primary: rgb(0xdc1f3a), on_primary: rgb(0xffffff), accent: rgb(0xfbe6e9), on_accent: rgb(0xa8132a), danger: rgb(0xa8132a)
+            border: rgb(0xdedede), input: rgb(0xc4c4c4), title: rgb(0xf6f6f6), panel: rgb(0xffffff), floating: rgb(0xffffff), well: rgb(0xf0f0f0), canvas: rgb(0xffffff)
         }
     }
 }
@@ -51,4 +51,4 @@ fn Theme.faint_danger(t: Theme, over: bool) -> ui.Color { ui.Color.over_srgb(t.p
 fn Theme.field(t: Theme) -> ui.Color { if t.dark { ui.Color.over_srgb(t.panel, t.input, 0.3) } else { t.panel } }
 
 /// The colour the canvas draws a selection in, as pages have their colours.
-fn Theme.selection(t: Theme) -> scene.Rgba { if t.dark { scene.Rgba { r: 0.941, g: 0.482, b: 0.537, a: 1.0 } } else { scene.Rgba { r: 0.847, g: 0.357, b: 0.416, a: 1.0 } } }
+const SELECTION: scene.Rgba = scene.Rgba { r: 0.863, g: 0.122, b: 0.227, a: 1.0 }

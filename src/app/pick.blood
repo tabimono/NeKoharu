@@ -200,7 +200,7 @@ priv fn State.list(s: State, mut v: ui.View<Msg>, key: str, none: str, rows: Vec
                 continue
             }
             let bg: Option<ui.Color> = if s.lit == .Some(i) { .Some(t.accent) } else { .None }
-            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: r.height() }, align: .Center, gap: 6.0, pad: ui.Insets { left: 8.0, right: if r.picked || bar { 8.0 } else { 28.0 }, top: if head { 6.0 } else { 0.0 } }, style: v.style(ui.Style { radius: 6.0, bg, hover_bg: if head || r.off { .None } else { .Some(t.accent) }, opacity: if r.off { 0.5 } else { 1.0 } }) }) { mut v =>
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: r.height() }, align: .Center, gap: 6.0, pad: ui.Insets { left: 8.0, right: if r.picked || bar { 8.0 } else { 28.0 }, top: if head { 6.0 } else { 0.0 } }, style: v.style(ui.Style { bg, hover_bg: if head || r.off { .None } else { .Some(t.accent) }, opacity: if r.off { 0.5 } else { 1.0 } }) }) { mut v =>
                 if r.msg is .Some(m) && !r.off { v.on_click(m.clone()) }
                 if r.i is .Some(own) { icon(mut v, "icon", own, 12.0, t.muted) }
                 if r.image != "" { v.row("image", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fill, align: .Center }) { mut v => s.sample_of(mut v, r.image) } }
@@ -226,7 +226,7 @@ fn State.pick_language(s: State, mut v: ui.View<Msg>) {
 /// A picker's search line, with the font list's star, which lists only the favorites.
 fn State.search(s: State, mut v: ui.View<Msg>, label: str, starred: bool) {
     let t = s.theme
-    v.row("search", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0, pad: ui.Insets { left: 8.0, right: 2.0 }, style: v.style(ui.Style { bg: .Some(t.well), radius: 6.0 }) }) { mut v =>
+    v.row("search", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0, pad: ui.Insets { left: 8.0, right: 2.0 }, style: v.style(ui.Style { bg: .Some(t.well) }) }) { mut v =>
         icon(mut v, "icon", .Search, 12.0, t.muted)
         let field = v.style(ui.Style { bg: .Some(t.well), hover_bg: .Some(t.well), color: .Some(t.fg), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(11.0) })
         v.field("query", s.words.t(label), s.query, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: field }) { move text => .Query(text) }

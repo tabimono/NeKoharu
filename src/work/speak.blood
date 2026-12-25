@@ -1,4 +1,4 @@
-/// The agent's model: one of Koharu's own, which the lane for words runs beside the pipeline's, or a provider's.
+/// The agent's model: one of Tsurugi's own, which the lane for words runs beside the pipeline's, or a provider's.
 namespace work
 
 /// What the agent's own model says to its thread: pieces of the reply as they come, then the reply, or, once it's only loaded,
@@ -10,7 +10,7 @@ pub struct Speaker {
     reference: str
     /// The way to a provider's.
     line: Option<hosted.Line>
-    /// The tokens one of Koharu's own holds.
+    /// The tokens one of Tsurugi's own holds.
     pub holds: i64
     net: native.Net
 }

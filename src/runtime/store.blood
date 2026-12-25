@@ -10,7 +10,7 @@ pub fn home_folder() -> str needs { std.sys.Env } { slashed(std.sys.Env.var(if w
 /// Where the user's programs keep what they make.
 pub fn data_folder() -> str needs { std.sys.Env } { slashed(std.sys.Env.var_non_empty(if windows() { "LOCALAPPDATA" } else { "XDG_DATA_HOME" }) ?? "${home_folder()}/${if windows() { "AppData/Local" } else { ".local/share" }}") }
 /// The released app's store, so what it downloaded isn't downloaded again.
-pub fn store_folder() -> str needs { std.sys.Env } { "${if windows() { data_folder() } else { std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? "${home_folder()}/.cache" }}/koharu/store" }
+pub fn store_folder() -> str needs { std.sys.Env } { "${if windows() { data_folder() } else { std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? "${home_folder()}/.cache" }}/tsurugi/store" }
 /// The store at `root`, its transfers numbered after `from`.
 pub fn Store.at(root: str, from: u64) -> Store { Store { root: root.clone(), sent: from } }
 
@@ -70,7 +70,7 @@ fn remove_others(version: str) needs { std.sys.Fs } {
 /// the user signs in to and not a library a device needs, so it's downloaded for the sign-in.
 priv const ANTIGRAVITY: str = "1.6.1-5833254750781440"
 priv fn antigravity_program() -> str { if windows() { "antigravity.exe" } else { "antigravity" } }
-/// The program in the store: this release, or the one an earlier Koharu downloaded.
+/// The program in the store: this release, or the one an earlier Tsurugi downloaded.
 pub fn antigravity(root: str) -> Option<str> needs { std.sys.Fs } {
     let all = "$root/antigravity"
     let there: Vec<str> = [ANTIGRAVITY]

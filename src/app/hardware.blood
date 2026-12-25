@@ -10,7 +10,7 @@ priv fn Theme.warning(t: Theme) -> ui.Color { ui.Color.from_rgb(if t.dark { 0xfd
 /// The API it computes through.
 priv fn State.backend(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
-    v.row("backend", ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(t.border) }) }) { mut v => v.text("name", "Vulkan", ink(mut v, t.fg, semibold(10.0))) }
+    v.row("backend", ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { border_w: 1.0, border: .Some(t.border) }) }) { mut v => v.text("name", "Vulkan", ink(mut v, t.fg, semibold(10.0))) }
 }
 
 fn State.hardware(s: State, mut v: ui.View<Msg>) needs { native.C } {
@@ -18,7 +18,7 @@ fn State.hardware(s: State, mut v: ui.View<Msg>) needs { native.C } {
     s.section(mut v, "settings.hardware.gpus", "") { mut v =>
         let failed = s.gpu is .Some(.Failed(_)) || s.gpu is .Some(.Missing)
         v.row("gpu", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
-            v.row("tile", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 10.0, bg: .Some(if failed { t.thin(t.danger, 0.1) } else { t.well }) }) }) { mut v =>
+            v.row("tile", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(if failed { t.thin(t.danger, 0.1) } else { t.well }) }) }) { mut v =>
                 icon(mut v, "icon", if s.gpu is .None { .LoaderCircle } else if failed { .CircleAlert } else { .Gpu }, 18.0, if failed { t.danger } else if s.gpu is .None { t.muted } else { t.fg })
             }
             v.col("about", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
@@ -39,8 +39,8 @@ fn State.hardware(s: State, mut v: ui.View<Msg>) needs { native.C } {
             if s.gpu is .Some(.Running { free, total, .. }) {
                 v.col("memory", ui.Box { w: .Fixed { pt: 160.0 }, h: .Hug, gap: 6.0, align: .End }) { mut v =>
                     v.text("free", s.words.memory(free, total), ink(mut v, t.fg, font(11.0)))
-                    v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { radius: 2.0, bg: .Some(t.well) }) }) { mut v =>
-                        v.rect("used", ui.Box { w: .Fixed { pt: 160.0 * (1.0 - free.to_f32() / total.to_f32().max(1.0)) }, h: .Fill, style: v.style(ui.Style { radius: 2.0, bg: .Some(t.thin(t.fg, 0.6)) }) })
+                    v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.well) }) }) { mut v =>
+                        v.rect("used", ui.Box { w: .Fixed { pt: 160.0 * (1.0 - free.to_f32() / total.to_f32().max(1.0)) }, h: .Fill, style: v.style(ui.Style { bg: .Some(t.thin(t.fg, 0.6)) }) })
                     }
                 }
             }
@@ -72,7 +72,7 @@ fn State.point_gpu(s: State, mut w: ui.Scene<Msg>) {
 fn State.gpu_about(s: State, mut v: ui.View<Msg>) needs { native.C } {
     let t = s.theme
     v.col("gpu-place", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: s.room.rail + 4.0, bottom: s.room.bottom + 6.0 }, style: v.style(ui.Style { overlay: true, fade_enter: true, blocks_input: false }) }) { mut v =>
-        let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 8.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets.all(10.0) })
+        let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets.all(10.0) })
         v.row("card", ui.Box { w: .Fixed { pt: 256.0 }, h: .Hug, gap: 8.0, style: card }) { mut v =>
             let quiet = ink(mut v, t.muted, font(11.0))
             match s.gpu {

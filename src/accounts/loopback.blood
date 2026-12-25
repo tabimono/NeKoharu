@@ -35,14 +35,14 @@ fn code(listener: std.os.Fd, state: str, until: i64, goes: () -> bool) -> Option
                 show(move own, "Sign-in failed", failure(why))
                 fail Refused { message: why.clone() }
             }
-            .Some(.Stranger) => respond(move own, "400 Bad Request", document("Sign-in not recognised", "This sign-in link is not the one Koharu is waiting for. Start it again from Koharu."))
-            .Some(.Empty) => respond(move own, "400 Bad Request", document("No sign-in code", "This page brought back no sign-in code. Koharu is still waiting: finish signing in from the provider's page."))
+            .Some(.Stranger) => respond(move own, "400 Bad Request", document("Sign-in not recognised", "This sign-in link is not the one Tsurugi is waiting for. Start it again from Tsurugi."))
+            .Some(.Empty) => respond(move own, "400 Bad Request", document("No sign-in code", "This page brought back no sign-in code. Tsurugi is still waiting: finish signing in from the provider's page."))
             .Some(.Other) => respond(move own, "404 Not Found", "Not found.")
             .None => std.sys.Net.close_quiet(move own)
         }
     }
 }
-fn failure(why: str) -> str { "Sign-in failed: ${plain(why)}. Return to Koharu." }
+fn failure(why: str) -> str { "Sign-in failed: ${plain(why)}. Return to Tsurugi." }
 /// Shows the browser `message`, the end of its sign-in.
 fn show(move fd: std.os.Fd, title: str, message: str) needs { std.sys.Net } { respond(move fd, "200 OK", document(title, message)) }
 

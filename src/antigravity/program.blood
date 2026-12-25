@@ -1,4 +1,4 @@
-/// The program, the user's own `agy` or the one Koharu downloads, and the user's sign-in to it.
+/// The program, the user's own `agy` or the one Tsurugi downloads, and the user's sign-in to it.
 namespace antigravity
 
 /// Where the program is looked for, and what it's started with.
@@ -29,10 +29,10 @@ priv fn Place.own(p: Place) -> Option<str> needs { std.sys.Fs } {
     }
     .None
 }
-/// The program, if this machine has one: the user's own, or Koharu's.
+/// The program, if this machine has one: the user's own, or Tsurugi's.
 fn Place.installed(p: Place) -> Option<str> needs { std.sys.Fs } { if p.own() is .Some(path) { .Some(path) } else { runtime.antigravity(p.store) } }
 
-/// `program`, its settings from Koharu in place of the user's.
+/// `program`, its settings from Tsurugi in place of the user's.
 fn Place.command(p: Place, program: str, args: Vec<str>, more: Vec<(str, str)>) -> std.sys.Command {
     let env: Vec<(str, str)> = [("AGY_CLI_DISABLE_AUTO_UPDATE", "true")]
     for m in more { env.push(m.clone()) }

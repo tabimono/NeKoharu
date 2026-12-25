@@ -256,7 +256,7 @@ pub fn Cleaning.ops(c: Cleaning, page: scene.Page, model: Inpainter, prompt: str
         let (rect, pixels) = c.pixels(own)
         // A clean-up moved on its own sits at its offset on the page.
         ops.push(scene.Op.WritePixels { layer, rect: scene.Rect { x: rect.x - own.part.offset.x, y: rect.y - own.part.offset.y, width: rect.width, height: rect.height }, pixels })
-        let record = if own.fill is .Some(fill) { action("c2pa.created", "Koharu", .Some(pair("fill", text(if fill == .Color { "color" } else { "smooth" })))) } else { made.clone() }
+        let record = if own.fill is .Some(fill) { action("c2pa.created", "Tsurugi", .Some(pair("fill", text(if fill == .Color { "color" } else { "smooth" })))) } else { made.clone() }
         ops.push(recorded(own.block, record))
     }
     ops

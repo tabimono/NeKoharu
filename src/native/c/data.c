@@ -1,4 +1,4 @@
-/* The dictionaries words break by, built in. */
+/* Files built into the app: the dictionaries words break by, the interface's words and fonts, and its picture. */
 #include "result.h"
 #include <string.h>
 
@@ -171,6 +171,18 @@ static const uint8_t locale_ar[] = {
 static const uint8_t icon[] = {
 #embed "../../../assets/icon-128.png"
 };
+static const uint8_t font_plain[] = {
+#embed "../../../assets/fonts/IBMPlexMono-Regular.ttf"
+};
+static const uint8_t font_medium[] = {
+#embed "../../../assets/fonts/IBMPlexMono-Medium.ttf"
+};
+static const uint8_t font_semibold[] = {
+#embed "../../../assets/fonts/IBMPlexMono-SemiBold.ttf"
+};
+static const uint8_t font_poster[] = {
+#embed "../../../assets/fonts/Anton-Regular.ttf"
+};
 static const uint8_t locale_en_US[] = {
 #embed "../../../assets/locales/en-US.json"
 };
@@ -262,6 +274,10 @@ static const struct { const char *name; const uint8_t *data; size_t len; } files
   ENTRY("hosted/models", hosted_models),
   ENTRY("locales/ar", locale_ar),
   ENTRY("icon", icon),
+  ENTRY("fonts/IBMPlexMono-Regular", font_plain),
+  ENTRY("fonts/IBMPlexMono-Medium", font_medium),
+  ENTRY("fonts/IBMPlexMono-SemiBold", font_semibold),
+  ENTRY("fonts/Anton-Regular", font_poster),
   ENTRY("locales/en-US", locale_en_US),
   ENTRY("locales/es-ES", locale_es_ES),
   ENTRY("locales/fr-FR", locale_fr_FR),

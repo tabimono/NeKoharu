@@ -10,7 +10,7 @@ priv const LATEST: str = "https://api.github.com/repos/tabimono/NeKoharu/release
 /// The newest version, if it's newer than this one; none too when GitHub can't be asked.
 fn newer() -> Option<Release> needs { native.C } {
     let net = native.Net.open()
-    let q = net.get(LATEST, [("User-Agent", "koharu/${pipeline.VERSION}"), ("Accept", "application/vnd.github+json")], 15_000)
+    let q = net.get(LATEST, [("User-Agent", "tsurugi/${pipeline.VERSION}"), ("Accept", "application/vnd.github+json")], 15_000)
     while q.progress() == .Running { net.wait(100) }
     let body = if q.progress() == .Done && q.status() == 200 { std.text.from_utf8_lossy(q.take()) } else { "" }
     q.end()

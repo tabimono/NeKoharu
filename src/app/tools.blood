@@ -169,7 +169,7 @@ fn State.tip_card(s: State, mut v: ui.View<Msg>, tip: Tip) {
     let wide = v.measure_text(tip.label, font(12.0)) + if key == "" { 0.0 } else { 8.0 + v.measure_text(key, font(12.0)) } + 24.0
     let (left, top) = if tip.under { ((tip.at.x + (tip.at.w - wide) / 2.0).min(v.vp().w - wide - 6.0).max(6.0), if tip.at.y + tip.at.h + 40.0 > v.vp().h { tip.at.y - 34.0 } else { tip.at.y + tip.at.h + 6.0 }) } else { (if tip.at.x + tip.at.w + 12.0 + wide > v.vp().w { (tip.at.x - wide - 6.0).max(6.0) } else { tip.at.x + tip.at.w + 6.0 }, tip.at.y + (tip.at.h - 28.0) / 2.0) }
     v.col("tip-place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top }, style: v.style(ui.Style { overlay: true, fade_enter: true, blocks_input: false }) }) { mut v =>
-        v.row("tip", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(t.fg), radius: 6.0 }) }) { mut v =>
+        v.row("tip", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(t.fg) }) }) { mut v =>
             v.text("label", tip.label, ink(mut v, t.canvas, font(12.0)))
             if key != "" { v.text("key", key, ink(mut v, ui.Color.over_srgb(t.fg, t.canvas, 0.6), font(12.0))) }
         }
@@ -182,7 +182,7 @@ fn State.tool_bar(s: State, mut v: ui.View<Msg>) {
     let with = s.chosen.canvas
     let inset: f32 = if with.rulers { 28.0 } else { 12.0 }
     v.col("tools", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: inset, top: inset } }) { mut v =>
-        v.col("card", ui.Box { w: .Fixed { pt: 44.0 }, pad: ui.Insets.xy(4.0, 6.0), align: .Center, style: v.style(ui.Style { bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 16.0, shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.12 }) }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed { pt: 44.0 }, pad: ui.Insets.xy(4.0, 6.0), align: .Center, style: v.style(ui.Style { bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.12 }) }) { mut v =>
             for (own, tool, i, key) in TOOLS {
                 // The view's tools apart from the page's.
                 if tool is .Pan { v.row("line", ui.Box { w: .Fill, h: .Fixed { pt: 9.0 }, align: .Center, justify: .Center }) { mut v => v.rect("rule", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.border) }) }) } }
@@ -218,7 +218,7 @@ fn State.tool_bar(s: State, mut v: ui.View<Msg>) {
 @inline
 priv fn State.sized(s: State, mut v: ui.View<Msg>, card: Card, number: str, label: str, tip: str, body: |mut ui.View<Msg>| -> ()) {
     let t = s.theme
-    v.col("size", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 46.0 }, align: .Center, justify: .Center, gap: 4.0, style: v.style(ui.Style { radius: 8.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+    v.col("size", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 46.0 }, align: .Center, justify: .Center, gap: 4.0, style: v.style(ui.Style { hover_bg: .Some(t.hover()) }) }) { mut v =>
         body(mut v)
         v.text("number", number, ink(mut v, t.muted, medium(11.0)))
     }
@@ -243,9 +243,9 @@ fn State.opens(s: State, mut v: ui.View<Msg>, card: Card, label: str, name: str)
 /// A colour's swatch, which opens its picker, as Photoshop's toolbar shows its foreground colour.
 fn State.color_well(s: State, mut v: ui.View<Msg>, w: Well, label: str) {
     let t = s.theme
-    v.col("well", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 6.0 }) }) { mut v =>
-        v.col("edge", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: v.style(ui.Style { radius: 6.0, pad: ui.Insets.all(1.0), bg: .Some(ui.Color.over_srgb(t.panel, t.fg, 0.4)) }) }) { mut v =>
-            v.col("rim", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { radius: 5.0, pad: ui.Insets.all(1.0), bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)) }) }) { mut v => v.rect("color", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { radius: 4.0, bg: .Some(shown(if s.card is .Some((.Color(on), _)) && on == w { s.hsv.color() } else { s.well(w) })) }) }) }
+    v.col("well", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: v.style(ui.Style {}) }) { mut v =>
+        v.col("edge", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: v.style(ui.Style { pad: ui.Insets.all(1.0), bg: .Some(ui.Color.over_srgb(t.panel, t.fg, 0.4)) }) }) { mut v =>
+            v.col("rim", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { pad: ui.Insets.all(1.0), bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)) }) }) { mut v => v.rect("color", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(shown(if s.card is .Some((.Color(on), _)) && on == w { s.hsv.color() } else { s.well(w) })) }) }) }
         }
     }
     s.opens(mut v, .Color(w), label, label)
@@ -272,7 +272,7 @@ fn State.card_beside(s: State, mut v: ui.View<Msg>, card: Card, at: ui.Rect) {
                     .Color(w) => {
                         s.picker_of(mut v)
                         if w is .Edge {
-                            v.row("none", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: if s.type_bare(w) { .Some(t.well) } else { .None }, hover_bg: .Some(t.hover()) }) }) { mut v =>
+                            v.row("none", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { bg: if s.type_bare(w) { .Some(t.well) } else { .None }, hover_bg: .Some(t.hover()) }) }) { mut v =>
                                 v.on_click(.Bare)
                                 icon(mut v, "icon", .SquareSlash, 14.0, t.muted)
                                 v.text("text", s.words.t("colorPicker.transparent"), ink(mut v, t.fg, medium(12.8)))
@@ -296,7 +296,7 @@ priv fn State.check(s: State, mut v: ui.View<Msg>, key: str, on: bool, move msg:
     v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, align: .Center, gap: 8.0 }) { mut v =>
         v.on_click(move msg)
         v.describe(if on { ui.CHECKED } else { 0 }, s.words.t(key))
-        v.col("box", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 4.0, border_w: 1.0, border: .Some(if on { t.primary } else { t.input }), bg: .Some(if on { t.primary } else { t.field() }) }) }) { mut v => if on { icon(mut v, "tick", .Check, 12.0, t.on_primary) } }
+        v.col("box", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { border_w: 1.0, border: .Some(if on { t.primary } else { t.input }), bg: .Some(if on { t.primary } else { t.field() }) }) }) { mut v => if on { icon(mut v, "tick", .Check, 12.0, t.on_primary) } }
         v.text("label", s.words.t(key), ink(mut v, t.fg, font(11.0)))
     }
 }
@@ -305,7 +305,7 @@ priv fn State.measure(s: State, mut v: ui.View<Msg>, n: Number, key: str, ends: 
     let t = s.theme
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 12.0 }) { mut v =>
         v.text_box("name", s.words.t(key), .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.fg, medium(11.0)))
-        v.row("number", ui.Box { w: .Fixed { pt: 80.0 }, h: .Fixed { pt: 28.0 }, align: .Center, style: v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(t.input), bg: .Some(t.field()) }) }) { mut v =>
+        v.row("number", ui.Box { w: .Fixed { pt: 80.0 }, h: .Fixed { pt: 28.0 }, align: .Center, style: v.style(ui.Style { border_w: 1.0, border: .Some(t.input), bg: .Some(t.field()) }) }) { mut v =>
             icon_button(mut v, t, "less", .Minus, s.words.t(ends.0), 24.0, false, t.muted, .Step { which: n, by: -1.0 })
             let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), color: .Some(t.fg), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: font(12.0), text_align: .Some(.Center) })
             v.field("value", "", s.written(n), ui.FieldSpec { h: .Fixed { pt: 24.0 }, style: field }) { move text => .Number { which: n, text } }
@@ -321,9 +321,9 @@ priv fn State.measure(s: State, mut v: ui.View<Msg>, n: Number, key: str, ends: 
 @inline
 fn slide(mut v: ui.View<Msg>, t: Theme, label: str, ratio: f32, wide: f32, made: f32 -> Msg) {
     v.stack("slider", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 18.0 } }) { mut v =>
-        v.col("track", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.well), radius: 2.0 }) }) }
-        v.col("filled", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fixed { pt: 5.0 + ratio * (wide - 10.0) }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.primary), radius: 2.0 }) }) }
-        v.row("thumb", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: ratio * (wide - 10.0) } }) { mut v => v.rect("dot", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 5.0, border_w: 1.0, border: .Some(t.primary) }) }) }
+        v.col("track", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.well) }) }) }
+        v.col("filled", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fixed { pt: 5.0 + ratio * (wide - 10.0) }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(t.primary) }) }) }
+        v.row("thumb", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: ratio * (wide - 10.0) } }) { mut v => v.rect("dot", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), border_w: 1.0, border: .Some(t.primary) }) }) }
     }
     v.describe(0, label)
     v.on_drag { e => if e.kind is .Start || e.kind is .Move { .Some(made(e.ratio_x())) } else { .None } }
@@ -335,7 +335,7 @@ priv fn State.picker_of(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
     let own = s.hsv
     let white = ui.Color.from_rgb(0xffffff, 1.0)
-    v.col("both", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { radius: 8.0, clip_children: true }) }) { mut v =>
+    v.col("both", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         v.stack("square", ui.Box { w: .Fixed { pt: SQUARE.0 }, h: .Fixed { pt: SQUARE.1 } }) { mut v =>
             v.image("colors", ui.Size { w: SQUARE.0, h: SQUARE.1 }, s.square)
             v.col("at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: (own.s * SQUARE.0 - 8.0).max(0.0).min(SQUARE.0 - 16.0), top: ((1.0 - own.v) * SQUARE.1 - 8.0).max(0.0).min(SQUARE.1 - 16.0) } }) { mut v => v.rect("dot", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { radius: 8.0, border_w: 2.0, border: .Some(white), bg: .Some(shown(own.color())), shadow_blur: 4.0, shadow_dy: 1.0, shadow_alpha: 0.3 }) }) }
@@ -348,10 +348,10 @@ priv fn State.picker_of(s: State, mut v: ui.View<Msg>) {
         v.on_drag { e => if e.kind is .Cancel { .None } else { .Some(.Tint { to: Hsv { h: (e.ratio_x() * 360.0).min(359.9), s: own.s, v: own.v }, done: e.kind is .End }) } }
     }
     v.row("code", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0 }) { mut v =>
-        let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), radius: 8.0, color: .Some(t.fg), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: ui.Font.sized(11.0, ui.FACE_MONO), pad: ui.Insets.xy(8.0, 7.0) })
+        let field = v.style(ui.Style { bg: .Some(t.field()), hover_bg: .Some(t.field()), border_w: 1.0, border: .Some(t.input), pressed_border: .Some(t.primary), color: .Some(t.fg), caret_ink: .Some(t.fg), hint: .Some(t.muted), font: ui.Font.sized(11.0, PLAIN), pad: ui.Insets.xy(8.0, 7.0) })
         v.field("hex", s.words.t("colorPicker.hexCode"), s.hex ?? hex(own.color()), ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: field }) { move text => .Hex(text) }
         if s.open.len() > 0 && s.settings_at is .None {
-            v.col("sample", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(t.input), bg: .Some(t.field()), hover_bg: .Some(t.hover()) }) }) { mut v =>
+            v.col("sample", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { border_w: 1.0, border: .Some(t.input), bg: .Some(t.field()), hover_bg: .Some(t.hover()) }) }) { mut v =>
                 v.on_click(.Sample)
                 v.describe(0, s.words.t("colorPicker.sampleCanvas"))
                 icon(mut v, "icon", .Pipette, 16.0, t.fg)
@@ -361,7 +361,7 @@ priv fn State.picker_of(s: State, mut v: ui.View<Msg>) {
     if s.chosen.colors.len() == 0 { return }
     v.row("recent", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 4.0 }) { mut v =>
         for code in s.chosen.colors {
-            v.rect(code, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(ui.Color.from_rgb(0x000000, 0.15)), bg: .Some(shown(colored(code) ?? scene.Rgba { r: 0.0, g: 0.0, b: 0.0 })) }) })
+            v.rect(code, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.from_rgb(0x000000, 0.15)), bg: .Some(shown(colored(code) ?? scene.Rgba { r: 0.0, g: 0.0, b: 0.0 })) }) })
             v.on_click(.Hex(code.clone()))
             v.describe(0, s.words.with("colorPicker.recentColor", "color", code))
         }
@@ -393,7 +393,7 @@ priv fn pixel(c: scene.Rgba, mut out: Vec<u8>) {
 fn State.notice_card(s: State, mut v: ui.View<Msg>, text: str) {
     let t = s.theme
     v.col("notice-place", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(16.0), style: v.style(ui.Style { overlay: true, fade_enter: true, blocks_input: false }) }) { mut v =>
-        v.row("notice", ui.Box { w: .Fixed { pt: 384.0 }, h: .Hug, align: .Center, gap: 12.0, style: v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 16.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets.all(16.0) }) }) { mut v =>
+        v.row("notice", ui.Box { w: .Fixed { pt: 384.0 }, h: .Hug, align: .Center, gap: 12.0, style: v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets.all(16.0) }) }) { mut v =>
             icon(mut v, "icon", .Info, 16.0, t.fg)
             v.text_box("text", text, .Fill, .Hug, ink(mut v, t.fg, medium(14.0)))
             icon_button(mut v, t, "close", .X, s.words.t("activity.dismiss"), 24.0, false, t.muted, .Noticed(s.notices))

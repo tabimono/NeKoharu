@@ -8,7 +8,7 @@
 #include <shellscalingapi.h>
 #include <stdbool.h>
 
-static const wchar_t *const NAME = L"Koharu pet";
+static const wchar_t *const NAME = L"Tsurugi pet";
 typedef struct {
   HWND window;
   HDC context; /* Holds the bitmap, once there's one. */

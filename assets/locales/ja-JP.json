@@ -25,13 +25,13 @@
     "cancel": "キャンセル",
     "cancelled": "キャンセルしました。",
     "emptyDescription": "エージェントにこのプロジェクトの確認、翻訳、編集、処理を依頼できます。ページ画像は必要な場合にのみ表示されます。",
-    "emptyTitle": "Koharuに何をさせますか？",
+    "emptyTitle": "Tsurugiに何をさせますか？",
     "failed": "エージェントのリクエストに失敗しました。",
     "loading": "エージェントを読み込み中…",
-    "message": "Koharuエージェントにメッセージを送信",
+    "message": "Tsurugiエージェントにメッセージを送信",
     "model": "モデル",
     "newChat": "新しいチャット",
-    "placeholder": "Koharuにこのプロジェクトの作業を依頼…",
+    "placeholder": "Tsurugiにこのプロジェクトの作業を依頼…",
     "reasoning": "推論",
     "send": "送信",
     "thinking": "思考中…",
@@ -70,7 +70,7 @@
   },
   "errors": {
     "actionFailed": "操作を完了できませんでした",
-    "fatalTitle": "Koharuを続行できませんでした",
+    "fatalTitle": "Tsurugiを続行できませんでした",
     "tryAgain": "再試行",
     "unknown": "ネイティブアプリケーションが不明なエラーを返しました。"
   },
@@ -158,7 +158,7 @@
     "ongoing": "連載中",
     "popular": "人気",
     "removeAction": "シリーズを削除",
-    "removeDescription": "「{{title}}」をあなたのシリーズから削除します。各話のプロジェクトはKoharuに残ります。",
+    "removeDescription": "「{{title}}」をあなたのシリーズから削除します。各話のプロジェクトはTsurugiに残ります。",
     "removeLabel": "{{title}}を削除",
     "removeTitle": "シリーズを削除しますか？",
     "search": "検索",
@@ -341,7 +341,7 @@
     "unlocked": "ロックなし"
   },
   "menu": {
-    "about": "Koharuについて",
+    "about": "Tsurugiについて",
     "actualSize": "100%",
     "checkForUpdates": "アップデートを確認",
     "closeProject": "プロジェクトを閉じる",
@@ -474,7 +474,7 @@
       "pets": {
         "character": "キャラクター",
         "deepseek": "DeepSeek",
-        "description": "デスクトップで暮らし、Koharuの作業に合わせて動きます。つまんで移動もできます。",
+        "description": "デスクトップで暮らし、Tsurugiの作業に合わせて動きます。つまんで移動もできます。",
         "enabled": "表示",
         "koharu": "下江コハル",
         "size": "大きさ",
@@ -515,14 +515,14 @@
     "features": {
       "brushCleans": "ブラシでページをクリーンアップ",
       "brushCleansDescription": "レイヤーを選択していないとき、ブラシはページの上の新しいレイヤーではなく、テキストの下のクリーンアップに描きます。",
-      "description": "NeKoharu フォーク限定のオプションです。",
+      "description": "Koharu にはないオプションです。",
       "drawing": "描画",
       "mergeDeleteOriginals": "結合後に元ページを削除",
       "mergeDeleteOriginalsDescription": "ページを見開きに結合した後、元のページを削除します。オフの場合、元のページは残り、テキストとクリーンアップレイヤーだけが見開きに移動します。",
       "pages": "ページ",
       "pagesPerRequest": "1 回のリクエストのページ数",
       "pagesPerRequestDescription": "1 回のリクエストで言語モデルに送る最大ページ数です。2 ページ以上の場合、画像は送りません。1 ならページごとに翻訳します。",
-      "title": "NeKoharu 機能",
+      "title": "Tsurugi 機能",
       "translation": "翻訳"
     },
     "gallery": {
@@ -536,9 +536,9 @@
       "title": "ギャラリー"
     },
     "hardware": {
-      "architecture": "CUDA の Compute Capability が {{version}} ですが、Koharu には {{required}} 以上が必要です。",
-      "description": "Koharu が見つけた GPU と、モデルの実行に使っている GPU です。",
-      "driver": "ドライバーが対応する CUDA は {{version}} ですが、Koharu には CUDA {{required}} 以降が必要です。NVIDIA ドライバーを更新してください。",
+      "architecture": "CUDA の Compute Capability が {{version}} ですが、Tsurugi には {{required}} 以上が必要です。",
+      "description": "Tsurugi が見つけた GPU と、モデルの実行に使っている GPU です。",
+      "driver": "ドライバーが対応する CUDA は {{version}} ですが、Tsurugi には CUDA {{required}} 以降が必要です。NVIDIA ドライバーを更新してください。",
       "failed": "この GPU で起動できませんでした: {{error}}",
       "getDrivers": "NVIDIA ドライバーを入手",
       "gpus": "GPU",
@@ -613,7 +613,7 @@
       "title": "パイプライン",
       "translator": {
         "instructions": "追加の指示",
-        "instructionsDescription": "任意。どの言語・形式でも書けます（名前の表記や口調など）。Koharu は自身のシステムプロンプトの後に、書いたとおりに追加します。",
+        "instructionsDescription": "任意。どの言語・形式でも書けます（名前の表記や口調など）。Tsurugi は自身のシステムプロンプトの後に、書いたとおりに追加します。",
         "reasoning": "推論",
         "reasoningDescription": "翻訳時にモデルの推論を使用します。",
         "targetLanguageDescription": "テキストの翻訳先言語を選択します。",
@@ -646,7 +646,7 @@
     "tabs": {
       "appearance": "外観",
       "canvas": "キャンバス",
-      "features": "NeKoharu",
+      "features": "Tsurugi",
       "gallery": "ギャラリー",
       "hardware": "ハードウェア",
       "keyboard": "キーボード",
@@ -659,7 +659,7 @@
       "description": "新しいプロジェクトが最初に使う書体を、用字系別に設定します。その後はプロジェクトが独自の書体を持ち、「ファイル → 既定の書体を使用」でこれらをもう一度適用できます。",
       "loadError": "フォントを読み込めませんでした。設定済みのフォントはそのまま使われます。",
       "restore": "既定に戻す",
-      "restoreDescription": "すべての用字系の書体が Koharu の既定に戻り、ここで設定したフォントは失われます。プロジェクトは独自の書体を保ちます。",
+      "restoreDescription": "すべての用字系の書体が Tsurugi の既定に戻り、ここで設定したフォントは失われます。プロジェクトは独自の書体を保ちます。",
       "restoreTitle": "書体を既定に戻しますか？",
       "script": "用字系",
       "styles": "書体",
@@ -681,20 +681,19 @@
     "newDescription": "ページ、翻訳、書き出し用の新しいワークスペースを作成します。",
     "newProject": "新規プロジェクト",
     "noResults": "この検索に一致するプロジェクトはありません。",
-    "projectKind": "Koharuプロジェクト",
+    "projectKind": "Tsurugiプロジェクト",
     "projectList": "プロジェクト",
     "projectName": "プロジェクト名",
     "projectNamePlaceholder": "新しいプロジェクト",
     "search": "プロジェクトを検索",
     "storageHint": "プロジェクトはこのコンピューターにローカル保存されます。",
-    "title": "プロジェクト",
     "views": "表示",
     "yourProjects": "プロジェクト一覧"
   },
   "startup": {
     "description": "ローカル AI ランタイムを読み込み、ワークスペースを準備しています。初回起動には少し時間がかかる場合があります。",
     "status": "ローカルランタイムを初期化しています",
-    "title": "Koharu を準備しています"
+    "title": "Tsurugi を準備しています"
   },
   "status": {
     "zoom": "ズーム"
@@ -782,12 +781,12 @@
   },
   "updater": {
     "available": {
-      "description": "Koharu <strong>{{version}}</strong> をインストールできます",
+      "description": "Tsurugi <strong>{{version}}</strong> をインストールできます",
       "title": "アップデートが利用可能"
     },
     "close": "閉じる",
     "downloading": {
-      "subtitle": "Koharu {{version}}",
+      "subtitle": "Tsurugi {{version}}",
       "title": "アップデートをダウンロード中…"
     },
     "error": {
@@ -796,7 +795,7 @@
     },
     "later": "後で",
     "latest": {
-      "description": "Koharu <strong>{{version}}</strong> は最新バージョンです",
+      "description": "Tsurugi <strong>{{version}}</strong> は最新バージョンです",
       "title": "アップデートはありません"
     },
     "noNotes": "リリースノートはありません。",

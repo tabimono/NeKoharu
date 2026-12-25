@@ -1,6 +1,6 @@
 namespace accounts
 
-/// The accounts kept in `folder`, such as `~/.koharu`: the servers in its settings, and the keys and sign-ins among its
+/// The accounts kept in `folder`, such as `~/.tsurugi`: the servers in its settings, and the keys and sign-ins among its
 /// secrets, each under its provider's name.
 @derive(Eq) pub struct Accounts {
     pub folder: str

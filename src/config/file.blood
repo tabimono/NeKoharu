@@ -7,7 +7,7 @@ pub struct File { path: str, text: str = "" }
 /// Why the settings can't be read or written.
 @derive(Eq, Show) pub struct Bad { pub message: str }
 
-/// The settings in `folder`, such as `~/.koharu`; none before anything is set.
+/// The settings in `folder`, such as `~/.tsurugi`; none before anything is set.
 pub fn File.open(folder: str) -> File needs { std.sys.Fs } fails { Bad } {
     let f = File { path: "$folder/config.toml" }
     f.read()?

@@ -25,13 +25,13 @@
     "cancel": "取消",
     "cancelled": "已取消。",
     "emptyDescription": "讓代理檢查、翻譯、編輯或處理此專案。它只會在需要時查看頁面影像。",
-    "emptyTitle": "要讓 Koharu 做什麼？",
+    "emptyTitle": "要讓 Tsurugi 做什麼？",
     "failed": "代理要求失敗。",
     "loading": "正在載入代理…",
-    "message": "傳送訊息給 Koharu 代理",
+    "message": "傳送訊息給 Tsurugi 代理",
     "model": "模型",
     "newChat": "新對話",
-    "placeholder": "讓 Koharu 處理此專案…",
+    "placeholder": "讓 Tsurugi 處理此專案…",
     "reasoning": "推理",
     "send": "傳送",
     "thinking": "正在思考…",
@@ -70,7 +70,7 @@
   },
   "errors": {
     "actionFailed": "無法完成該操作",
-    "fatalTitle": "Koharu 無法繼續執行",
+    "fatalTitle": "Tsurugi 無法繼續執行",
     "tryAgain": "再試一次",
     "unknown": "原生應用程式傳回了未知錯誤。"
   },
@@ -158,7 +158,7 @@
     "ongoing": "連載中",
     "popular": "熱門",
     "removeAction": "移除系列",
-    "removeDescription": "這會將「{{title}}」從你的系列中移除。其章節的專案仍保留在 Koharu 中。",
+    "removeDescription": "這會將「{{title}}」從你的系列中移除。其章節的專案仍保留在 Tsurugi 中。",
     "removeLabel": "移除{{title}}",
     "removeTitle": "移除系列？",
     "search": "搜尋",
@@ -474,7 +474,7 @@
       "pets": {
         "character": "角色",
         "deepseek": "DeepSeek",
-        "description": "住在桌面上，會跟著 Koharu 的工作做動作，也可以拎起來換個地方。",
+        "description": "住在桌面上，會跟著 Tsurugi 的工作做動作，也可以拎起來換個地方。",
         "enabled": "顯示",
         "koharu": "下江小春",
         "size": "大小",
@@ -515,14 +515,14 @@
     "features": {
       "brushCleans": "筆刷清理頁面",
       "brushCleansDescription": "未選取圖層時，筆刷會畫在文字下方的清理圖層上，而不是頁面上方的新圖層。",
-      "description": "NeKoharu 分支專屬選項。",
+      "description": "Koharu 沒有的選項。",
       "drawing": "繪製",
       "mergeDeleteOriginals": "合併後刪除原始頁面",
       "mergeDeleteOriginalsDescription": "頁面合併為跨頁後刪除原始頁面。關閉時，原始頁面會保留，只有文字和清理圖層會移動到跨頁。",
       "pages": "頁面",
       "pagesPerRequest": "每次請求的頁數",
       "pagesPerRequestDescription": "一次請求最多傳送給語言模型的頁數。多於一頁時不傳送影像。1 表示逐頁翻譯。",
-      "title": "NeKoharu 功能",
+      "title": "Tsurugi 功能",
       "translation": "翻譯"
     },
     "gallery": {
@@ -536,14 +536,14 @@
       "title": "圖庫"
     },
     "hardware": {
-      "architecture": "其 CUDA 運算能力為 {{version}}，而 Koharu 需要 {{required}} 或更高。",
-      "description": "Koharu 找到的圖形處理器（GPU），以及執行模型所用的那一個。",
-      "driver": "其驅動程式支援 CUDA {{version}}，而 Koharu 需要 CUDA {{required}} 或更新版本。請更新 NVIDIA 驅動程式。",
-      "failed": "Koharu 無法在此 GPU 上啟動：{{error}}",
+      "architecture": "其 CUDA 運算能力為 {{version}}，而 Tsurugi 需要 {{required}} 或更高。",
+      "description": "Tsurugi 找到的圖形處理器（GPU），以及執行模型所用的那一個。",
+      "driver": "其驅動程式支援 CUDA {{version}}，而 Tsurugi 需要 CUDA {{required}} 或更新版本。請更新 NVIDIA 驅動程式。",
+      "failed": "Tsurugi 無法在此 GPU 上啟動：{{error}}",
       "getDrivers": "取得 NVIDIA 驅動程式",
       "gpus": "圖形處理器",
       "memoryFree": "{{total}} 中可用 {{free}}",
-      "none": "Koharu 找不到可以執行模型的圖形處理器。",
+      "none": "Tsurugi 找不到可以執行模型的圖形處理器。",
       "preparing": "正在準備圖形處理器…",
       "running": "已為本機模型自動選擇",
       "title": "硬體"
@@ -613,7 +613,7 @@
       "title": "流程",
       "translator": {
         "instructions": "附加指示",
-        "instructionsDescription": "選填，可使用任何語言和形式，例如名字的寫法或語氣。Koharu 會依原樣把它們附加在自己的系統提示詞之後。",
+        "instructionsDescription": "選填，可使用任何語言和形式，例如名字的寫法或語氣。Tsurugi 會依原樣把它們附加在自己的系統提示詞之後。",
         "reasoning": "推理",
         "reasoningDescription": "翻譯時使用模型推理。",
         "targetLanguageDescription": "選擇文字要翻譯成的語言。",
@@ -646,7 +646,7 @@
     "tabs": {
       "appearance": "外觀",
       "canvas": "畫布",
-      "features": "NeKoharu",
+      "features": "Tsurugi",
       "gallery": "圖庫",
       "hardware": "硬體",
       "keyboard": "鍵盤",
@@ -659,7 +659,7 @@
       "description": "各書寫系統中新專案開始時使用的書體。之後專案保留自己的書體，「檔案 → 使用預設書體」可再次套用這些。",
       "loadError": "無法載入字型。已設定的字型仍會使用。",
       "restore": "還原預設",
-      "restoreDescription": "所有書寫系統的書體都會還原為 Koharu 的預設值，這裡設定的字型將遺失；專案保留自己的書體。",
+      "restoreDescription": "所有書寫系統的書體都會還原為 Tsurugi 的預設值，這裡設定的字型將遺失；專案保留自己的書體。",
       "restoreTitle": "要還原預設書體嗎？",
       "script": "書寫系統",
       "styles": "書體",
@@ -681,20 +681,19 @@
     "newDescription": "為頁面、翻譯和匯出建立乾淨的工作區。",
     "newProject": "新建專案",
     "noResults": "沒有符合此搜尋的專案。",
-    "projectKind": "Koharu 專案",
+    "projectKind": "Tsurugi 專案",
     "projectList": "專案",
     "projectName": "專案名稱",
     "projectNamePlaceholder": "我的新專案",
     "search": "搜尋專案",
     "storageHint": "專案會儲存在這台電腦上。",
-    "title": "專案",
     "views": "檢視",
     "yourProjects": "你的專案"
   },
   "startup": {
     "description": "正在載入本機 AI 執行環境並準備工作區。首次啟動可能需要一些時間。",
     "status": "正在初始化本機執行環境",
-    "title": "正在準備 Koharu"
+    "title": "正在準備 Tsurugi"
   },
   "status": {
     "zoom": "縮放"
@@ -782,12 +781,12 @@
   },
   "updater": {
     "available": {
-      "description": "Koharu <strong>{{version}}</strong> 已準備好安裝",
+      "description": "Tsurugi <strong>{{version}}</strong> 已準備好安裝",
       "title": "有可用更新"
     },
     "close": "關閉",
     "downloading": {
-      "subtitle": "Koharu {{version}}",
+      "subtitle": "Tsurugi {{version}}",
       "title": "正在下載更新…"
     },
     "error": {
@@ -796,7 +795,7 @@
     },
     "later": "稍後",
     "latest": {
-      "description": "Koharu <strong>{{version}}</strong> 已是最新版本",
+      "description": "Tsurugi <strong>{{version}}</strong> 已是最新版本",
       "title": "沒有可用更新"
     },
     "noNotes": "未提供發行說明。",

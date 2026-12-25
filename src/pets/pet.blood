@@ -30,7 +30,7 @@ priv fn PetId.key(id: PetId) -> str { match id { .Koharu => "koharu", .DeepSeek 
     drawing: Map<str, str>
 }
 @derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Walk { clip: str, units_per_second: f64 }
-/// The clip for each thing that happens, of the ones Koharu tells a pet.
+/// The clip for each thing that happens, of the ones Tsurugi tells a pet.
 @derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Events {
     greeting: str
     hover: str
@@ -80,7 +80,7 @@ priv const READING: str = "read"
 
 /// A screen she can stand on: its work area, whose bottom is her floor, and its physical pixels to a logical one.
 @derive(Copy, Eq, Show) pub struct Area { pub rect: geom.Rect, pub scale: f64 }
-/// What Koharu is busy with, which she does too until it's over.
+/// What Tsurugi is busy with, which she does too until it's over.
 @derive(Copy, Eq, Show) pub enum Mood { Free, Translating, Cleaning, Waiting }
 /// Something that happened, which she shows for a while.
 @derive(Copy, Eq, Show) pub enum Reaction { Done, Failed }
@@ -161,7 +161,7 @@ pub fn Pet.new(move files: Files, skeleton: [u8], atlas: str, size: u32, area: A
 /// Whether she moves across the desktop, which a slow redraw shows.
 pub fn Pet.moves(p: Pet) -> bool { !(p.doing == .Rest || p.doing == .Act) }
 pub fn Pet.resize(mut p: Pet, size: u32) { p.size = size.to_f64() }
-/// What Koharu is busy with now. She turns to it at her clip's end.
+/// What Tsurugi is busy with now. She turns to it at her clip's end.
 pub fn Pet.feel(mut p: Pet, mood: Mood) {
     if p.mood == mood { return }
     p.mood = mood

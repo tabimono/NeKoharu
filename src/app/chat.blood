@@ -192,7 +192,7 @@ priv const SMALL: Hand = Hand { size: 11.0, line: 16.0 }
 priv fn Shown.lay(mut p: Shown, host: u64, user: bool, wide: f32) needs { ui.WindowHost, native.C } {
     if p.kind is .Text { return if user { p.prose.lay(host, p.text, wide * 0.85 - 24.0, Hand {}) } else { p.prose.lay_marked(host, p.text, wide) } }
     if !p.open { return }
-    if p.kind is .Tool { .. } { p.prose.lay(host, p.text, wide - 32.0, Hand { size: 10.0, line: 16.0, face: ui.FACE_MONO }) } else { p.prose.lay(host, p.text, wide - 16.0, SMALL) }
+    if p.kind is .Tool { .. } { p.prose.lay(host, p.text, wide - 32.0, Hand { size: 10.0, line: 16.0, face: PLAIN }) } else { p.prose.lay(host, p.text, wide - 16.0, SMALL) }
     if p.why != "" { p.reason.lay(host, p.why, wide - 16.0, SMALL) }
 }
 /// Sets the transcript in the panel's width, and scrolls it to its end while it follows that.
@@ -273,7 +273,7 @@ fn State.chat(s: State, mut v: ui.View<Msg>) {
         if s.chat.turns.len() == 0 {
             v.col("empty", ui.Box { w: .Fill, h: .Fixed { pt: room }, align: .Center, justify: .Center, pad: ui.Insets.xy(36.0, 0.0) }) { mut v =>
                 icon(mut v, "icon", .Bot, 24.0, t.primary)
-                v.col("title", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 12.0 } }) { mut v => v.text_box("text", s.words.t("agent.emptyTitle"), .Fill, .Hug, ink(mut v, t.fg, ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center))) }
+                v.col("title", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 12.0 } }) { mut v => v.text_box("text", s.words.t("agent.emptyTitle"), .Fill, .Hug, ink(mut v, t.fg, ui.Font.aligned(14.0, BOLD, .Center))) }
                 v.col("about", ui.Box { w: .Fixed { pt: (s.room.side - 1.0 - 72.0).min(240.0) }, h: .Hug, pad: ui.Insets { top: 6.0 } }) { mut v => v.stack("in", ui.Box { w: .Fill, h: .Fixed { pt: s.chat.about.tall } }) { mut v => s.chat.about.draw(mut v, t, .Muted, scene.Range { from: 0, to: 0 }) } }
             }
         } else {
@@ -323,14 +323,14 @@ priv fn State.strip(s: State, mut v: ui.View<Msg>, own: Strip) {
         let far: f32 = 0.0
         for set in p.prose.sets { far = far.max(set.across[set.across.len() - 1]) }
         v.spacer("before", .Fill, .Fixed { pt: 1.0 })
-        v.col("bubble", ui.Box { w: .Fixed { pt: far.ceil() + 24.0 }, h: .Fixed { pt: own.tall }, pad: ui.Insets.xy(12.0, 8.0), style: v.style(ui.Style { bg: .Some(t.well), radius: 16.0 }) }) { mut v => s.said(mut v, own, far.ceil() + 1.0, .Plain) }
+        v.col("bubble", ui.Box { w: .Fixed { pt: far.ceil() + 24.0 }, h: .Fixed { pt: own.tall }, pad: ui.Insets.xy(12.0, 8.0), style: v.style(ui.Style { bg: .Some(t.well) }) }) { mut v => s.said(mut v, own, far.ceil() + 1.0, .Plain) }
         return
     }
     if own.item is .Reason { return v.col("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 16.0 } }) { mut v => s.said(mut v, own, wide - 16.0, .Danger) } }
     if own.item is .Inside {
         v.col("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 16.0 } }) { mut v =>
             if p.kind is .Tool { .. } {
-                v.scroll("args", ui.Box { w: .Fill, h: .Fixed { pt: own.tall }, pad: ui.Insets.all(8.0), style: v.style(ui.Style { bg: .Some(t.well), radius: 6.0 }) }) { mut v => s.said(mut v, own, wide - 32.0, .Muted) }
+                v.scroll("args", ui.Box { w: .Fill, h: .Fixed { pt: own.tall }, pad: ui.Insets.all(8.0), style: v.style(ui.Style { bg: .Some(t.well) }) }) { mut v => s.said(mut v, own, wide - 32.0, .Muted) }
             } else { s.said(mut v, own, wide - 16.0, .Muted) }
         }
         return
@@ -355,8 +355,8 @@ priv fn State.strip(s: State, mut v: ui.View<Msg>, own: Strip) {
 priv fn State.write_in(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
     let .Some(i) = s.box_of(.Message) else { return }
-    v.col("card", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.all(8.0), style: v.style(ui.Style { bg: .Some(t.canvas), border_w: 1.0, border: .Some(if s.areas[i].focused { t.primary } else { t.input }), radius: 16.0 }) }) { mut v =>
-        v.scroll("typed", ui.Box { w: .Fill, h: .Fixed { pt: s.message_tall() } }) { mut v => s.boxed(mut v, "message", i, s.words.t("agent.placeholder"), s.message_wide(), t.fg, t.input, 0.0, true) }
+    v.col("card", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.all(8.0), style: v.style(ui.Style { bg: .Some(t.canvas), border_w: 1.0, border: .Some(if s.areas[i].focused { t.primary } else { t.input }) }) }) { mut v =>
+        v.scroll("typed", ui.Box { w: .Fill, h: .Fixed { pt: s.message_tall() } }) { mut v => s.boxed(mut v, "message", i, s.words.t("agent.placeholder"), s.message_wide(), t.fg, t.input, true) }
         v.row("under", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 2.0 }) { mut v =>
             let model = if s.speaks.model is .Some(own) { s.model_name(own) } else { s.words.t("inference.noModel") }
             s.quiet_list(mut v, "model", .Voice, model, s.words.t("agent.model"))
@@ -375,7 +375,7 @@ priv fn State.quiet_list(s: State, mut v: ui.View<Msg>, key: str, what: Pick, na
     let on = s.picking is .Some(p) && p.what == what
     let color = if on || v.hover_within(v.scope_id().child(key)) { t.fg } else { t.muted }
     let room = (v.measure_text(name, font(11.0)).ceil() + 1.0).min(((s.message_wide() - 72.0) / 2.0 - 32.0).min(110.0))
-    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: if on { .Some(t.well) } else { .None }, hover_bg: .Some(t.well) }) }) { mut v =>
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { bg: if on { .Some(t.well) } else { .None }, hover_bg: .Some(t.well) }) }) { mut v =>
         v.text_box("name", name, .Fixed { pt: room }, .Fixed { pt: 14.0 }, ink(mut v, color, font(11.0)))
         icon(mut v, "more", .ChevronDown, 14.0, color)
     }
@@ -386,7 +386,7 @@ priv fn State.quiet_list(s: State, mut v: ui.View<Msg>, key: str, what: Pick, na
 priv fn round(mut v: ui.View<Msg>, t: Theme, key: str, i: Icon, size: f32, label: str, enabled: bool, filled: bool, move msg: Msg) {
     let ground: Option<ui.Color> = if filled { .Some(t.primary) } else { .None }
     let pad = (28.0 - size) / 2.0
-    v.stack(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, pad: ui.Insets.all(pad), style: v.style(ui.Style { radius: 14.0, bg: ground, hover_bg: if !enabled { ground } else if filled { .Some(ui.Color.over_srgb(t.primary, t.fg, 0.1)) } else { .Some(t.hover()) }, opacity: if enabled { 1.0 } else { 0.5 } }) }) { mut v =>
+    v.stack(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, pad: ui.Insets.all(pad), style: v.style(ui.Style { bg: ground, hover_bg: if !enabled { ground } else if filled { .Some(ui.Color.over_srgb(t.primary, t.fg, 0.1)) } else { .Some(t.hover()) }, opacity: if enabled { 1.0 } else { 0.5 } }) }) { mut v =>
         if enabled { v.on_click(move msg) }
         v.describe(if enabled { 0 } else { ui.DISABLED }, label)
         icon(mut v, "icon", i, size, if filled { t.on_primary } else { t.muted })

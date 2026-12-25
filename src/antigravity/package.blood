@@ -1,4 +1,4 @@
-/// Antigravity, the user's Google AI plan through its CLI, their own or one Koharu downloads: Koharu starts its `acp` and speaks
+/// Antigravity, the user's Google AI plan through its CLI, their own or one Tsurugi downloads: Tsurugi starts its `acp` and speaks
 /// the Agent Client Protocol to it, and never sees its sign-in. <https://antigravity.google/docs/ide/extensions/acp>
 Package {
     name: "antigravity"

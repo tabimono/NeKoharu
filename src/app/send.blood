@@ -79,7 +79,7 @@ fn State.send_card(s: State, mut v: ui.View<Msg>, selected: bool) {
     let t = s.theme
     v.col("card", ui.Box { w: .Fixed { pt: 130.0 }, style: floating(mut v, t, 4.0) }) { mut v =>
         for to in OUTWARD {
-            v.row(to.name(), ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: .Some(t.hover()) }) }) { mut v =>
+            v.row(to.name(), ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { hover_bg: .Some(t.hover()) }) }) { mut v =>
                 v.on_click(.Send(.As { selected, to }))
                 v.text("label", "${to.name()}…", ink(mut v, t.fg, font(12.0)))
             }
@@ -98,7 +98,7 @@ fn State.send_options(s: State, mut v: ui.View<Msg>, to: Outward) {
             v.key(.Escape, ui.Mods {}, .Send(.Go(false)))
             v.key(.Enter, ui.Mods {}, .Send(.Go(true)))
         }
-        let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), radius: 14.0, shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.3, pad: ui.Insets.all(24.0) })
+        let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.border), shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.3, pad: ui.Insets.all(24.0) })
         v.col("card", ui.Box { w: .Fixed { pt: 320.0 }, gap: 12.0, style: card }) { mut v =>
             v.text("title", s.words.with("export.title", "format", to.name()), ink(mut v, t.fg, semibold(15.0)))
             v.spacer("above", .Fill, .Fixed { pt: 2.0 })

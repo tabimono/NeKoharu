@@ -1,4 +1,4 @@
-/// Language models: Koharu's own, which llama.cpp runs, and how each is asked.
+/// Language models: Tsurugi's own, which llama.cpp runs, and how each is asked.
 Package {
     name: "llm"
     caps: [.Fs]

@@ -25,13 +25,13 @@
     "cancel": "Cancel",
     "cancelled": "Cancelled.",
     "emptyDescription": "Ask the agent to inspect, translate, edit, or process this project. It will view page images only when needed.",
-    "emptyTitle": "What should Koharu do?",
+    "emptyTitle": "What should Tsurugi do?",
     "failed": "The agent request failed.",
     "loading": "Loading agent…",
-    "message": "Message Koharu Agent",
+    "message": "Message Tsurugi Agent",
     "model": "Model",
     "newChat": "New chat",
-    "placeholder": "Ask Koharu to work on this project...",
+    "placeholder": "Ask Tsurugi to work on this project...",
     "reasoning": "Reasoning",
     "send": "Send",
     "thinking": "Thinking...",
@@ -70,7 +70,7 @@
   },
   "errors": {
     "actionFailed": "Could not complete that action",
-    "fatalTitle": "Koharu could not continue",
+    "fatalTitle": "Tsurugi could not continue",
     "tryAgain": "Try again",
     "unknown": "The native application returned an unknown error."
   },
@@ -158,7 +158,7 @@
     "ongoing": "Ongoing",
     "popular": "Popular",
     "removeAction": "Remove series",
-    "removeDescription": "This removes “{{title}}” from your series. Its chapters’ projects stay in Koharu.",
+    "removeDescription": "This removes “{{title}}” from your series. Its chapters’ projects stay in Tsurugi.",
     "removeLabel": "Remove {{title}}",
     "removeTitle": "Remove series?",
     "search": "Search",
@@ -474,7 +474,7 @@
       "pets": {
         "character": "Character",
         "deepseek": "DeepSeek",
-        "description": "Lives on your desktop, acts out what Koharu is doing, and can be picked up and moved.",
+        "description": "Lives on your desktop, acts out what Tsurugi is doing, and can be picked up and moved.",
         "enabled": "Show",
         "koharu": "Shimoe Koharu",
         "size": "Size",
@@ -515,14 +515,14 @@
     "features": {
       "brushCleans": "Brush cleans the page",
       "brushCleansDescription": "With no layer selected, the brush paints on the clean-up under the text instead of a new layer over the page.",
-      "description": "Options exclusive to the NeKoharu fork.",
+      "description": "Options Koharu doesn't have.",
       "drawing": "Drawing",
       "mergeDeleteOriginals": "Delete original pages after merging",
       "mergeDeleteOriginalsDescription": "Removes the source pages after they merge into a spread. When off, the originals stay in the project and only their text and cleanup layers move to the spread.",
       "pages": "Pages",
       "pagesPerRequest": "Pages per request",
       "pagesPerRequestDescription": "The most pages of a run sent to the language model in one request. More than one go without their images. 1 translates page by page.",
-      "title": "NeKoharu Features",
+      "title": "Tsurugi Features",
       "translation": "Translation"
     },
     "gallery": {
@@ -536,14 +536,14 @@
       "title": "Gallery"
     },
     "hardware": {
-      "architecture": "Its CUDA compute capability is {{version}}, and Koharu needs {{required}} or newer.",
-      "description": "The graphics processors (GPUs) Koharu found, and the one it runs its models on.",
-      "driver": "Its driver supports CUDA {{version}}, and Koharu needs CUDA {{required}} or newer. Update the NVIDIA driver.",
-      "failed": "Koharu couldn't start on it: {{error}}",
+      "architecture": "Its CUDA compute capability is {{version}}, and Tsurugi needs {{required}} or newer.",
+      "description": "The graphics processors (GPUs) Tsurugi found, and the one it runs its models on.",
+      "driver": "Its driver supports CUDA {{version}}, and Tsurugi needs CUDA {{required}} or newer. Update the NVIDIA driver.",
+      "failed": "Tsurugi couldn't start on it: {{error}}",
       "getDrivers": "Get NVIDIA drivers",
       "gpus": "Graphics processors",
       "memoryFree": "{{free}} free of {{total}}",
-      "none": "Koharu found no graphics processor it can run models on.",
+      "none": "Tsurugi found no graphics processor it can run models on.",
       "preparing": "Getting the graphics processor ready…",
       "running": "Selected automatically for local models",
       "title": "Hardware"
@@ -613,7 +613,7 @@
       "title": "Pipeline",
       "translator": {
         "instructions": "Additional instructions",
-        "instructionsDescription": "Optional, in any language and form, such as a name's spelling or the tone. Koharu adds them, as written, after its own system prompt.",
+        "instructionsDescription": "Optional, in any language and form, such as a name's spelling or the tone. Tsurugi adds them, as written, after its own system prompt.",
         "reasoning": "Reasoning",
         "reasoningDescription": "Use model reasoning during translation.",
         "targetLanguageDescription": "Choose the language to translate text into.",
@@ -646,7 +646,7 @@
     "tabs": {
       "appearance": "Appearance",
       "canvas": "Canvas",
-      "features": "NeKoharu",
+      "features": "Tsurugi",
       "gallery": "Gallery",
       "hardware": "Hardware",
       "keyboard": "Keyboard",
@@ -659,7 +659,7 @@
       "description": "The styles each new project starts with, by script. A project keeps its own after that: File → Use Default Styles gives it these again.",
       "loadError": "Fonts could not be loaded. The fonts already set still apply.",
       "restore": "Restore defaults",
-      "restoreDescription": "Every script's styles go back to Koharu's own. The fonts you set here are lost; projects keep their own styles.",
+      "restoreDescription": "Every script's styles go back to Tsurugi's own. The fonts you set here are lost; projects keep their own styles.",
       "restoreTitle": "Restore the default styles?",
       "script": "Script",
       "styles": "Styles",
@@ -681,20 +681,19 @@
     "newDescription": "Create a clean workspace for your pages, translations, and exports.",
     "newProject": "New project",
     "noResults": "No projects match this search.",
-    "projectKind": "Koharu project",
+    "projectKind": "Tsurugi project",
     "projectList": "Projects",
     "projectName": "Project name",
     "projectNamePlaceholder": "My new project",
     "search": "Search projects",
     "storageHint": "Projects are stored locally on this computer.",
-    "title": "Projects",
     "views": "View",
     "yourProjects": "Your projects"
   },
   "startup": {
     "description": "Loading local AI runtimes and preparing the workspace. First launch can take a moment.",
     "status": "Initializing local runtimes",
-    "title": "Preparing Koharu"
+    "title": "Preparing Tsurugi"
   },
   "status": {
     "zoom": "Zoom"
@@ -782,12 +781,12 @@
   },
   "updater": {
     "available": {
-      "description": "Koharu <strong>{{version}}</strong> is ready to install",
+      "description": "Tsurugi <strong>{{version}}</strong> is ready to install",
       "title": "Update available"
     },
     "close": "Close",
     "downloading": {
-      "subtitle": "Koharu {{version}}",
+      "subtitle": "Tsurugi {{version}}",
       "title": "Downloading update…"
     },
     "error": {
@@ -796,7 +795,7 @@
     },
     "later": "Later",
     "latest": {
-      "description": "Koharu <strong>{{version}}</strong> is the latest version",
+      "description": "Tsurugi <strong>{{version}}</strong> is the latest version",
       "title": "You’re up to date"
     },
     "noNotes": "No release notes provided.",

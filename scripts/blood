@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # The pinned Blood toolchain inside the build image.
-# Usage: scripts/blood check | test [NAME] | build app.main -o out/koharu
+# Usage: scripts/blood check | test [NAME] | build app.main -o out/tsurugi
 #        scripts/blood --in COMMAND...    runs a command in that image
 set -euo pipefail
 cd "$(dirname "$0")/.."
-image=${KOHARU_IMAGE:-localhost/koharu-blood:13}
+image=${TSURUGI_IMAGE:-localhost/tsurugi-blood:13}
 version=0.0.23
-home="$HOME/.blood" cache="${XDG_CACHE_HOME:-$HOME/.cache}/koharu-build"
+home="$HOME/.blood" cache="${XDG_CACHE_HOME:-$HOME/.cache}/tsurugi-build"
 store="$PWD/.blood"
 podman image exists "$image" || podman build --platform linux/amd64 -t "$image" -f ci/blood.Dockerfile ci >&2
 mkdir -p "$cache" "$store"

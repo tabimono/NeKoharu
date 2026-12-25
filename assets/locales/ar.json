@@ -25,13 +25,13 @@
     "cancel": "إلغاء",
     "cancelled": "أُلغي.",
     "emptyDescription": "اطلب من Agent فحص هذا المشروع أو ترجمته أو تعديله أو معالجته. لن يعرض صور الصفحات إلا عند الحاجة.",
-    "emptyTitle": "ماذا ينبغي أن يفعل Koharu؟",
+    "emptyTitle": "ماذا ينبغي أن يفعل Tsurugi؟",
     "failed": "فشل طلب Agent.",
     "loading": "جارٍ تحميل الوكيل…",
-    "message": "راسل Koharu Agent",
+    "message": "راسل Tsurugi Agent",
     "model": "النموذج",
     "newChat": "محادثة جديدة",
-    "placeholder": "اطلب من Koharu العمل على هذا المشروع...",
+    "placeholder": "اطلب من Tsurugi العمل على هذا المشروع...",
     "reasoning": "التفكير",
     "send": "إرسال",
     "thinking": "جارٍ التفكير...",
@@ -70,7 +70,7 @@
   },
   "errors": {
     "actionFailed": "تعذّر إكمال هذا الإجراء",
-    "fatalTitle": "تعذّر على Koharu المتابعة",
+    "fatalTitle": "تعذّر على Tsurugi المتابعة",
     "tryAgain": "أعد المحاولة",
     "unknown": "أعاد التطبيق الأصلي خطأً غير معروف."
   },
@@ -158,7 +158,7 @@
     "ongoing": "مستمرة",
     "popular": "الأكثر شعبية",
     "removeAction": "إزالة السلسلة",
-    "removeDescription": "سيؤدي هذا إلى إزالة «{{title}}» من سلاسلك. تبقى مشاريع فصولها في Koharu.",
+    "removeDescription": "سيؤدي هذا إلى إزالة «{{title}}» من سلاسلك. تبقى مشاريع فصولها في Tsurugi.",
     "removeLabel": "إزالة {{title}}",
     "removeTitle": "إزالة السلسلة؟",
     "search": "بحث",
@@ -474,7 +474,7 @@
       "pets": {
         "character": "الشخصية",
         "deepseek": "DeepSeek",
-        "description": "يعيش على سطح المكتب ويمثّل ما يفعله Koharu، ويمكنك التقاطه ونقله.",
+        "description": "يعيش على سطح المكتب ويمثّل ما يفعله Tsurugi، ويمكنك التقاطه ونقله.",
         "enabled": "إظهار",
         "koharu": "شيموي كوهارو",
         "size": "الحجم",
@@ -515,14 +515,14 @@
     "features": {
       "brushCleans": "الفرشاة تنظّف الصفحة",
       "brushCleansDescription": "عند عدم تحديد طبقة، ترسم الفرشاة على طبقة التنظيف تحت النص بدلاً من طبقة جديدة فوق الصفحة.",
-      "description": "خيارات خاصة بنسخة NeKoharu.",
+      "description": "خيارات لا توجد في Koharu.",
       "drawing": "الرسم",
       "mergeDeleteOriginals": "حذف الصفحات الأصلية بعد الدمج",
       "mergeDeleteOriginalsDescription": "يحذف الصفحات المصدر بعد دمجها في صفحة مزدوجة. عند الإيقاف تبقى الصفحات الأصلية في المشروع وتنتقل طبقات النص والتنظيف فقط.",
       "pages": "الصفحات",
       "pagesPerRequest": "الصفحات في كل طلب",
       "pagesPerRequestDescription": "أقصى عدد من الصفحات يُرسل إلى النموذج اللغوي في طلب واحد. إذا زادت على صفحة، تُرسل بلا صورها. القيمة 1 تترجم صفحة تلو الأخرى.",
-      "title": "ميزات NeKoharu",
+      "title": "ميزات Tsurugi",
       "translation": "الترجمة"
     },
     "gallery": {
@@ -536,14 +536,14 @@
       "title": "المعرض"
     },
     "hardware": {
-      "architecture": "قدرة الحوسبة CUDA لديه هي {{version}}، ويحتاج Koharu إلى {{required}} أو أحدث.",
-      "description": "معالجات الرسوميات (GPU) التي وجدها Koharu، والمعالج الذي يشغّل عليه نماذجه.",
-      "driver": "يدعم برنامج تشغيله CUDA {{version}}، ويحتاج Koharu إلى CUDA {{required}} أو أحدث. حدّث برنامج تشغيل NVIDIA.",
-      "failed": "تعذّر على Koharu البدء عليه: {{error}}",
+      "architecture": "قدرة الحوسبة CUDA لديه هي {{version}}، ويحتاج Tsurugi إلى {{required}} أو أحدث.",
+      "description": "معالجات الرسوميات (GPU) التي وجدها Tsurugi، والمعالج الذي يشغّل عليه نماذجه.",
+      "driver": "يدعم برنامج تشغيله CUDA {{version}}، ويحتاج Tsurugi إلى CUDA {{required}} أو أحدث. حدّث برنامج تشغيل NVIDIA.",
+      "failed": "تعذّر على Tsurugi البدء عليه: {{error}}",
       "getDrivers": "تنزيل برامج تشغيل NVIDIA",
       "gpus": "معالجات الرسوميات",
       "memoryFree": "{{free}} متاحة من {{total}}",
-      "none": "لم يجد Koharu معالج رسوميات يمكنه تشغيل النماذج عليه.",
+      "none": "لم يجد Tsurugi معالج رسوميات يمكنه تشغيل النماذج عليه.",
       "preparing": "جارٍ تجهيز معالج الرسوميات…",
       "running": "تم اختياره تلقائيًا للنماذج المحلية",
       "title": "العتاد"
@@ -613,7 +613,7 @@
       "title": "خط المعالجة",
       "translator": {
         "instructions": "تعليمات إضافية",
-        "instructionsDescription": "اختيارية، بأي لغة وأي صيغة، مثل طريقة كتابة اسم أو نبرة الأسلوب. يضيفها Koharu كما هي بعد موجّه النظام الخاص به.",
+        "instructionsDescription": "اختيارية، بأي لغة وأي صيغة، مثل طريقة كتابة اسم أو نبرة الأسلوب. يضيفها Tsurugi كما هي بعد موجّه النظام الخاص به.",
         "reasoning": "التفكير",
         "reasoningDescription": "استخدام تفكير النموذج أثناء الترجمة.",
         "targetLanguageDescription": "اختر اللغة التي تُترجم إليها النصوص.",
@@ -646,7 +646,7 @@
     "tabs": {
       "appearance": "المظهر",
       "canvas": "لوحة الرسم",
-      "features": "NeKoharu",
+      "features": "Tsurugi",
       "gallery": "المعرض",
       "hardware": "العتاد",
       "keyboard": "لوحة المفاتيح",
@@ -659,7 +659,7 @@
       "description": "الأنماط التي يبدأ بها كل مشروع جديد، بحسب نظام الكتابة. بعد ذلك يحتفظ المشروع بأنماطه: ملف ← استخدام الأنماط الافتراضية يطبّق هذه مجددًا.",
       "loadError": "تعذّر تحميل الخطوط. ما زالت الخطوط المضبوطة مستخدمة.",
       "restore": "استعادة الافتراضيات",
-      "restoreDescription": "تعود أنماط كل أنظمة الكتابة إلى أنماط Koharu، وتضيع الخطوط التي ضبطتها هنا؛ وتحتفظ المشاريع بأنماطها.",
+      "restoreDescription": "تعود أنماط كل أنظمة الكتابة إلى أنماط Tsurugi، وتضيع الخطوط التي ضبطتها هنا؛ وتحتفظ المشاريع بأنماطها.",
       "restoreTitle": "استعادة الأنماط الافتراضية؟",
       "script": "نظام الكتابة",
       "styles": "الأنماط",
@@ -681,20 +681,19 @@
     "newDescription": "أنشئ مساحة عمل نظيفة لصفحاتك وترجماتك وعمليات التصدير.",
     "newProject": "مشروع جديد",
     "noResults": "لا توجد مشاريع تطابق هذا البحث.",
-    "projectKind": "مشروع Koharu",
+    "projectKind": "مشروع Tsurugi",
     "projectList": "المشاريع",
     "projectName": "اسم المشروع",
     "projectNamePlaceholder": "مشروعي الجديد",
     "search": "البحث في المشاريع",
     "storageHint": "تُخزَّن المشاريع محليًا على هذا الكمبيوتر.",
-    "title": "المشاريع",
     "views": "العرض",
     "yourProjects": "مشاريعك"
   },
   "startup": {
     "description": "جارٍ تحميل بيئات الذكاء الاصطناعي المحلية وتحضير مساحة العمل. قد يستغرق التشغيل الأول لحظة.",
     "status": "تهيئة البيئات المحلية",
-    "title": "تحضير Koharu"
+    "title": "تحضير Tsurugi"
   },
   "status": {
     "zoom": "تكبير"
@@ -782,12 +781,12 @@
   },
   "updater": {
     "available": {
-      "description": "Koharu <strong>{{version}}</strong> جاهز للتثبيت",
+      "description": "Tsurugi <strong>{{version}}</strong> جاهز للتثبيت",
       "title": "يتوفّر تحديث"
     },
     "close": "إغلاق",
     "downloading": {
-      "subtitle": "Koharu {{version}}",
+      "subtitle": "Tsurugi {{version}}",
       "title": "جارٍ تنزيل التحديث…"
     },
     "error": {
@@ -796,7 +795,7 @@
     },
     "later": "لاحقًا",
     "latest": {
-      "description": "Koharu <strong>{{version}}</strong> هو أحدث إصدار",
+      "description": "Tsurugi <strong>{{version}}</strong> هو أحدث إصدار",
       "title": "لا توجد تحديثات"
     },
     "noNotes": "لا توجد ملاحظات إصدار.",

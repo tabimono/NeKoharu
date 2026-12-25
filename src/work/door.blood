@@ -55,7 +55,7 @@ priv fn told(net: native.Net, url: str) -> str needs { native.C } {
 fn signed_in(a: Around, page: str, jar: Vec<sites.Cookie>, open: () -> bool) -> Option<Vec<sites.Cookie>> needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { native.Failed } {
     let program = a.browser() ?? fail native.Failed { code: 1, message: "signing in needs Chrome, Chromium or Edge installed" }
     let r = std.sys.Random.bytes(10) catch { _ => fail native.Failed { code: 1, message: "no random numbers" } }
-    let profile = "${a.temporary}/koharu-sign-in-${std.text.join(["$b" for b in r[2..].to_vec()], "")}"
+    let profile = "${a.temporary}/tsurugi-sign-in-${std.text.join(["$b" for b in r[2..].to_vec()], "")}"
     // A port it picks itself, or a pipe, makes the browser tell pages it's automated.
     let port = 20_000 + (r[0].to_u32() * 256 + r[1].to_u32()) % 40_000
     std.sys.Fs.make_dir_all(profile) catch { std.sys.IoError { kind, .. } => fail native.Failed { code: 1, message: "$profile: $kind" } }

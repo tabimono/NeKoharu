@@ -1,4 +1,4 @@
-/// Koharu: `koharu [FILE]...`, projects or pages.
+/// Tsurugi: `tsurugi [FILE]...`, projects or pages.
 namespace app
 
 priv fn draw(s: State, mut v: ui.View<Msg>) needs { native.C } {
@@ -34,7 +34,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) needs { native.C } {
         if !s.maximized { edges(mut v) }
         if s.failure != "" {
             v.col("failure", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(40.0), style: v.style(ui.Style { overlay: true, fade_enter: true, blocks_input: false }) }) { mut v =>
-                let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.danger), radius: 10.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets { left: 14.0, right: 6.0, top: 6.0, bottom: 6.0 } })
+                let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.danger), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets { left: 14.0, right: 6.0, top: 6.0, bottom: 6.0 } })
                 v.row("card", ui.Box { w: .Hug, max_w: 640.0, align: .Center, gap: 10.0, style: card }) { mut v =>
                     v.text("why", s.failure, ink(mut v, t.fg, font(12.0)))
                     icon_button(mut v, t, "close", .X, s.words.t("common.cancel"), 28.0, false, t.muted, .Failed(""))
@@ -65,7 +65,7 @@ priv const LEAST: (f32, f32) = (900.0, 600.0)
 /// `ui.Window.run_with`, where the canvas is painted before each `draw`.
 priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, talker: Talker, gallery: work.Gallery, pet: work.Pets, night: std.sync.Atomic<u8>, window: std.sync.Atomic<u64>, door: Doorstep, move first: Vec<str>) -> u8 needs { native.Sd, ui.WindowHost, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     let frame = state.chosen.frame
-    let sh = ui.Window.open(frame.w, frame.h, "Koharu", if state.theme.dark { .Dark } else { .Light }, ui.SurfaceMode.Standard { start_hidden: true, min_w_pt: LEAST.0, min_h_pt: LEAST.1 })
+    let sh = ui.Window.open(frame.w, frame.h, "Tsurugi", if state.theme.dark { .Dark } else { .Light }, ui.SurfaceMode.Standard { start_hidden: true, min_w_pt: LEAST.0, min_h_pt: LEAST.1 })
     if !sh.is_open() {
         desk.close()
         talker.asks.close()
@@ -76,6 +76,7 @@ priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, talker: Talke
     }
     defer sh.close()
     if frame.at is .Some(p) { let _ = sh.set_panel_origin(p.x, p.y) }
+    load_faces(mut sh, state.store)
     sh.set_visible(true)
     if frame.maximized { sh.act(ui.MAXIMIZE) }
     window.store(sh.host_handle(), .SeqCst)
@@ -204,7 +205,7 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, 
     let files = [absolute(f) for f in std.os.args()]
     if hand_over(library, files) { return 0 }
     let running = library.running()
-    let home = "${runtime.home_folder()}/.koharu"
+    let home = "${runtime.home_folder()}/.tsurugi"
     let settings: Result<config.File, config.Bad> = try config.File.open(home)
     provide { ui.WindowHost, ui.WakeHost, native.C, native.Torch, native.Sd, native.Llama, std.tasks.PoolTasks } {
         let night = prefers_dark()

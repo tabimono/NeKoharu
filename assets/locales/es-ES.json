@@ -25,13 +25,13 @@
     "cancel": "Cancelar",
     "cancelled": "Cancelado.",
     "emptyDescription": "Pide al agente que inspeccione, traduzca, edite o procese este proyecto. Solo verá las imágenes de las páginas cuando sea necesario.",
-    "emptyTitle": "¿Qué debería hacer Koharu?",
+    "emptyTitle": "¿Qué debería hacer Tsurugi?",
     "failed": "La solicitud del agente falló.",
     "loading": "Cargando el agente…",
-    "message": "Enviar mensaje al agente de Koharu",
+    "message": "Enviar mensaje al agente de Tsurugi",
     "model": "Modelo",
     "newChat": "Nuevo chat",
-    "placeholder": "Pide a Koharu que trabaje en este proyecto…",
+    "placeholder": "Pide a Tsurugi que trabaje en este proyecto…",
     "reasoning": "Razonamiento",
     "send": "Enviar",
     "thinking": "Pensando…",
@@ -70,7 +70,7 @@
   },
   "errors": {
     "actionFailed": "No se pudo completar la acción",
-    "fatalTitle": "Koharu no pudo continuar",
+    "fatalTitle": "Tsurugi no pudo continuar",
     "tryAgain": "Intentar de nuevo",
     "unknown": "La aplicación nativa devolvió un error desconocido."
   },
@@ -158,7 +158,7 @@
     "ongoing": "En curso",
     "popular": "Populares",
     "removeAction": "Quitar serie",
-    "removeDescription": "Esto quita «{{title}}» de tus series. Los proyectos de sus capítulos se quedan en Koharu.",
+    "removeDescription": "Esto quita «{{title}}» de tus series. Los proyectos de sus capítulos se quedan en Tsurugi.",
     "removeLabel": "Quitar {{title}}",
     "removeTitle": "¿Quitar la serie?",
     "search": "Buscar",
@@ -474,7 +474,7 @@
       "pets": {
         "character": "Personaje",
         "deepseek": "DeepSeek",
-        "description": "Vive en tu escritorio, representa lo que hace Koharu y puedes cogerla y moverla.",
+        "description": "Vive en tu escritorio, representa lo que hace Tsurugi y puedes cogerla y moverla.",
         "enabled": "Mostrar",
         "koharu": "Shimoe Koharu",
         "size": "Tamaño",
@@ -515,14 +515,14 @@
     "features": {
       "brushCleans": "El pincel limpia la página",
       "brushCleansDescription": "Sin ninguna capa seleccionada, el pincel pinta en la limpieza bajo el texto y no en una capa nueva sobre la página.",
-      "description": "Opciones exclusivas del fork NeKoharu.",
+      "description": "Opciones que Koharu no tiene.",
       "drawing": "Dibujo",
       "mergeDeleteOriginals": "Eliminar páginas originales al fusionar",
       "mergeDeleteOriginalsDescription": "Elimina las páginas de origen cuando se fusionan en un pliego. Cuando está desactivado, las originales permanecen en el proyecto y solo sus capas de texto y limpieza se mueven al pliego.",
       "pages": "Páginas",
       "pagesPerRequest": "Páginas por solicitud",
       "pagesPerRequestDescription": "Máximo de páginas que se envían al modelo de lenguaje en una solicitud. Si son varias, van sin sus imágenes. Con 1 se traduce página por página.",
-      "title": "Funciones de NeKoharu",
+      "title": "Funciones de Tsurugi",
       "translation": "Traducción"
     },
     "gallery": {
@@ -536,14 +536,14 @@
       "title": "Galería"
     },
     "hardware": {
-      "architecture": "Su capacidad de cómputo CUDA es {{version}} y Koharu necesita {{required}} o superior.",
-      "description": "Los procesadores gráficos (GPU) que Koharu encontró y el que usa para ejecutar sus modelos.",
-      "driver": "Su controlador admite CUDA {{version}} y Koharu necesita CUDA {{required}} o posterior. Actualiza el controlador de NVIDIA.",
-      "failed": "Koharu no pudo iniciarse en él: {{error}}",
+      "architecture": "Su capacidad de cómputo CUDA es {{version}} y Tsurugi necesita {{required}} o superior.",
+      "description": "Los procesadores gráficos (GPU) que Tsurugi encontró y el que usa para ejecutar sus modelos.",
+      "driver": "Su controlador admite CUDA {{version}} y Tsurugi necesita CUDA {{required}} o posterior. Actualiza el controlador de NVIDIA.",
+      "failed": "Tsurugi no pudo iniciarse en él: {{error}}",
       "getDrivers": "Descargar controladores de NVIDIA",
       "gpus": "Procesadores gráficos",
       "memoryFree": "{{free}} libres de {{total}}",
-      "none": "Koharu no encontró ningún procesador gráfico en el que pueda ejecutar modelos.",
+      "none": "Tsurugi no encontró ningún procesador gráfico en el que pueda ejecutar modelos.",
       "preparing": "Preparando el procesador gráfico…",
       "running": "Seleccionada automáticamente para los modelos locales",
       "title": "Hardware"
@@ -613,7 +613,7 @@
       "title": "Canalización",
       "translator": {
         "instructions": "Instrucciones adicionales",
-        "instructionsDescription": "Opcionales, en cualquier idioma y forma, como la grafía de un nombre o el tono. Koharu las añade tal cual después de su propia instrucción de sistema.",
+        "instructionsDescription": "Opcionales, en cualquier idioma y forma, como la grafía de un nombre o el tono. Tsurugi las añade tal cual después de su propia instrucción de sistema.",
         "reasoning": "Razonamiento",
         "reasoningDescription": "Utiliza el razonamiento del modelo durante la traducción.",
         "targetLanguageDescription": "Elige el idioma al que se traducirá el texto.",
@@ -646,7 +646,7 @@
     "tabs": {
       "appearance": "Apariencia",
       "canvas": "Lienzo",
-      "features": "NeKoharu",
+      "features": "Tsurugi",
       "gallery": "Galería",
       "hardware": "Hardware",
       "keyboard": "Teclado",
@@ -659,7 +659,7 @@
       "description": "Los estilos con los que empieza cada proyecto nuevo, por sistema de escritura. Después, el proyecto conserva los suyos: Archivo → Usar estilos predeterminados le vuelve a dar estos.",
       "loadError": "No se pudieron cargar las fuentes. Las fuentes ya definidas se siguen usando.",
       "restore": "Restaurar predeterminados",
-      "restoreDescription": "Los estilos de todos los sistemas de escritura vuelven a los de Koharu. Se pierden las fuentes que hayas fijado aquí; los proyectos conservan los suyos.",
+      "restoreDescription": "Los estilos de todos los sistemas de escritura vuelven a los de Tsurugi. Se pierden las fuentes que hayas fijado aquí; los proyectos conservan los suyos.",
       "restoreTitle": "¿Restaurar los estilos predeterminados?",
       "script": "Sistema de escritura",
       "styles": "Estilos",
@@ -681,20 +681,19 @@
     "newDescription": "Crea un espacio de trabajo limpio para tus páginas, traducciones y exportaciones.",
     "newProject": "Nuevo proyecto",
     "noResults": "Ningún proyecto coincide con esta búsqueda.",
-    "projectKind": "Proyecto de Koharu",
+    "projectKind": "Proyecto de Tsurugi",
     "projectList": "Proyectos",
     "projectName": "Nombre del proyecto",
     "projectNamePlaceholder": "Mi nuevo proyecto",
     "search": "Buscar proyectos",
     "storageHint": "Los proyectos se guardan localmente en este ordenador.",
-    "title": "Proyectos",
     "views": "Vista",
     "yourProjects": "Tus proyectos"
   },
   "startup": {
     "description": "Cargando los entornos locales de IA y preparando el espacio de trabajo. El primer inicio puede tardar un momento.",
     "status": "Inicializando entornos locales",
-    "title": "Preparando Koharu"
+    "title": "Preparando Tsurugi"
   },
   "status": {
     "zoom": "Zoom"
@@ -782,12 +781,12 @@
   },
   "updater": {
     "available": {
-      "description": "Koharu <strong>{{version}}</strong> está listo para instalar",
+      "description": "Tsurugi <strong>{{version}}</strong> está listo para instalar",
       "title": "Actualización disponible"
     },
     "close": "Cerrar",
     "downloading": {
-      "subtitle": "Koharu {{version}}",
+      "subtitle": "Tsurugi {{version}}",
       "title": "Descargando actualización…"
     },
     "error": {
@@ -796,7 +795,7 @@
     },
     "later": "Más tarde",
     "latest": {
-      "description": "Koharu <strong>{{version}}</strong> es la versión más reciente",
+      "description": "Tsurugi <strong>{{version}}</strong> es la versión más reciente",
       "title": "No hay actualizaciones"
     },
     "noNotes": "No se proporcionaron notas de versión.",
