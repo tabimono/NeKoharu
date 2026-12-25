@@ -4,7 +4,7 @@
 
 <p align="center">A local-first manga translator, written in <a href="https://github.com/anomalyco/blood"><b>Blood</b></a>.</p>
 
-This is a native rewrite of [koharu-rs/koharu](https://github.com/koharu-rs/koharu): the same features and the same `.khr` projects, without a web view. The Rust and TypeScript version it was checked against is on the `main` branch.
+This is a native rewrite of [koharu-rs/koharu](https://github.com/koharu-rs/koharu): the same features and the same `.khr` projects, without a web view. The Rust and TypeScript version it was checked against is [in the history](https://github.com/tabimono/Tsurugi/tree/09d0e7c10fac5ba9d4154f072111ae11cb4d57eb).
 
 Tsurugi finds the text on a page, reads it, removes it, translates it, and sets the translation in its place.
 

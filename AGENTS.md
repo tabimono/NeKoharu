@@ -67,7 +67,7 @@ Tsurugi, NeKoharu before it, is a local-first manga translator: a native desktop
 
 ## Building and testing
 
-- The reference is the Rust and TypeScript Koharu this app was rewritten from: the `main` branch, upstream's `522efea8`. The `.khr` format stays as it released it.
+- The reference is the Rust and TypeScript Koharu this app was rewritten from: commit `09d0e7c1`, the same as upstream's `522efea8`. The `.khr` format stays as it released it.
 - `scripts/blood` runs the pinned toolchain in its image: `scripts/blood check src/app`, `scripts/blood test src/canvas`, `scripts/blood build app.main -o out/tsurugi`. `scripts/appimage` packs that build.
 - After a change to layout or drawing, compare with the reference: `src/compare/package.blood` says how.
 - HarfBuzz is built in the image with FreeType support, since the distribution's is older and sets text differently.
