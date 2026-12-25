@@ -88,9 +88,12 @@ fn Networks.recognize(mut n: Networks, l: Lanes, mut store: runtime.Store, job: 
     l.hand(.Networks, job, mut s, { now => if now.project.page(job.page) is .Some(p) { pipeline.recognized(p, model, texts) } else { [] } })?
 }
 
-fn Networks.inpaint(mut n: Networks, l: Lanes, mut store: runtime.Store, job: Job, mut s: scene.Session) needs { native.Torch, native.Sd, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError, scene.Error, Stopped } {
+fn Networks.inpaint(mut n: Networks, l: Lanes, mut store: runtime.Store, job: Job, mut s: scene.Session, under: Vec<pipeline.Under>) needs { native.Torch, native.Sd, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError, scene.Error, Stopped } {
     let config = job.config.inpainter.clone()
-    let .Some(work) = pipeline.cleaning(s, job.page, job.blocks)? else { return }
+    let area = job.areas.len() > 0
+    if area && under.len() == 0 { return }
+    if area && job.areas[0].prompt != "" { config.prompt = job.areas[0].prompt.clone() }
+    let .Some(work) = if area { Option.Some(pipeline.filling(job.areas[0], under[0])) } else { pipeline.cleaning(s, job.page, job.blocks)? } else { return }
     l.tell(.Started(job.clone()))
     if work.needs_model() {
         if config.model.editor() is .Some(editor) { n.edits(l, mut store, job, editor)? } else if n.lama.len() == 0 {
@@ -108,6 +111,7 @@ fn Networks.inpaint(mut n: Networks, l: Lanes, mut store: runtime.Store, job: Jo
             work.paste(window, config.model, drawn)
         }
     }
+    if area { return l.hand_filled(.Networks, job, mut s, under[0].shares, { now, shares => if now.project.page(job.page) is .Some(p) { work.fill_ops(now, p, config.model, config.prompt, shares)? } else { [] } })? }
     l.hand(.Networks, job, mut s, { now => if now.project.page(job.page) is .Some(p) { work.ops(p, config.model, config.prompt) } else { [] } })?
 }
 /// Loads the edit model, in place of another.

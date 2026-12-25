@@ -10,6 +10,9 @@ const AROUND: [Around; 6] = [Around.Default, Around.Black, Around.DarkGray, Arou
 fn Look.name(l: Look) -> str { match l { .Light => "light", .Dark => "dark", .System => "system" } }
 fn Around.name(a: Around) -> str { match a { .Default => "default", .Black => "black", .DarkGray => "darkGray", .MediumGray => "mediumGray", .LightGray => "lightGray", .Custom => "custom" } }
 
+/// A point of the canvas, in points from its corner.
+@derive(Copy, Eq, std.Json) struct Spot { x: f32, y: f32 }
+
 @derive(Eq, std.Json) struct Workspace {
     look: Look = .System
     /// None for the desktop's.
@@ -26,6 +29,8 @@ fn Around.name(a: Around) -> str { match a { .Default => "default", .Black => "b
     shortcuts: Map<str, Option<str>> = Map.new()
     /// The tool, its options, the grid and the rulers.
     canvas: canvas.Settings = canvas.Settings {}
+    /// Where the bars beside a selection are pinned, in points from the canvas's corner; none while they follow it.
+    bar: Option<Spot> = .None
     stages: Vec<pipeline.Stage> = [.Detect, .Recognize, .Inpaint, .Translate]
 }
 

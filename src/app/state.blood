@@ -29,6 +29,11 @@ enum Msg {
     Aligned
     Resize(bool)
     Noticed(u64)
+    /// What a fill draws, and fills the area.
+    Ask(str)
+    Fill
+    /// The bar beside the selection is dragged, dropped, or, at none, unpinned.
+    Haul { to: Option<Spot>, done: bool }
     /// The view upright again.
     Upright
     /// The page at this place in the rail: alone, added to those chosen or taken out of them, or with all up to it.
@@ -234,6 +239,9 @@ struct State {
     /// Why a press on the canvas did nothing, and how many of these there were.
     notice: Option<str> = .None
     notices: u64 = 0
+    /// What the next fill draws, kept after one, as Photoshop keeps it, and where the dragged bar is.
+    asked: str = ""
+    hauled: Option<Spot> = .None
     lit: Option<u64> = .None
     areas: Vec<Area> = []
     /// The providers and whether each is connected, and the models of those that are.
@@ -408,6 +416,13 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
             s.start(lanes, .Pages(pages), [stage])?
         }
         .Stop => s.stop(lanes)
+        .Ask(text) => s.asked = text
+        .Fill => s.fill(lanes)?
+        .Haul { to, done } => {
+            s.hauled = if done { .None } else { to }
+            if done { s.chosen.bar = to }
+            s.tip = .None
+        }
         .ImportAt(at) => s.importing_at = at
         .Import(folder) => {
             s.menu = .None
@@ -460,7 +475,7 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
             let own = other is .Settings(_) || other is .Drop(_) || other is .Light(_) || other is .Look(_) || other is .Script(_) || other is .Style { .. } || other is .Restore(_) || other is .Restored || other is .Favorite(_) || other is .OnlyFavorites || other is .Record(_) || other is .Assign { .. } || other is .MoveKey(_) || other is .ResetKeys || other is .Language(_) || other is .Around(_) || other is .Pipeline(_) || other is .Advanced || other is .Number { .. } || other is .Step { .. } || other is .Keep(_) || other is .Area { .. }
             let provider = other is .Type(_) || other is .Commit || other is .Forget(_) || other is .SignIn(_) || other is .SignOut(_) || other is .StopSignIn || other is .Browse(_)
             let tool = other is .Tip(_) || other is .Card(_) || other is .Tint { .. } || other is .Hex(_) || other is .Sample || other is .Slide { .. } || other is .Contiguous || other is .Antialias || other is .Aligned || other is .Resize(_) || other is .Noticed(_)
-            if tool { s.on_tools(move other, mut c) } else if own { s.on_settings(lanes, move other, mut c)? } else if provider { s.on_providers(lanes, move other, mut c) } else { s.on_canvas(move other, mut c)? }
+            if tool { s.on_tools(move other, mut c) } else if own { s.on_settings(lanes, move other, mut c)? } else if provider { s.on_providers(lanes, move other, mut c) } else { s.on_canvas(lanes, move other, mut c)? }
         }
     }
 }

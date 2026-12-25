@@ -30,11 +30,12 @@ priv fn Rate.read(mut r: Rate, now: u64) {
 }
 
 /// Runs `stages` on `target` of the open project.
-fn State.start(mut s: State, lanes: work.Lanes, target: work.Target, stages: Vec<pipeline.Stage>) needs { native.C } fails { scene.Error } {
+fn State.start(mut s: State, lanes: work.Lanes, target: work.Target, stages: Vec<pipeline.Stage>) needs { native.C } fails { scene.Error, native.Failed } { s.start_with(lanes, target, stages, s.pipeline.clone())? }
+fn State.start_with(mut s: State, lanes: work.Lanes, target: work.Target, stages: Vec<pipeline.Stage>, config: pipeline.PipelineConfig) needs { native.C } fails { scene.Error, native.Failed } {
     s.finish()?
     if s.open.len() == 0 { return }
-    try { let _ = s.runs.start(s.open[0].session.project, target, stages, s.pipeline)? } catch { work.Refused { message } => s.fail(message) }
-    s.feed(lanes)
+    try { let _ = s.runs.start(s.open[0].session.project, target, stages, config)? } catch { work.Refused { message } => s.fail(message) }
+    s.feed(lanes)?
 }
 
 /// Ends every run. What's done stays.
@@ -44,14 +45,38 @@ fn State.stop(mut s: State, lanes: work.Lanes) needs { native.Sd } {
 }
 
 /// Gives each idle lane its next job.
-priv fn State.feed(mut s: State, lanes: work.Lanes) needs { native.C } {
+priv fn State.feed(mut s: State, lanes: work.Lanes) needs { native.C } fails { scene.Error, native.Failed } {
     if s.open.len() == 0 { return }
     for lane in s.idle.clone() {
         if s.runs.next(lane) is .Some(job) {
             s.idle.retain { l => l != lane }
-            lanes.order(lane, .Do { job, project: s.open[0].session.snapshot() })
+            let under: Vec<pipeline.Under> = []
+            if job.areas.len() > 0 && s.renderer.len() > 0 && s.open[0].session.project.page(job.page) is .Some(on) && on.background is .Some(_) {
+                let frame = s.renderer[0].frame(s.open[0].session, job.page)?.unlettered()
+                under.push(pipeline.Under { width: on.size.width, height: on.size.height, page: s.renderer[0].pixels(frame, scene.Rect { x: 0, y: 0, width: on.size.width, height: on.size.height })?, shares: s.shares(job)? })
+            }
+            lanes.order(lane, .Do { job, project: s.open[0].session.snapshot(), under })
         }
     }
+}
+/// The layers that show in the area `job` inpaints, if its result goes onto them.
+priv fn State.shares(mut s: State, job: work.Job) -> Vec<(Option<scene.Id>, Vec<u8>)> needs { native.C } fails { scene.Error, native.Failed } {
+    if job.areas.len() == 0 || job.areas[0].onto != .Shown || s.renderer.len() == 0 { return [] }
+    let .Some(on) = s.open[0].session.project.page(job.page) else { return [] }
+    let bottom = on.bottom_raster()
+    let frame = s.renderer[0].frame(s.open[0].session, job.page)?
+    s.renderer[0].shares(frame, job.areas[0].rect, job.areas[0].mask, bottom)?
+}
+
+/// Fills the area marked on the page after the fill bar's prompt, with its own model.
+fn State.fill(mut s: State, lanes: work.Lanes) needs { native.C } fails { scene.Error, native.Failed } {
+    if s.open.len() == 0 || s.open[0].canvas.area.len() == 0 { return }
+    let .Some(id) = s.open[0].page else { return }
+    let config = s.pipeline.clone()
+    config.inpainter.model = config.inpainter.fill
+    let area: view canvas.Area = s.open[0].canvas.area[0]
+    let own = pipeline.Area.of(area.bounds, area.cropped(), if config.inpainter.fill is .Lama { "" } else { s.asked }, .New)
+    s.start_with(lanes, .Area { page: id, area: own }, [.Inpaint], config)?
 }
 
 /// Whether a lane works, so it has to be heard.
@@ -69,7 +94,7 @@ fn State.hear(mut s: State, lanes: work.Lanes, mut c: ui.Cmds<Msg>) needs { nati
     for news in move lanes.heard() {
         match move news {
             .Started(job) => s.runs.started(job)
-            .Made { job, seen, ops } => s.made(lanes, job, seen, move ops, mut c)
+            .Made { job, seen, ops } => s.made(lanes, job, seen, move ops, mut c)?
             .Ended { job, reason, alone } => {
                 s.runs.ended(job, reason, alone)
                 s.idle.push(job.lane())
@@ -103,14 +128,14 @@ fn State.hear(mut s: State, lanes: work.Lanes, mut c: ui.Cmds<Msg>) needs { nati
         }
     }
     if s.rate.len() > 0 { s.rate[0].read(std.sys.Clock.now()) }
-    s.feed(lanes)
+    s.feed(lanes)?
 }
 
 /// Writes what a job made, unless its run is gone, or its page changed since the lane read it.
-priv fn State.made(mut s: State, lanes: work.Lanes, job: work.Job, seen: scene.Page, move ops: Vec<scene.Op>, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } {
+priv fn State.made(mut s: State, lanes: work.Lanes, job: work.Job, seen: scene.Page, move ops: Vec<scene.Op>, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
     if s.open.len() == 0 || !s.runs.running(job.run) { return lanes.answer(job.lane(), .Kept) }
     let same = s.open[0].session.project.page(job.page) is .Some(own) && own == seen
-    if !same { return lanes.answer(job.lane(), .Again(s.open[0].session.snapshot())) }
+    if !same { return lanes.answer(job.lane(), .Again { now: s.open[0].session.snapshot(), shares: s.shares(job)? }) }
     try { let _ = s.open[0].session.edit(job.stage.name(), move ops)? } catch { e => s.fail("$e") }
     lanes.answer(job.lane(), .Kept)
     // A text typed into may be gone, with nothing left to keep what was typed.

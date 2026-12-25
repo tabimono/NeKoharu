@@ -262,6 +262,7 @@ priv fn State.canvas(s: State, mut v: ui.View<Msg>) {
             v.image("page", ui.Size { w: (s.room.width.to_f64() / s.room.scale).to_f32(), h: (s.room.height.to_f64() / s.room.scale).to_f32() }, ui.ImageId.external(slot))
         }
         s.tool_bar(mut v)
+        s.fill_bar(mut v)
         s.activity_card(mut v)
     }
     v.on_input { move e =>

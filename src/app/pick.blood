@@ -2,7 +2,7 @@
 namespace app
 
 /// What's picked in a list opened from a setting.
-@derive(Copy, Eq) enum Pick { Language, Around, Detector, Recognizer, Inpainter, Translator, Reasoning, Target, Script, Font(scene.Kernel), Weight(scene.Kernel) }
+@derive(Copy, Eq) enum Pick { Language, Around, Detector, Recognizer, Inpainter, Fill, Translator, Reasoning, Target, Script, Font(scene.Kernel), Weight(scene.Kernel) }
 
 /// A list open over the setting it's of, whose place in the window it keeps.
 @derive(Copy) struct Picking { what: Pick, at: ui.Rect }
@@ -79,6 +79,7 @@ priv fn State.rows_of(s: State, what: Pick) -> Vec<Row> needs { native.C } {
         .Detector => [Row { msg: .Some(.Pipeline(p.clone())), label: p.detector.model.name(), picked: true }]
         .Recognizer => [Row { msg: .Some(.Pipeline(pipeline.PipelineConfig { recognizer: pipeline.RecognizerConfig { model: r }, ..p.clone() })), label: r.name(), picked: r == p.recognizer.model } for r in RECOGNIZERS]
         .Inpainter => [Row { msg: .Some(.Pipeline(pipeline.PipelineConfig { inpainter: pipeline.InpainterConfig { model: i, ..p.inpainter.clone() }, ..p.clone() })), label: i.name(), picked: i == p.inpainter.model } for i in INPAINTERS]
+        .Fill => [Row { msg: .Some(.Pipeline(pipeline.PipelineConfig { inpainter: pipeline.InpainterConfig { fill: i, ..p.inpainter.clone() }, ..p.clone() })), label: i.name(), picked: i == p.inpainter.fill } for i in INPAINTERS]
         .Translator => s.models()
         .Reasoning => {
             let all: Vec<Option<llm.Reasoning>> = [.None]
@@ -149,6 +150,8 @@ fn State.light(mut s: State, i: u64) needs { native.C } {
 /// The rows of a list, `high` points high at most.
 priv fn State.list(s: State, mut v: ui.View<Msg>, key: str, none: str, rows: Vec<Row>, high: f32) {
     let t = s.theme
+    // A bar's list marks the picked row by its colour alone.
+    let bar = s.picking is .Some(p) && p.what is .Fill
     if rows.len() == 0 {
         v.col("none", ui.Box { w: .Fill, pad: ui.Insets.xy(10.0, 20.0) }) { mut v => v.text_box("why", s.words.t(none), .Fill, .Hug, ink(mut v, t.muted, font(11.0))) }
         return
@@ -173,11 +176,11 @@ priv fn State.list(s: State, mut v: ui.View<Msg>, key: str, none: str, rows: Vec
             let r: view Row = rows[i]
             let head = r.msg is .None
             let bg: Option<ui.Color> = if s.lit == .Some(i) { .Some(t.accent) } else { .None }
-            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: r.height() }, align: .Center, gap: 6.0, pad: ui.Insets { left: 8.0, right: if r.picked { 8.0 } else { 28.0 }, top: if head { 6.0 } else { 0.0 } }, style: v.style(ui.Style { radius: 6.0, bg, hover_bg: if head { .None } else { .Some(t.accent) } }) }) { mut v =>
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: r.height() }, align: .Center, gap: 6.0, pad: ui.Insets { left: 8.0, right: if r.picked || bar { 8.0 } else { 28.0 }, top: if head { 6.0 } else { 0.0 } }, style: v.style(ui.Style { radius: 6.0, bg, hover_bg: if head { .None } else { .Some(t.accent) } }) }) { mut v =>
                 if r.msg is .Some(m) { v.on_click(m.clone()) }
                 if r.mark != "" { s.sample(mut v, r.mark) }
                 v.text_box("label", r.label, .Fill, .Fixed { pt: r.tall }, ink(mut v, if head { t.muted } else if s.lit == .Some(i) { t.on_accent } else { t.fg }, font(if head { 10.0 } else { 11.0 })))
-                if r.picked { icon(mut v, "picked", .Check, 14.0, t.primary) }
+                if r.picked && !bar { icon(mut v, "picked", .Check, 14.0, t.primary) }
             }
         }
     }
@@ -220,10 +223,15 @@ fn State.picker(s: State, mut v: ui.View<Msg>, p: Picking) needs { native.C } {
         let below = p.at.y + p.at.h + 4.0
         let fonts = p.what is .Font(_)
         let tall = if fonts { FONTS_TALL } else { LIST + 44.0 }
-        let top = if s.searches() { if below + tall > v.vp().h && p.at.y - 4.0 - tall > 0.0 { p.at.y - 4.0 - tall } else { below } } else { placed(rows, p.at, v.vp()).0 - 5.0 }
+        // A bar's list drops under it, as wide as its longest row.
+        let compact = p.what is .Fill
+        let wide = p.at.w.max(176.0)
+        if compact { for r in rows { wide = wide.max(v.measure_text(r.label, font(11.0)) + 28.0) } }
+        let whole = INPAINTERS.len().to_f32() * 28.0 + 2.0 * EDGE + 10.0
+        let top = if compact { if below + whole > v.vp().h - 8.0 { p.at.y - 4.0 - whole } else { below } } else if s.searches() { if below + tall > v.vp().h && p.at.y - 4.0 - tall > 0.0 { p.at.y - 4.0 - tall } else { below } } else { placed(rows, p.at, v.vp()).0 - 5.0 }
         v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: p.at.x, top } }) { mut v =>
-            v.col("card", ui.Box { w: .Fixed { pt: p.at.w.max(176.0) }, gap: 2.0, style: floating(mut v, t, 4.0) }) { mut v =>
-                if p.what is .Font(kernel) { s.pick_font(mut v, kernel) } else if p.what is .Translator { s.pick_model(mut v) } else { s.list(mut v, "options", "", rows, placed(rows, p.at, v.vp()).1) }
+            v.col("card", ui.Box { w: .Fixed { pt: wide }, gap: 2.0, style: floating(mut v, t, 4.0) }) { mut v =>
+                if p.what is .Font(kernel) { s.pick_font(mut v, kernel) } else if p.what is .Translator { s.pick_model(mut v) } else { s.list(mut v, "options", "", rows, if compact { LIST } else { placed(rows, p.at, v.vp()).1 }) }
             }
         }
     }

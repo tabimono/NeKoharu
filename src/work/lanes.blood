@@ -12,7 +12,8 @@ pub fn Job.lane(job: Job) -> Lane { if job.stage == .Translate || job.stage == .
 
 /// What the window asks of a lane.
 pub enum Order {
-    Do { job: Job, project: scene.Session }
+    /// With one of `under` for an area, unless its page has no scan and so nothing to fill.
+    Do { job: Job, project: scene.Session, under: Vec<pipeline.Under> }
     /// Files of the font catalog a text asked for.
     Fonts(Vec<str>)
     /// Every font family, installed or bundled.
@@ -39,8 +40,9 @@ pub enum Order {
     SignIn { vendor: str, turn: u64 }
     SignOut(str)
 }
-/// What the window makes of a lane's ops: they're written, or the run is gone, or the page isn't what they were made for.
-pub enum Answer { Kept, Again(scene.Session) }
+/// What the window makes of a lane's ops: they're written, or the run is gone, or the page isn't what they were made for, and
+/// this is, with the layers that show in the area the job inpaints.
+pub enum Answer { Kept, Again { now: scene.Session, shares: Vec<(Option<scene.Id>, Vec<u8>)> } }
 
 /// What a lane tells the window.
 pub enum News {
@@ -146,14 +148,20 @@ fn Lanes.goes(l: Lanes, run: u64) -> bool { l.stopped.load(.SeqCst) < run }
 @derive(Eq, Show) struct Stopped {}
 
 /// Writes what `make` makes of the page through the window, made again while the page isn't what it was made for.
-fn Lanes.hand(l: Lanes, lane: Lane, job: Job, mut s: scene.Session, make: scene.Session -> Vec<scene.Op> fails E) needs { native.C } fails { E, Stopped } {
+fn Lanes.hand(l: Lanes, lane: Lane, job: Job, mut s: scene.Session, make: scene.Session -> Vec<scene.Op> fails E) needs { native.C } fails { E, Stopped } { l.hand_filled(lane, job, mut s, [], { now, _ => make(now)? })? }
+/// The same for an area's, which `make` is told the layers that show in.
+fn Lanes.hand_filled(l: Lanes, lane: Lane, job: Job, mut s: scene.Session, first: Vec<(Option<scene.Id>, Vec<u8>)>, make: (scene.Session, Vec<(Option<scene.Id>, Vec<u8>)>) -> Vec<scene.Op> fails E) needs { native.C } fails { E, Stopped } {
+    let shares = first.clone()
     loop {
         if !l.goes(job.run) { fail Stopped {} }
         let .Some(own) = s.project.page(job.page) else { return }
-        l.tell(.Made { job: job.clone(), seen: own.to_owned(), ops: make(s)? })
+        l.tell(.Made { job: job.clone(), seen: own.to_owned(), ops: make(s, shares)? })
         match move (l.way(lane).answers.recv() ?? .Kept) {
             .Kept => return
-            .Again(now) => std.mem.replace(mut s, move now).leave()
+            .Again { now, shares: next } => {
+                std.mem.replace(mut s, move now).leave()
+                shares = move next
+            }
         }
     }
 }
@@ -165,9 +173,9 @@ pub fn Lanes.run(l: Lanes, lane: Lane) needs { native.Torch, native.Sd, native.L
     let fonts: Vec<page.Library> = []
     loop {
         match move (l.way(lane).orders.recv() ?? break) {
-            .Do { job, project } => {
+            .Do { job, project, under } => {
                 let s = move project
-                let (reason, alone) = if l.goes(job.run) { l.worked(lane, mut store, mut networks, mut words, job, mut s) } else { ("", false) }
+                let (reason, alone) = if l.goes(job.run) { l.worked(lane, mut store, mut networks, mut words, job, mut s, under) } else { ("", false) }
                 s.leave()
                 l.tell(.Ended { job, reason, alone })
             }
@@ -282,12 +290,12 @@ fn Lanes.moved(l: Lanes, t: runtime.Transfer, run: u64) -> bool {
 }
 
 /// Does `job`, and says why it failed, or nothing, and whether that's the page's alone.
-priv fn Lanes.worked(l: Lanes, lane: Lane, mut store: runtime.Store, mut networks: Networks, mut words: Words, job: Job, mut s: scene.Session) -> (str, bool) needs { native.Torch, native.Sd, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+priv fn Lanes.worked(l: Lanes, lane: Lane, mut store: runtime.Store, mut networks: Networks, mut words: Words, job: Job, mut s: scene.Session, under: Vec<pipeline.Under>) -> (str, bool) needs { native.Torch, native.Sd, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
     let why = try {
         match job.stage {
             .Detect => networks.detect(l, mut store, job, mut s)?
             .Recognize => if lane == .Words { words.recognize(l, mut store, job, mut s)? } else { networks.recognize(l, mut store, job, mut s)? }
-            .Inpaint => networks.inpaint(l, mut store, job, mut s)?
+            .Inpaint => networks.inpaint(l, mut store, job, mut s, under)?
             .Translate => words.translate(l, mut store, job, mut s)?
         }
         return ("", false)

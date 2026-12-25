@@ -9,6 +9,8 @@ pub enum Target {
     Pages(Vec<scene.Id>)
     /// Recognition, inpainting, or translation on blocks, which goes ahead of runs on pages.
     Blocks(Vec<scene.Id>)
+    /// Inpainting of a painted area of a page, which goes ahead of them too.
+    Area { page: scene.Id, area: pipeline.Area }
 }
 
 /// Why a run can't be.
@@ -23,6 +25,8 @@ pub struct Job {
     index: u64
     /// The blocks the run is limited to.
     blocks: Option<Vec<scene.Id>>
+    /// One when it inpaints an area.
+    pub areas: Vec<pipeline.Area> = []
     config: pipeline.PipelineConfig
     running: bool = false
 }
@@ -72,11 +76,15 @@ pub fn Runs.start(mut r: Runs, project: scene.Project, target: Target, stages: V
             if found != blocks.len() { fail Refused { message: "a layer isn't a block" } }
             out
         }
+        .Area { page, .. } => {
+            if project.page(page) is .None { fail Refused { message: "page ${page.text()} isn't in the project" } }
+            [(page, .None)]
+        }
     }
     r.last += 1
-    let run = Run { id: r.last, total: pages.len() * stages.len(), interactive: target is .Blocks(_), jobs: [] }
+    let run = Run { id: r.last, total: pages.len() * stages.len(), interactive: target is .Blocks(_) || target is .Area { .. }, jobs: [] }
     for i in 0..pages.len() { for stage in pipeline.STAGES { if stages.contains(stage) {
-        run.jobs.push(Job { run: r.last, page: pages[i].0, stage, index: i, blocks: pages[i].1.clone(), config: config.clone() })
+        run.jobs.push(Job { run: r.last, page: pages[i].0, stage, index: i, blocks: pages[i].1.clone(), areas: if target is .Area { area, .. } { [area.clone()] } else { [] }, config: config.clone() })
     } } }
     if run.jobs.len() == 0 { run.standing = .Done }
     r.all.push(move run)

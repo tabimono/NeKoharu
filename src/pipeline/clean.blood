@@ -31,6 +31,26 @@ pub struct InpainterConfig {
     pub prompt: str = CLEANING_PROMPT
 }
 
+/// Where a painted area's result goes.
+@derive(Copy, Eq) pub enum Onto {
+    /// A new raster on top of the page, limited by a layer mask to the area, as Photoshop's Generative Fill and Content-Aware
+    /// Fill write one.
+    New
+    /// A raster, or a block's clean-up, whose mask opens there.
+    Layer(scene.Id)
+    /// Each part onto the raster or clean-up that shows there, under the lettering, and where only the scan does, onto the
+    /// page's bottom raster.
+    Shown
+}
+/// A painted area to inpaint: 255 a page pixel over `rect` where it's painted, and what to draw there, in place of the
+/// settings' prompt.
+pub struct Area { pub rect: scene.Rect, pub mask: Vec<u8>, pub prompt: str, pub onto: Onto }
+/// The area `coverage` paints over `rect`, inside the page.
+pub fn Area.of(rect: scene.Rect, coverage: Vec<u8>, prompt: str, onto: Onto) -> Area { Area { rect, mask: [if v == 0 { 0u8 } else { 255u8 } for v in coverage], prompt: prompt.trim().clone(), onto } }
+/// What an area is filled under: the page as the app draws it but for its lettering, RGBA, and for one that goes onto what shows,
+/// the layers that do, each with its part of the area.
+pub struct Under { pub width: u32, pub height: u32, pub page: Vec<u8>, pub shares: Vec<(Option<scene.Id>, Vec<u8>)> }
+
 /// A block's clean-up: its grown mask over `rect`, and whether the model redraws it.
 priv struct Cleanup {
     block: scene.Id
@@ -51,6 +71,8 @@ pub struct Cleaning {
     mask: pix.Grid<u8>
     regions: Vec<Region> = []
     cleanups: Vec<Cleanup> = []
+    /// One when it's an area that's inpainted, not the blocks.
+    areas: Vec<Area> = []
     /// Each window an edit model redrew, whole, as it drew it.
     drawn: Vec<(Window, pix.Grid<pix.Rgb>)> = []
 }
@@ -94,6 +116,17 @@ pub fn cleaning(s: scene.Session, id: scene.Id, only: Option<Vec<scene.Id>>) -> 
     }
     work.picture = sheet.picture
     .Some(work)
+}
+/// The painted area, all of it for the model, over its page as drawn: the clean-ups, paint, and fills already there show, as
+/// Photoshop's Remove tool samples all layers, so another stroke builds on them. Text is left out, as Clip Studio Paint's tools
+/// that refer to other layers can leave out text layers, since it changes after and would stay baked into the fill.
+pub fn filling(area: Area, under: Under) -> Cleaning {
+    let (w, h) = (under.width.to_u64(), under.height.to_u64())
+    let seen: view Vec<u8> = under.page
+    let picture = pix.Grid { w, h, data: [pix.Rgb { r: seen[4 * i], g: seen[4 * i + 1], b: seen[4 * i + 2] } for i in 0..w * h] }
+    let mask = pix.Grid.filled<u8>(w, h, 0)
+    stamp(mut mask, area.rect, pix.Grid<u8> { w: area.rect.width.to_u64(), h: area.rect.height.to_u64(), data: area.mask.clone() })
+    Cleaning { picture, mask, regions: [Region { rect: area.rect, panel: .None }], areas: [area.clone()] }
 }
 /// Each block of the page and where it sits.
 priv fn placed(layers: Vec<scene.Layer>, place: Place, w: u64, h: u64, mut out: Map<scene.Id, Place>) {
@@ -146,6 +179,70 @@ pub fn Cleaning.paste(mut c: Cleaning, window: Window, model: Inpainter, drawn: 
     if model.editor() is .Some(_) { c.drawn.push((window.clone(), redrawn)) }
 }
 
+/// The ops writing the area's result: `shares` are the layers that show in it on `page` now.
+pub fn Cleaning.fill_ops(c: Cleaning, s: scene.Session, page: scene.Page, model: Inpainter, prompt: str, shares: Vec<(Option<scene.Id>, Vec<u8>)>) -> Vec<scene.Op> needs { native.C } fails { scene.Error } {
+    let ops: Vec<scene.Op> = []
+    let area: view Area = c.areas[0]
+    let made = action("c2pa.created", model.name(), if prompt.trim().is_empty() { .None } else { .Some(pair("prompt", text(prompt))) })
+    let drawn = rgba(cut(c.picture, area.rect), .None)
+    match area.onto {
+        .New => {
+            // An area is one region, so an edit model drew it in one window.
+            let (rect, pixels) = if c.drawn.len() == 1 { (c.drawn[0].0.rect, rgba(c.drawn[0].1, .None)) } else { (area.rect, drawn) }
+            laid_new(page, page.layers.len(), area.prompt, made, rect, pixels, mut ops)
+            ops.push(scene.Op.AddLayer { id: "$$limit", page: page.id.text(), parent: INPAINTED, index: 0, layer: scene.Layer.of(.Mask(scene.Mask {})) })
+            ops.push(scene.Op.WritePixels { layer: "$$limit", rect: area.rect, pixels: area.mask.clone() })
+        }
+        .Layer(id) => {
+            let block = cleaned_by(page, id)
+            if block is .None && page.layer(id) is .None { return ops }
+            let offset = if block is .Some((_, b)) { b.cleanup.offset } else { raster_offset(page, id) ?? return ops }
+            ops.push(laid(s, id, .Rgba8, offset, area.rect, area.mask, drawn)?)
+            if block is .Some((_, b)) { ops.push(laid(s, b.mask.head.id, .Gray8, b.mask.offset, area.rect, area.mask, area.mask)?) }
+            ops.push(recorded(if block is .Some((own, _)) { own } else { id }, made))
+        }
+        .Shown => {
+            for (layer, share) in shares {
+                let .Some(id) = layer else {
+                    laid_new(page, 0, "", made, area.rect, rgba(cut(c.picture, area.rect), .Some(pix.Grid<u8> { w: area.rect.width.to_u64(), h: area.rect.height.to_u64(), data: share.clone() })), mut ops)
+                    continue
+                }
+                // A locked layer keeps its pixels, and an image or a shape has none to take it.
+                let (holder, offset): (scene.Id, Option<scene.Offset>) = if cleaned_by(page, id) is .Some((own, b)) { (own, if b.cleanup.head.locked { .None } else { .Some(b.cleanup.offset) }) } else { (id, raster_offset(page, id)) }
+                if offset is .Some(at) && page.locked_at(holder) is .None {
+                    ops.push(laid(s, id, .Rgba8, at, area.rect, share, drawn)?)
+                    ops.push(recorded(holder, made))
+                }
+            }
+        }
+    }
+    ops
+}
+priv const INPAINTED: str = "$$inpainted"
+/// Adds a raster at `index` of the page holding `pixels` over `rect`.
+priv fn laid_new(page: scene.Page, index: u64, name: str, made: std.json.Value, rect: scene.Rect, pixels: Vec<u8>, mut ops: Vec<scene.Op>) {
+    let layer = scene.Layer.of(.Raster(scene.Raster {}))
+    layer.head.name = name.clone()
+    ops.push(scene.Op.AddLayer { id: INPAINTED, page: page.id.text(), parent: "", index, layer })
+    ops.push(scene.Op.WritePixels { layer: INPAINTED, rect, pixels: pixels.clone() })
+    ops.push(scene.Op.SetAttribute { layer: INPAINTED, space: "c2pa", key: "inpainting", value: made.clone() })
+}
+/// The op giving picture `id` the pixels `new` over the page's `rect`, where `mask` is set.
+priv fn laid(s: scene.Session, id: scene.Id, format: scene.PixelFormat, offset: scene.Offset, rect: scene.Rect, mask: Vec<u8>, new: Vec<u8>) -> scene.Op needs { native.C } fails { scene.Error } {
+    let own = rect.within(offset)
+    let pixels = s.pixels(id, format, own)?
+    let bytes = new.len() / mask.len()
+    for i in 0..mask.len() { if mask[i] != 0 { for k in i * bytes..(i + 1) * bytes { pixels[k] = new[k] } } }
+    scene.Op.WritePixels { layer: id.text(), rect: own, pixels }
+}
+priv fn recorded(layer: scene.Id, made: std.json.Value) -> scene.Op { scene.Op.SetAttribute { layer: layer.text(), space: "c2pa", key: "inpainting", value: made.clone() } }
+/// The block of `page` whose clean-up is `id`.
+priv fn cleaned_by(page: scene.Page, id: scene.Id) -> Option<(scene.Id, scene.Block)> {
+    for b in page.blocks() { if b.1.cleanup.head.id == id { return .Some(b.clone()) } }
+    .None
+}
+priv fn raster_offset(page: scene.Page, id: scene.Id) -> Option<scene.Offset> { if page.layer(id) is .Some(l) && l.content is .Raster(r) { .Some(r.offset) } else { .None } }
+
 /// The ops replacing each block's clean-up and recording what made it. A block detected again since holds another clean-up,
 /// and is left.
 pub fn Cleaning.ops(c: Cleaning, page: scene.Page, model: Inpainter, prompt: str) -> Vec<scene.Op> {
@@ -160,7 +257,7 @@ pub fn Cleaning.ops(c: Cleaning, page: scene.Page, model: Inpainter, prompt: str
         // A clean-up moved on its own sits at its offset on the page.
         ops.push(scene.Op.WritePixels { layer, rect: scene.Rect { x: rect.x - own.part.offset.x, y: rect.y - own.part.offset.y, width: rect.width, height: rect.height }, pixels })
         let record = if own.fill is .Some(fill) { action("c2pa.created", "Koharu", .Some(pair("fill", text(if fill == .Color { "color" } else { "smooth" })))) } else { made.clone() }
-        ops.push(scene.Op.SetAttribute { layer: own.block.text(), space: "c2pa", key: "inpainting", value: record })
+        ops.push(recorded(own.block, record))
     }
     ops
 }

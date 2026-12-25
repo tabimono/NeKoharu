@@ -3788,6 +3788,7 @@ fn bound_key_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> Option<(u64, u3
 
 /// `key`'s own binding, or the one of the shortcut it's named by.
 fn shortcut_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods, shortcut: u32) -> Option<(u64, u32)> {
+    if ui.engine.field_keeps(w, key, mods, shortcut) { return bound_owned_key_slot(w, key, mods) }
     if bound_key_slot(w, key, mods) is .Some(slot) { return .Some(slot) }
     if shortcut == 0u32 { .None } else { bound_key_slot(w, .Shortcut { ch: shortcut }, mods) }
 }

@@ -418,6 +418,15 @@ fn focused_single_field<Msg>(w: ui.Scene<Msg>) -> Option<FieldBinding> {
     if f.kind is .SingleLine && !f.read_only { .Some(f) } else { .None }
 }
 
+/// Whether the focused field types or edits with the key, which a shortcut of what's around it then doesn't take.
+pub fn field_keeps<Msg>(w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods, shortcut: u32) -> bool {
+    if focused_single_field(w) is .None { return false }
+    match key {
+        .Delete | .Backspace | .Left | .Right | .Home | .End | .Space => true
+        _ => shortcut != 0 && (!mods.cmd && !mods.opt || mods.cmd && !mods.opt && (shortcut == 'a' || shortcut == 'c' || shortcut == 'x' || shortcut == 'v' || shortcut == 'z' || shortcut == 'y'))
+    }
+}
+
 @budget(max_heap_allocs: 0)
 fn input_selection<Msg>(w: ui.Scene<Msg>, field: ui.Id, f: FieldBinding) -> ui.FieldSelection {
     match w.eph.selection {

@@ -33,7 +33,7 @@ fn typing_takes(key: ui.KeyIn, m: ui.Mods) -> bool {
     }
 }
 
-fn State.on_canvas(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
+fn State.on_canvas(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
     if s.open.len() == 0 { return }
     s.busy = std.sys.Clock.now()
     let with = s.chosen.canvas
@@ -48,7 +48,7 @@ fn State.on_canvas(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) needs { nat
             let .Some(id) = s.open[0].page else { return }
             let .Some(on) = s.open[0].session.project.page(id) else { return }
             let made = s.open[0].canvas.down(mut s.renderer[0], s.chosen.canvas, on, at, hand || s.space)?
-            s.carry(made, mut c)?
+            s.carry(lanes, made, mut c)?
         }
         .Move { x, y, keys } => {
             if s.renderer.len() == 0 { return }
@@ -66,7 +66,7 @@ fn State.on_canvas(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) needs { nat
                 fail e
             } }
             s.open[0].canvas = move own
-            s.carry(made, mut c)?
+            s.carry(lanes, made, mut c)?
         }
         .Cancel => s.open[0].canvas.cancel()
         .Held(keys) => if s.renderer.len() > 0 { s.open[0].canvas.held(s.renderer[0], with, keys) }
@@ -74,7 +74,7 @@ fn State.on_canvas(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) needs { nat
         .Wheel { x, y, dx, dy, keys } => {
             let k = SCROLL / NOTCH
             let made = s.open[0].canvas.wheel(with, s.open[0].canvas.sample(x, y, keys, 1), (dx * k).to_f64(), (dy * k).to_f64())
-            s.carry(made, mut c)?
+            s.carry(lanes, made, mut c)?
         }
         .Key { key, keys } => {
             if s.open[0].canvas.typing.len() > 0 { return s.typed(key, keys, mut c)? }
@@ -82,10 +82,10 @@ fn State.on_canvas(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) needs { nat
             match key {
                 .Space => s.space = true
                 .Escape => if with.tool is .Rotate { s.open[0].canvas.view.turn = 0.0 } else { s.open[0].canvas.selection.clear() }
-                .Left => s.nudge(0.0 - step, 0.0, mut c)?
-                .Right => s.nudge(step, 0.0, mut c)?
-                .Up => s.nudge(0.0, 0.0 - step, mut c)?
-                .Down => s.nudge(0.0, step, mut c)?
+                .Left => s.nudge(lanes, 0.0 - step, 0.0, mut c)?
+                .Right => s.nudge(lanes, step, 0.0, mut c)?
+                .Up => s.nudge(lanes, 0.0, 0.0 - step, mut c)?
+                .Down => s.nudge(lanes, 0.0, step, mut c)?
                 _ => ()
             }
         }
@@ -130,7 +130,7 @@ priv fn State.letters_at(mut s: State, at: canvas.Sample, mut c: ui.Cmds<Msg>) -
 }
 
 /// Does what the canvas asks.
-priv fn State.carry(mut s: State, move asked: Vec<canvas.Effect>, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { scene.Error } {
+priv fn State.carry(mut s: State, lanes: work.Lanes, move asked: Vec<canvas.Effect>, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
     for effect in asked {
         match effect.clone() {
             .Edit { label, ops, selects } => {
@@ -143,13 +143,13 @@ priv fn State.carry(mut s: State, move asked: Vec<canvas.Effect>, mut c: ui.Cmds
             .Color(color) => s.picked(color)
             .Notice(notice) => s.notify(notice, mut c)
             .Tool(tool) => s.chosen.canvas.tool = tool
-            _ => ()
+            .Inpaint { layer, rect, mask } => if s.open[0].page is .Some(id) { s.start(lanes, .Area { page: id, area: pipeline.Area.of(rect, mask, "", if layer is .Some(on) { .Layer(on) } else { .Shown }) }, [.Inpaint])? }
         }
     }
 }
 
-priv fn State.nudge(mut s: State, x: f64, y: f64, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { scene.Error } {
-    if s.chosen.canvas.tool is .Select && !s.open[0].canvas.busy() { s.carry(s.open[0].canvas.nudge(x, y), mut c)? }
+priv fn State.nudge(mut s: State, lanes: work.Lanes, x: f64, y: f64, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed } {
+    if s.chosen.canvas.tool is .Select && !s.open[0].canvas.busy() { s.carry(lanes, s.open[0].canvas.nudge(x, y), mut c)? }
 }
 
 priv fn State.meta(s: State) -> scene.Meta { s.open[0].session.project.meta.clone() }
