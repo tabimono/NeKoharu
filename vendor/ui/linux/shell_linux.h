@@ -189,6 +189,7 @@ typedef struct LinuxShell {
     bool                  configured;
     int32_t               pending_w, pending_h;
     bool                  pending_full;
+    bool                  pending_max, acked_max;
     bool                  acked_full; // the last acked configure was fullscreen
     double                ptr_x, ptr_y;
     bool                  axis_fine;
@@ -330,6 +331,7 @@ UI_LINUX_INTERNAL void     wayland_drop_frame(LinuxShell *s);
 UI_LINUX_INTERNAL bool     wayland_frame_ready(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
+UI_LINUX_INTERNAL uint64_t wayland_act(LinuxShell *s, uint32_t what);
 UI_LINUX_INTERNAL void     wayland_set_title(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind);
 UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMetrics *out);
@@ -349,6 +351,7 @@ UI_LINUX_INTERNAL void     x11_wait(LinuxShell *s, uint64_t host, int timeout);
 UI_LINUX_INTERNAL void     x11_set_visible(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level);
 UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
+UI_LINUX_INTERNAL uint64_t x11_act(LinuxShell *s, uint32_t what);
 UI_LINUX_INTERNAL void     x11_set_title(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDisplayMetrics *out);
 

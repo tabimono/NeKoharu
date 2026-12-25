@@ -8,8 +8,12 @@
 #include <webgpu/wgpu.h>
 
 /* `ui`'s, in a program with a window. */
+#ifdef _WIN32
+[[gnu::weak]] uint64_t blood_ui_upload_external_pixels(uint64_t host, uint64_t slot, const uint8_t *pixels, uint64_t len, uint64_t w, uint64_t h, uint64_t row, uint64_t order);
+#else
 [[gnu::weak]] uint64_t blood_linux_device(uint64_t host);
 [[gnu::weak]] uint64_t blood_linux_bind_external(uint64_t host, uint64_t slot, uint64_t texture);
+#endif
 
 /* A command as `page` writes it, which is also what the shader reads. PUSH starts a layer, clear or, with `mix` 1, over a
    copy of what's under it; POP composites it by `compose`, or by `mix` when that isn't normal. BAR fills `inner`, its edges
@@ -131,12 +135,17 @@ void kh_gpu_close(int64_t handle) {
   free(g);
 }
 
-/* A GPU to draw on: the device of the window `host`, or one of its own for 0; 0 when there's none. */
+/* A GPU to draw on: the device of the window `host` where it can be shared, or one of its own; 0 when there's none. */
 int64_t kh_gpu_open(uint64_t host) {
   gpu *g = calloc(1, sizeof *g);
   if (!g) abort();
+#ifdef _WIN32
+  /* The window draws with Direct3D itself, which wgpu can't join. */
+  own_device(g);
+#else
   if (host) g->device = (WGPUDevice)(uintptr_t)blood_linux_device(host);
   else own_device(g);
+#endif
   if (!g->device) return kh_gpu_close((int64_t)(intptr_t)g), 0;
   g->queue = wgpuDeviceGetQueue(g->device);
   WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
@@ -322,21 +331,13 @@ uint32_t kh_gpu_draw(int64_t handle, uint32_t slot, uint32_t w, uint32_t h, cons
   free(spread);
   return sound && !depth;
 }
-/* Shows the output `slot` as the window's external image `external`. */
-uint64_t kh_gpu_show(int64_t handle, uint32_t slot, uint64_t host, uint64_t external) {
-  return blood_linux_bind_external(host, external, (uint64_t)(uintptr_t)((gpu *)(intptr_t)handle)->slots[slot].texture);
-}
-
 static void on_mapped(WGPUMapAsyncStatus status, WGPUStringView message, void *out, void *done) {
   (void)message;
   *(bool *)out = status == WGPUMapAsyncStatus_Success;
   *(bool *)done = true;
 }
-/* The output `slot`'s pixels, in rows. */
-int64_t kh_gpu_read(int64_t handle, uint32_t slot) {
-  gpu *g = (gpu *)(intptr_t)handle;
-  image *i = &g->slots[slot];
-  uint32_t row = (i->w * 4 + 255) / 256 * 256;
+/* A mapped buffer of the image's pixels, in rows of `row` bytes; null when the GPU gives none. */
+static WGPUBuffer pixels_of(gpu *g, const image *i, uint32_t row) {
   WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
   d.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, d.size = (uint64_t)row * i->h;
   WGPUBuffer buffer = wgpuDeviceCreateBuffer(g->device, &d);
@@ -355,12 +356,39 @@ int64_t kh_gpu_read(int64_t handle, uint32_t slot) {
   info.callback = on_mapped, info.userdata1 = &mapped, info.userdata2 = &done;
   wgpuBufferMapAsync(buffer, WGPUMapMode_Read, 0, d.size, info);
   while (!done) wgpuDevicePoll(g->device, true, nullptr);
-  kh_result *r = kh_result_new();
-  if (mapped) {
-    const uint8_t *data = wgpuBufferGetConstMappedRange(buffer, 0, d.size);
-    for (uint32_t y = 0; y < i->h; y++) kh_put(r, data + (size_t)y * row, (size_t)i->w * 4);
-    wgpuBufferUnmap(buffer);
-  }
+  if (mapped) return buffer;
   wgpuBufferRelease(buffer);
-  return mapped ? kh_done(r) : kh_fail(r, -1, "the GPU gave no pixels back");
+  return nullptr;
+}
+static uint32_t row_of(const image *i) { return (i->w * 4 + 255) / 256 * 256; }
+
+/* The output `slot`'s pixels, in rows. */
+int64_t kh_gpu_read(int64_t handle, uint32_t slot) {
+  gpu *g = (gpu *)(intptr_t)handle;
+  image *i = &g->slots[slot];
+  uint32_t row = row_of(i);
+  WGPUBuffer buffer = pixels_of(g, i, row);
+  kh_result *r = kh_result_new();
+  if (!buffer) return kh_fail(r, -1, "the GPU gave no pixels back");
+  const uint8_t *data = wgpuBufferGetConstMappedRange(buffer, 0, (size_t)row * i->h);
+  for (uint32_t y = 0; y < i->h; y++) kh_put(r, data + (size_t)y * row, (size_t)i->w * 4);
+  wgpuBufferRelease(buffer);
+  return kh_done(r);
+}
+
+/* Shows the output `slot` as the window's external image `external`. */
+uint64_t kh_gpu_show(int64_t handle, uint32_t slot, uint64_t host, uint64_t external) {
+  gpu *g = (gpu *)(intptr_t)handle;
+  image *i = &g->slots[slot];
+#ifdef _WIN32
+  uint32_t row = row_of(i);
+  WGPUBuffer buffer = pixels_of(g, i, row);
+  if (!buffer) return 0;
+  uint64_t len = (uint64_t)row * i->h;
+  uint64_t shown = blood_ui_upload_external_pixels(host, external, wgpuBufferGetConstMappedRange(buffer, 0, len), len, i->w, i->h, row, 0);
+  wgpuBufferRelease(buffer);
+  return shown;
+#else
+  return blood_linux_bind_external(host, external, (uint64_t)(uintptr_t)i->texture);
+#endif
 }

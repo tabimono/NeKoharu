@@ -372,25 +372,29 @@ int64_t kh_torch_parts(name op, int64_t a, int64_t n, int64_t dim) {
   int32_t (*f)(tensor, int64_t, int64_t, tensor **, int64_t *) = run.failed ? NULL : operator_of(op);
   tensor *all = NULL;
   int64_t count = 0;
-  return several(f ? f(T(a), n, dim, &all, &count) : 0, all, count);
+  int32_t code = f ? f(T(a), n, dim, &all, &count) : 0;
+  return several(code, all, count);
 }
 int64_t kh_torch_unbind(int64_t a, int64_t dim) {
   int32_t (*f)(tensor, int64_t, tensor **, int64_t *) = run.failed ? NULL : operator_of("unbind_int");
   tensor *all = NULL;
   int64_t count = 0;
-  return several(f ? f(T(a), dim, &all, &count) : 0, all, count);
+  int32_t code = f ? f(T(a), dim, &all, &count) : 0;
+  return several(code, all, count);
 }
 int64_t kh_torch_split(int64_t a, const int64_t *sizes, size_t n, int64_t dim) {
   int32_t (*f)(tensor, const int64_t *, int64_t, int64_t, tensor **, int64_t *) = run.failed ? NULL : operator_of("split_with_sizes");
   tensor *all = NULL;
   int64_t count = 0;
-  return several(f ? f(T(a), sizes, (int64_t)n, dim, &all, &count) : 0, all, count);
+  int32_t code = f ? f(T(a), sizes, (int64_t)n, dim, &all, &count) : 0;
+  return several(code, all, count);
 }
 int64_t kh_torch_meshgrid(int64_t a, int64_t b) {
   int32_t (*f)(const tensor *, int64_t, const char *, tensor **, int64_t *) = run.failed ? NULL : operator_of("meshgrid_indexing");
   tensor both[] = {T(a), T(b)}, *all = NULL;
   int64_t count = 0;
-  return several(f ? f(both, 2, "ij", &all, &count) : 0, all, count);
+  int32_t code = f ? f(both, 2, "ij", &all, &count) : 0;
+  return several(code, all, count);
 }
 /* The values, then their indices. */
 static int64_t pair(int32_t code, tensor values, tensor indices) {

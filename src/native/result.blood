@@ -97,6 +97,7 @@ pub shareable extern service C {
     fn scheme_now(bus: i64) -> i32 = "kh_scheme_now";
     fn scheme_next(bus: i64, ms: i32) -> i32 = "kh_scheme_next";
     fn scheme_close(bus: i64) -> () = "kh_scheme_close";
+    fn language() -> i64 = "kh_language";
     fn awake() -> i32 = "kh_awake";
     fn awake_end(held: i32) -> () = "kh_awake_end";
     fn browse(url: [u8]) -> () = "kh_browse";

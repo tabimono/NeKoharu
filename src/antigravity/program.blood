@@ -9,12 +9,20 @@ pub fn Place.new(store: str) -> Place needs { std.sys.Env } { Place { store: sto
 @derive(Eq, Show) pub struct Refused { pub message: str }
 
 fn Place.set(p: Place, name: str) -> str {
-    for (own, value) in p.env { if own == name { return value.clone() } }
+    // Windows minds no case in them.
+    for (own, value) in p.env { if own == name || runtime.windows() && own.lower() == name.lower() { return value.clone() } }
     ""
 }
 
 /// The user's own program: on the `PATH`, or where its installer puts it, which an app the desktop started may not have there.
 priv fn Place.own(p: Place) -> Option<str> needs { std.sys.Fs } {
+    if runtime.windows() {
+        for folder in "${p.set("PATH")};${p.set("LOCALAPPDATA")}/agy/bin".split(";") {
+            let path = "$folder/agy.exe"
+            if folder != "" && (try std.sys.Fs.stat(path)) is .Ok(s) && s.kind is .File { return .Some(path) }
+        }
+        return .None
+    }
     for folder in "${p.set("PATH")}:${p.set("HOME")}/.local/bin".split(":") {
         let path = "$folder/agy"
         if folder != "" && (try std.sys.Fs.stat(path)) is .Ok(s) && s.kind is .File && s.mode & 0o111 != 0 { return .Some(path) }

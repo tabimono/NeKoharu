@@ -180,9 +180,22 @@ int64_t kh_text_language(const uint8_t *s, size_t n) {
   return kh_done(r);
 }
 
+/* The language the desktop is in. */
+int64_t kh_language(void) {
+  kh_result *r = kh_result_new();
+  kh_put_text(r, uloc_getDefault(), strlen(uloc_getDefault()));
+  return kh_done(r);
+}
+
 static FcConfig *config(void) {
   static thread_local FcConfig *loaded;
+#ifdef _WIN32
+  /* The fonts of the computer and those of the user; there's no file of settings. */
+  static const FcChar8 own[] = "<fontconfig><dir>WINDOWSFONTDIR</dir><dir>WINDOWSUSERFONTDIR</dir><cachedir>LOCAL_APPDATA_FONTCONFIG_CACHE</cachedir></fontconfig>";
+  if (!loaded && (loaded = FcConfigCreate()) && !(FcConfigParseAndLoadFromMemory(loaded, own, true) && FcConfigBuildFonts(loaded))) { FcConfigDestroy(loaded); loaded = nullptr; }
+#else
   if (!loaded) loaded = FcInitLoadConfigAndFonts();
+#endif
   return loaded;
 }
 static void put_family(kh_result *r, FcPattern *p) {
@@ -244,6 +257,7 @@ int64_t kh_fonts_sorted(const uint8_t *s, size_t n, uint8_t trim) {
   free(name);
   return kh_done(r);
 }
+#ifndef _WIN32 /* There it's `win/fonts.c`'s. */
 /* The family the system sets the characters of `sample` in, in the language `lang`; either may be empty. */
 int64_t kh_fonts_fallback(const uint8_t *lang, size_t ln, const uint8_t *sample, size_t sn) {
   kh_result *r = kh_result_new();
@@ -275,6 +289,7 @@ int64_t kh_fonts_fallback(const uint8_t *lang, size_t ln, const uint8_t *sample,
   FcPatternDestroy(asked);
   return kh_done(r);
 }
+#endif
 
 static int16_t i16(const uint8_t *d) { return (int16_t)(d[0] << 8 | d[1]); }
 static void free_face(void *face) { hb_face_destroy(face); }

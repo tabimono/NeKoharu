@@ -77,6 +77,12 @@ priv fn named(number: str, name: Option<str>, extension: str, mut taken: Set<str
         }
         if stem.trim_matches(".").len() == 0 { stem = "" }
     }
+    if std.os.target() is .Windows {
+        while stem.ends_with(".") || stem.ends_with(" ") { stem = stem[..stem.len() - 1].clone() }
+        let device = stem.split(".")[0].lower()
+        let numbered = device.len() == 4 && (device.starts_with("com") || device.starts_with("lpt")) && device.byte(3) >= 48 && device.byte(3) <= 57
+        if numbered || device == "con" || device == "prn" || device == "aux" || device == "nul" { stem = "" }
+    }
     if stem.len() == 0 { stem = number.clone() }
     // A name holds 255 bytes, some of them the extension's and what tells it from another's.
     let most = 247 - extension.len()

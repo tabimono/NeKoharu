@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# The Windows build, made on Linux: out/windows/Koharu, the program with its libraries, and out/Koharu-setup.exe.
+# Usage: scripts/windows
+#        scripts/windows --in COMMAND...    runs a command in that image
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export KOHARU_IMAGE=localhost/koharu-windows:1
+version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"/\1/p' src/pipeline/stages.blood)
+if [ "${1:-}" = --packing ]; then
+  dir=out/windows/Koharu bin=/opt/win/bin
+  rm -rf "$dir" && mkdir "$dir" # What was packed here before.
+  cp out/windows/koharu.exe LICENSE-MIT LICENSE-APACHE "$dir"
+  # A package may give the linker no resources, so they go in after it.
+  llvm-rc-19 -C 65001 -I /opt/xwin/sdk/include/um -I /opt/xwin/sdk/include/shared -D "VERSION=\"$version\"" -D "NUMBERS=${version//./,},0" -FO "$dir/res" ci/windows/koharu.rc
+  lld-link-19 -dll -noentry -machine:x64 -manifest:no -out:"$dir/res.dll" "$dir/res"
+  python3 ci/windows/dress.py "$dir/koharu.exe" "$dir/res.dll"
+  rm "$dir"/res*
+  # Everything it loads that isn't Windows' own, and what that loads; Windows 10 has the C runtime but not C++'s.
+  # The models' libraries come later, and are C++ too.
+  cp "$bin"/{vcruntime140,msvcp140,concrt140}*.dll "$dir"
+  todo=("$dir"/*.exe "$dir"/*.dll)
+  while [ ${#todo[@]} -gt 0 ]; do
+    file=${todo[0]} todo=("${todo[@]:1}")
+    for name in $(llvm-readobj-19 --coff-imports "$file" | sed -n 's/^  Name: //p'); do
+      case ${name,,} in api-ms-* | ucrtbase.dll | bcryptprimitives.dll) continue ;; esac
+      found=$(find "$bin" -maxdepth 1 -iname "$name")
+      if [ -z "$found" ]; then
+        [ -n "$(find /opt/xwin/sdk/lib/um/x86_64 -iname "${name%.*}.lib" -print -quit)" ] || { echo "$file needs $name" >&2; exit 1; }
+        continue
+      fi
+      [ ! -e "$dir/$(basename "$found")" ] || continue
+      cp "$found" "$dir/" && todo+=("$dir/$(basename "$found")")
+    done
+  done
+  chmod 644 "$dir"/*
+  exec makensis -V2 -DVERSION="$version" -DNUMBERS="$version.0" ci/windows/koharu.nsi
+fi
+podman image exists "$KOHARU_IMAGE" || { env -u KOHARU_IMAGE scripts/blood --in true; podman build --platform linux/amd64 -t "$KOHARU_IMAGE" -f ci/windows/Dockerfile ci >&2; }
+if [ "${1:-}" = --in ]; then exec scripts/blood "$@"; fi
+mkdir -p out/windows
+scripts/blood build app.main --target windows-x64 -o out/windows/koharu.exe
+scripts/blood --in scripts/windows --packing

@@ -56,7 +56,8 @@ int64_t kh_sd_open(const char *path, const char *device) {
   if (!all) abort();
   at.sd_list_devices(all, n);
   bool found = false;
-  for (char *rest = all, *line; (line = strsep(&rest, "\n"));) found |= !strcmp(strsep(&line, "\t"), device);
+  /* A line each: its name, a tab, and what it is. */
+  for (char *line = strtok(all, "\n"); line; line = strtok(nullptr, "\n")) line[strcspn(line, "\t")] = 0, found |= !strcmp(line, device);
   free(all);
   return found ? 0 : failed("GPU is not available", NULL);
 }

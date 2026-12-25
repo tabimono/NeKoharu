@@ -1097,6 +1097,10 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
     s->net_full = intern(s->xcb, "_NET_WM_STATE_FULLSCREEN");
     s->net_above = intern(s->xcb, "_NET_WM_STATE_ABOVE");
     s->net_workarea = intern(s->xcb, "_NET_WORKAREA");
+    // The window draws its own frame.
+    xcb_atom_t motif = intern(s->xcb, "_MOTIF_WM_HINTS");
+    const uint32_t bare[5] = { 2u, 0u, 0u, 0u, 0u };
+    if (motif != XCB_ATOM_NONE) xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, motif, motif, 32, 5, bare);
     X11ClipState *cs = x11_clip_acquire(s);
     if (cs) {
         cs->atom_clipboard = intern(s->xcb, "CLIPBOARD");
@@ -1570,6 +1574,40 @@ UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s) {
     xcb_flush(s->xcb);
     s->fullscreen = !s->fullscreen;
     return 1;
+}
+
+static void x11_ask(LinuxShell *s, xcb_atom_t type, const uint32_t data[5]) {
+    xcb_client_message_event_t cm = { .response_type = XCB_CLIENT_MESSAGE, .format = 32, .window = s->xwin, .type = type };
+    memcpy(cm.data.data32, data, sizeof(cm.data.data32));
+    xcb_send_event(s->xcb, 0, s->xroot, XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY, (const char *)&cm);
+}
+
+UI_LINUX_INTERNAL uint64_t x11_act(LinuxShell *s, uint32_t what) {
+    if (!s->xcb) return 0u;
+    xcb_atom_t wide = intern(s->xcb, "_NET_WM_STATE_MAXIMIZED_HORZ"), high = intern(s->xcb, "_NET_WM_STATE_MAXIMIZED_VERT");
+    if (what == UI_ACT_MAXIMIZED) {
+        xcb_get_property_reply_t *r = xcb_get_property_reply(s->xcb, xcb_get_property(s->xcb, 0, s->xwin, s->net_state, XCB_ATOM_ATOM, 0, 32), NULL);
+        uint32_t held = 0u;
+        const xcb_atom_t *at = r ? xcb_get_property_value(r) : NULL;
+        for (int i = 0, n = r ? xcb_get_property_value_length(r) / 4 : 0; i < n; i++) held |= at[i] == wide ? 1u : at[i] == high ? 2u : 0u;
+        free(r);
+        return held == 3u;
+    }
+    if (what == UI_ACT_MINIMIZE) x11_ask(s, intern(s->xcb, "WM_CHANGE_STATE"), (uint32_t[5]){ 3u });
+    else if (what == UI_ACT_MAXIMIZE) x11_ask(s, s->net_state, (uint32_t[5]){ 2u, wide, high, 1u });
+    else if (what == UI_ACT_RAISE) x11_ask(s, intern(s->xcb, "_NET_ACTIVE_WINDOW"), (uint32_t[5]){ 2u });
+    else {
+        // _NET_WM_MOVERESIZE counts the edges clockwise from the top left one, and 8 is a move.
+        xcb_query_pointer_reply_t *at = xcb_query_pointer_reply(s->xcb, xcb_query_pointer(s->xcb, s->xroot), NULL);
+        if (!at) return 0u;
+        xcb_ungrab_pointer(s->xcb, XCB_CURRENT_TIME);
+        uint32_t way = what == UI_ACT_MOVE ? 8u : (what - UI_ACT_RESIZE + 1u) % 8u;
+        x11_ask(s, intern(s->xcb, "_NET_WM_MOVERESIZE"), (uint32_t[5]){ (uint32_t)at->root_x, (uint32_t)at->root_y, way, 1u, 1u });
+        free(at);
+        push_point(s, EV_UP, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
+    }
+    xcb_flush(s->xcb);
+    return 1u;
 }
 
 UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDisplayMetrics *out) {

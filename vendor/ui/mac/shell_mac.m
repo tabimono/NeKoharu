@@ -3498,6 +3498,11 @@ uint64_t blood_ui_present_frame(
     return mus;
 }
 
+// The system draws the frame here.
+uint64_t blood_ui_window_act(uint64_t host, uint32_t what) { (void)host; (void)what; return 0; }
+// Images and files aren't taken from other programs here yet.
+uint64_t blood_ui_taken(uint64_t host, uint32_t what, uint8_t *out, uint64_t cap) { (void)host; (void)what; (void)out; (void)cap; return 0; }
+
 uint64_t blood_ui_toggle_fullscreen(uint64_t host) {
     BORROW_SHELL(s, host);
     if (!s || s->headless || !s->window || s->is_panel) return 0;

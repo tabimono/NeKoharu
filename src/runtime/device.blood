@@ -17,16 +17,16 @@ pub const NO_GPU: i32 = 2
 /// Loads libtorch for the life of the process, downloading it first.
 pub fn Store.torch(mut s: Store, tell: Transfer -> bool) needs { native.Torch, native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
     // Its own libraries in load order, its OpenMP runtime first.
-    let names: Vec<str> = ["libgomp.so.1", "libc10.so", "libtorch_global_deps.so", "libtorch_cpu.so", "libtorch.so"]
+    let names: Vec<str> = [if windows() { "libiomp5md.dll" } else { "libgomp.so.1" }, library("c10"), library("torch_global_deps"), library("torch_cpu"), library("torch")]
     let at = s.release(LIBTORCH, "cpu", names, tell)?
-    let shim = s.release(SHIM, "cpu", ["libkoharu-torch.so"], tell)?
-    native.torch_open([("$at/$name", false) for name in names], "$shim/libkoharu-torch.so", "$at/libtorch_cpu.so", false)?
+    let shim = s.release(SHIM, "cpu", [library("koharu-torch")], tell)?
+    native.torch_open([("$at/$name", false) for name in names], "$shim/${library("koharu-torch")}", "$at/${library("torch_cpu")}", false)?
 }
 
 /// Loads llama.cpp for the life of the process, downloading it first, and finds the GPU it runs on.
 pub fn Store.llama(mut s: Store, tell: Transfer -> bool) -> Device needs { native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
-    let at = s.release(LLAMA, "vulkan", ["libllama.so", "libllama-common.so", "libmtmd.so"], tell)?
-    native.llama_open("$at/libllama.so", "$at/libllama-common.so", "$at/libmtmd.so")?
+    let at = s.release(LLAMA, "vulkan", [library("llama"), library("llama-common"), library("mtmd")], tell)?
+    native.llama_open("$at/${library("llama")}", "$at/${library("llama-common")}", "$at/${library("mtmd")}")?
     // A Vulkan loader on disk without a Vulkan device doesn't count.
     let index: i32 = 0
     for d in native.ggml_devices()? {
@@ -38,5 +38,5 @@ pub fn Store.llama(mut s: Store, tell: Transfer -> bool) -> Device needs { nativ
 
 /// Loads stable-diffusion.cpp for the life of the process, downloading it first.
 pub fn Store.diffusion(mut s: Store, tell: Transfer -> bool) needs { native.Sd, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
-    native.diffusion_open("${s.release(DIFFUSION, "vulkan", ["libstable-diffusion.so"], tell)?}/libstable-diffusion.so", GPU)?
+    native.diffusion_open("${s.release(DIFFUSION, "vulkan", [library("stable-diffusion")], tell)?}/${library("stable-diffusion")}", GPU)?
 }

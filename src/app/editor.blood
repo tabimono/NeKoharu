@@ -82,8 +82,9 @@ fn State.title_bar(s: State, mut v: ui.View<Msg>) {
                 pressable(mut v, key, s.words.t(key), .Hug, 24.0, style, ink(mut v, t.muted, medium(11.0)), .Menu(if on { .None } else { .Some(menu) }))
             }
         }
+        v.row("window", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => s.window_buttons(mut v) }
         if s.settings_at is .None && s.open.len() > 0 {
-            v.row("modes", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { right: 8.0 } }) { mut v =>
+            v.row("modes", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { right: 8.0 + 3.0 * WINDOW_BUTTON } }) { mut v =>
                 v.row("mode", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(t.canvas), border_w: 1.0, border: .Some(t.input), radius: 6.0 }) }) { mut v =>
                     for (key, i, read) in [("reader.read", Icon.BookOpen, true), ("reader.edit", Icon.PenLine, false)] {
                         let picked = read == s.reading.on
@@ -101,6 +102,7 @@ fn State.title_bar(s: State, mut v: ui.View<Msg>) {
         }
         v.col("line", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => rule(mut v, t, "rule", false) }
     }
+    v.on_input { move e => if e.kind is .Down { button: .Left, clicks, .. } { .Send(.Framing(if clicks == 2 { .Maximize } else { .Move })) } else { .Pass } }
 }
 
 const MENUS: [(Menu, str); 4] = [(.File, "menu.file"), (.Edit, "menu.edit"), (.View, "menu.view"), (.Help, "menu.help")]

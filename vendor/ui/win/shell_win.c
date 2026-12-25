@@ -27,6 +27,8 @@
 #include <objbase.h>
 #include <dwmapi.h>
 #include <imm.h>
+#include <shellapi.h>
+#include <wincodec.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -199,6 +201,7 @@ static BOOL CALLBACK win_global_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = blood_win_wndproc;
     wc.hInstance = GetModuleHandleW(NULL);
+    wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));
     wc.hCursor = NULL; // Managed per-window in WM_SETCURSOR
     wc.hbrBackground = NULL; // Avoid white GDI flash before first D3D12 frame
     wc.lpszClassName = L"BloodUiWindowClass";
@@ -300,6 +303,9 @@ typedef struct WinShell {
     bool              hidden_cursor;
     uint32_t          last_mods;
     uint16_t          pending_high_surrogate;
+    // For `blood_ui_taken`: the addresses of the files dropped last, and what the last call without room found.
+    uint8_t          *dropped, *taken;
+    size_t            dropped_len, taken_len;
     char              title[256];
 
     // DirectComposition & D3D12
@@ -616,6 +622,25 @@ int32_t ui_win_vk_to_key(uint32_t vk) {
     }
 }
 
+// The key as a shortcut names it: a letter by the one it types, or its key's on a US layout where that types no Latin one, and
+// any other key by what a US layout types there without Shift. 0 for the rest, a keypad's among them.
+static int32_t shortcut_key(uint32_t vk, LPARAM lp) {
+    static const char us[] = "\0\0\0" "1234567890-=" "\0\0" "qwertyuiop[]" "\0\0" "asdfghjkl;'`" "\0" "\\zxcvbnm,./";
+    uint32_t scan = (uint32_t)(lp >> 16) & 0x1FFu;
+    if (vk == 0u) vk = MapVirtualKeyW(scan, MAPVK_VSC_TO_VK_EX);
+    if (vk >= 'A' && vk <= 'Z') return (int32_t)vk + 32;
+    if (scan == 0u || scan >= sizeof(us) - 2u) return 0;
+    int32_t own = us[scan + 1u];
+    return own >= 'a' && own <= 'z' ? 0 : own;
+}
+
+// The character a key types without Shift, a letter in lower case; 0 for none.
+static uint32_t key_char(uint32_t vk) {
+    uint32_t ch = MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR) & 0xFFFFu;
+    if (ch >= 'A' && ch <= 'Z') ch += 32u;
+    return ch >= 32u && ch < 0xF700u ? ch : 0u;
+}
+
 uint32_t ui_win_decode_wm_char(uint16_t *pending_high, uint32_t wparam) {
     if (!pending_high) return 0u;
     if (wparam <= 0xFFFFu) {
@@ -739,6 +764,137 @@ uint64_t ui_win_clipboard_get_utf8(uint64_t host, uint8_t *out, uint64_t out_cap
     }
     CloseClipboard();
     return result;
+}
+
+// The files' addresses, a line each: `file:///C:/a b.png`, with only `%` escaped.
+static void keep_dropped(WinShell *s, HDROP drop) {
+    UINT count = DragQueryFileW(drop, 0xFFFFFFFFu, NULL, 0u);
+    uint8_t *all = NULL;
+    size_t len = 0u;
+    for (UINT i = 0u; i < count; i++) {
+        UINT n = DragQueryFileW(drop, i, NULL, 0u);
+        wchar_t *wide = malloc(((size_t)n + 1u) * sizeof(wchar_t));
+        if (!wide || !DragQueryFileW(drop, i, wide, n + 1u)) { free(wide); continue; }
+        // A scalar takes three bytes a unit at most, and an escape makes three of one.
+        uint8_t *grown = realloc(all, len + (size_t)n * 3u + 16u);
+        char *path = malloc((size_t)n * 3u + 1u);
+        int got = grown && path ? WideCharToMultiByte(CP_UTF8, 0u, wide, (int)n, path, (int)n * 3, NULL, NULL) : 0;
+        if (grown) all = grown;
+        if (got > 0) {
+            memcpy(all + len, "file:///", 8u);
+            len += 8u;
+            for (int k = 0; k < got; k++) {
+                if (path[k] == '%') { memcpy(all + len, "%25", 3u); len += 3u; }
+                else all[len++] = path[k] == '\\' ? '/' : (uint8_t)path[k];
+            }
+            all[len++] = '\n';
+        }
+        free(path);
+        free(wide);
+    }
+    DragFinish(drop);
+    free(s->dropped);
+    s->dropped = all;
+    s->dropped_len = len;
+}
+
+static bool global_copy(HANDLE from, size_t before, uint8_t **out, size_t *len) {
+    size_t n = from ? (size_t)GlobalSize(from) : 0u;
+    const void *at = n ? GlobalLock(from) : NULL;
+    if (!at) return false;
+    *out = malloc(before + n);
+    if (*out) { memcpy(*out + before, at, n); *len = before + n; }
+    GlobalUnlock(from);
+    return *out != NULL;
+}
+
+// A BMP file as PNG.
+static bool bmp_to_png(uint8_t *bmp, size_t len, uint8_t **out, size_t *out_len) {
+    IWICImagingFactory *wic = NULL;
+    IStream *from = NULL, *to = NULL;
+    IWICBitmapDecoder *decoder = NULL;
+    IWICBitmapFrameDecode *read = NULL;
+    IWICBitmapEncoder *encoder = NULL;
+    IWICBitmapFrameEncode *wrote = NULL;
+    HGLOBAL made = NULL;
+    HGLOBAL held = GlobalAlloc(GMEM_MOVEABLE, len);
+    void *at = held ? GlobalLock(held) : NULL;
+    if (at) { memcpy(at, bmp, len); GlobalUnlock(held); }
+    bool ok = at
+        && SUCCEEDED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&wic))
+        && SUCCEEDED(CreateStreamOnHGlobal(held, FALSE, &from))
+        && SUCCEEDED(CreateStreamOnHGlobal(NULL, TRUE, &to))
+        && SUCCEEDED(IWICImagingFactory_CreateDecoderFromStream(wic, from, NULL, WICDecodeMetadataCacheOnDemand, &decoder))
+        && SUCCEEDED(IWICBitmapDecoder_GetFrame(decoder, 0u, &read))
+        && SUCCEEDED(IWICImagingFactory_CreateEncoder(wic, &GUID_ContainerFormatPng, NULL, &encoder))
+        && SUCCEEDED(IWICBitmapEncoder_Initialize(encoder, to, WICBitmapEncoderNoCache))
+        && SUCCEEDED(IWICBitmapEncoder_CreateNewFrame(encoder, &wrote, NULL))
+        && SUCCEEDED(IWICBitmapFrameEncode_Initialize(wrote, NULL))
+        && SUCCEEDED(IWICBitmapFrameEncode_WriteSource(wrote, (IWICBitmapSource *)read, NULL))
+        && SUCCEEDED(IWICBitmapFrameEncode_Commit(wrote))
+        && SUCCEEDED(IWICBitmapEncoder_Commit(encoder))
+        && SUCCEEDED(GetHGlobalFromStream(to, &made));
+    STATSTG stat = { 0 };
+    ok = ok && SUCCEEDED(IStream_Stat(to, &stat, STATFLAG_NONAME)) && global_copy(made, 0u, out, out_len);
+    if (ok && stat.cbSize.QuadPart < *out_len) *out_len = (size_t)stat.cbSize.QuadPart;
+    if (wrote) IWICBitmapFrameEncode_Release(wrote);
+    if (encoder) IWICBitmapEncoder_Release(encoder);
+    if (read) IWICBitmapFrameDecode_Release(read);
+    if (decoder) IWICBitmapDecoder_Release(decoder);
+    if (to) IStream_Release(to);
+    if (from) IStream_Release(from);
+    if (wic) IWICImagingFactory_Release(wic);
+    if (held) GlobalFree(held);
+    return ok;
+}
+
+// The clipboard's image as PNG: as a program put it there, or else made from its bitmap.
+static void take_image(WinShell *s) {
+    if (!OpenClipboard(s->hwnd)) return;
+    uint8_t *dib = NULL;
+    size_t len = 0u;
+    if (!global_copy(GetClipboardData(RegisterClipboardFormatW(L"PNG")), 0u, &s->taken, &s->taken_len)) {
+        (void)global_copy(GetClipboardData(CF_DIB), sizeof(BITMAPFILEHEADER), &dib, &len);
+    }
+    CloseClipboard();
+    if (dib && len >= sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER)) {
+        BITMAPINFOHEADER head;
+        memcpy(&head, dib + sizeof(BITMAPFILEHEADER), sizeof(head));
+        uint64_t colors = head.biClrUsed ? head.biClrUsed : head.biBitCount <= 8u ? 1uLL << head.biBitCount : 0uLL;
+        uint64_t masks = head.biSize == sizeof(head) && head.biCompression == BI_BITFIELDS ? 12uLL : 0uLL;
+        uint64_t bits = sizeof(BITMAPFILEHEADER) + (uint64_t)head.biSize + masks + colors * 4uLL;
+        if (bits < len && len <= UINT32_MAX) {
+            BITMAPFILEHEADER file = { .bfType = 0x4D42u, .bfSize = (DWORD)len, .bfOffBits = (DWORD)bits };
+            memcpy(dib, &file, sizeof(file));
+            (void)bmp_to_png(dib, len, &s->taken, &s->taken_len);
+        }
+    }
+    free(dib);
+}
+
+uint64_t blood_ui_taken(uint64_t host, uint32_t what, uint8_t *out, uint64_t cap) {
+    BORROW_SHELL(s, host);
+    if (!s || s->headless || !s->hwnd) return 0uLL;
+    if (!out || cap == 0uLL) {
+        free(s->taken);
+        s->taken = NULL;
+        s->taken_len = 0u;
+        if (what == 1u) {
+            s->taken = s->dropped;
+            s->taken_len = s->dropped_len;
+            s->dropped = NULL;
+            s->dropped_len = 0u;
+        } else {
+            take_image(s);
+        }
+        return (uint64_t)s->taken_len;
+    }
+    uint64_t n = s->taken_len < cap ? s->taken_len : cap;
+    if (n) memcpy(out, s->taken, (size_t)n);
+    free(s->taken);
+    s->taken = NULL;
+    s->taken_len = 0u;
+    return n;
 }
 
 // -----------------------------------------------------------------------------
@@ -928,6 +1084,11 @@ static void win_fullscreen_toggle_cleanup(WinShell **sp) {
     s->in_fullscreen_toggle = false;
 }
 
+// Only a panel has a frame of the system's: any other window draws its own, so its client area is all of it.
+static void outer_rect(const WinShell *s, RECT *rc, DWORD style, DWORD ex_style, UINT dpi) {
+    if (s->is_panel) (void)AdjustWindowRectExForDpi(rc, style, FALSE, ex_style, dpi);
+}
+
 static uint64_t toggle_fullscreen_shell(WinShell *s) {
     if (!s || s->headless || s->is_panel || !s->hwnd || s->in_fullscreen_toggle ||
         ui_shell_core_is_closing(&s->core)) return 0uLL;
@@ -987,7 +1148,7 @@ static void resize_hwnd_for_shell(WinShell *s) {
     DWORD ex_style = (DWORD)GetWindowLongPtrW(s->hwnd, GWL_EXSTYLE);
     UINT dpi = GetDpiForWindow(s->hwnd);
     if (dpi < 48u) dpi = 96u;
-    (void)AdjustWindowRectExForDpi(&rc, style, FALSE, ex_style, dpi);
+    outer_rect(s, &rc, style, ex_style, dpi);
     s->resizing_programmatic_depth++;
     SetWindowPos(s->hwnd, NULL, 0, 0, rc.right - rc.left, rc.bottom - rc.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     if (s->resizing_programmatic_depth > 0u) s->resizing_programmatic_depth--;
@@ -1034,6 +1195,21 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         case WM_CLOSE:
             (void)push_event_shell(s, (HostEvent){ .kind = EV_QUIT, .t_ns = mono_ns() });
             return 0;
+
+        case WM_NCCALCSIZE: {
+            if (s->is_panel) return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
+            // A maximized window hangs over the screen's edges by the frame it would have.
+            if (IsZoomed(hwnd)) {
+                UINT dpi = GetDpiForWindow(hwnd);
+                int over = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                InflateRect((RECT *)lp, -over, -over);
+            }
+            return 0;
+        }
+
+        case WM_NCACTIVATE:
+            // -1 keeps the system from drawing its frame over the window's.
+            return def_window_proc_unborrowed(&wb, hwnd, msg, wp, s->is_panel ? lp : -1);
 
         case WM_NCHITTEST:
             if (s->ignores_mouse) return HTTRANSPARENT;
@@ -1085,7 +1261,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 DWORD ex_style = (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
                 UINT dpi = GetDpiForWindow(hwnd);
                 if (dpi < 48u) dpi = 96u;
-                (void)AdjustWindowRectExForDpi(&rc, style, FALSE, ex_style, dpi);
+                outer_rect(s, &rc, style, ex_style, dpi);
                 if (s->min_w_pt > 0.0f) mmi->ptMinTrackSize.x = rc.right - rc.left;
                 if (s->min_h_pt > 0.0f) mmi->ptMinTrackSize.y = rc.bottom - rc.top;
                 return 0;
@@ -1313,21 +1489,13 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             }
             // Skip shortcut chord emission when European AltGr (Ctrl + Right Alt) is typing text.
             if (!win_is_altgr() && (mods & (UI_MOD_CMD | UI_MOD_CTRL)) != 0u) {
-                uint32_t ch = 0u;
-                if (vk >= 'A' && vk <= 'Z') {
-                    ch = vk + 32u;
-                } else if (vk >= '0' && vk <= '9') {
-                    ch = vk;
-                } else {
-                    UINT mapped = MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR) & 0xFFFFu;
-                    if (mapped >= 'A' && mapped <= 'Z') mapped += 32u;
-                    if (mapped >= 32u && mapped < 0xF700u) ch = mapped;
-                }
+                uint32_t ch = key_char(vk);
                 if (ch != 0u) {
                     (void)push_event_shell(s, (HostEvent){
                         .kind = EV_KEY,
                         .mods = mods | win_repeat_mod(lp),
                         .a = (int32_t)ch,
+                        .b = shortcut_key(vk, lp),
                         .t_ns = ts,
                     });
                     return 0;
@@ -1337,9 +1505,15 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         }
 
         case WM_KEYUP:
-        case WM_SYSKEYUP:
-            maybe_push_mods(s, win_current_mods(), mono_ns());
+        case WM_SYSKEYUP: {
+            uint64_t ts = mono_ns();
+            uint32_t mods = win_current_mods();
+            maybe_push_mods(s, mods, ts);
+            uint32_t key = (uint32_t)ui_win_vk_to_key((uint32_t)wp);
+            if (key == 0u) key = key_char((uint32_t)wp);
+            if (key != 0u) (void)push_event_shell(s, (HostEvent){ .kind = UI_EV_KEY_UP, .mods = mods, .a = (int32_t)key, .t_ns = ts });
             return msg == WM_SYSKEYUP ? def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp) : 0;
+        }
 
         case WM_CHAR: {
             uint32_t mods = win_current_mods();
@@ -1351,6 +1525,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 (void)push_event_shell(s, (HostEvent){
                     .kind = EV_TEXT,
                     .mods = mods | win_repeat_mod(lp),
+                    .a = shortcut_key(0u, lp),
                     .b = (int32_t)scalar,
                     .t_ns = mono_ns(),
                 });
@@ -1375,6 +1550,11 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             }
             return 0;
         }
+
+        case WM_DROPFILES:
+            keep_dropped(s, (HDROP)wp);
+            (void)push_event_shell(s, (HostEvent){ .kind = UI_EV_HOTKEY, .a = UI_HOTKEY_DROPPED, .t_ns = mono_ns() });
+            return 0;
 
         case WM_HOTKEY:
             (void)push_event_shell(s, (HostEvent){
@@ -1665,7 +1845,7 @@ static bool init_windowed_surface(WinShell *s) {
         DWORD ex_style = ex_base | (use_dcomp ? (DWORD)WS_EX_NOREDIRECTIONBITMAP : 0u);
 
         RECT wr = { 0, 0, (LONG)s->w_pt, (LONG)s->h_pt };
-        (void)AdjustWindowRectExForDpi(&wr, style, FALSE, ex_style, 96u);
+        outer_rect(s, &wr, style, ex_style, 96u);
         tl_win_creating_hwnd = NULL;
         HWND hwnd = CreateWindowExW(
             ex_style,
@@ -1687,6 +1867,7 @@ static bool init_windowed_surface(WinShell *s) {
         }
         s->hwnd = hwnd;
         tl_win_creating_hwnd = hwnd;
+        DragAcceptFiles(hwnd, TRUE);
 
         UINT dpi = GetDpiForWindow(hwnd);
         s->scale = dpi >= 48u ? (float)dpi / 96.0f : 1.0f;
@@ -1696,12 +1877,17 @@ static bool init_windowed_surface(WinShell *s) {
                 (LONG)llround((double)s->w_pt * (double)s->scale),
                 (LONG)llround((double)s->h_pt * (double)s->scale),
             };
-            (void)AdjustWindowRectExForDpi(&dr, style, FALSE, ex_style, dpi);
+            outer_rect(s, &dr, style, ex_style, dpi);
             s->resizing_programmatic_depth++;
             SetWindowPos(hwnd, NULL, 0, 0, dr.right - dr.left, dr.bottom - dr.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
             if (s->resizing_programmatic_depth > 0u) s->resizing_programmatic_depth--;
         }
         clamp_window_to_work(s, hwnd, s->w_pt, s->h_pt, false);
+        RECT own = { 0 };
+        MONITORINFO mi = { .cbSize = sizeof mi };
+        if (!s->is_panel && !s->is_overlay && GetWindowRect(hwnd, &own) && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+            SetWindowPos(hwnd, NULL, (mi.rcWork.left + mi.rcWork.right - own.right + own.left) / 2, (mi.rcWork.top + mi.rcWork.bottom - own.bottom + own.top) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
         if (!win_shell_alive(s)) {
             tl_win_creating_hwnd = NULL;
             break;
@@ -1838,6 +2024,8 @@ static void destroy_shell(WinShell *s, bool save_png) {
     free(s->icon_runs);
     free(s->icon_text);
     free(s->icon_clips);
+    free(s->dropped);
+    free(s->taken);
     free(s);
 }
 
@@ -2439,6 +2627,36 @@ uint64_t blood_ui_toggle_fullscreen(uint64_t host) {
     if (tl_win_in_live_cb) return 0uLL;
     BORROW_SHELL(s, host);
     return s ? toggle_fullscreen_shell(s) : 0uLL;
+}
+
+uint64_t blood_ui_window_act(uint64_t host, uint32_t what) {
+    static const WPARAM edges[] = { HTTOP, HTTOPRIGHT, HTRIGHT, HTBOTTOMRIGHT, HTBOTTOM, HTBOTTOMLEFT, HTLEFT, HTTOPLEFT };
+    BORROW_SHELL(s, host);
+    if (!s || s->headless || !s->hwnd || s->is_panel || what > UI_ACT_LAST) return 0uLL;
+    bool zoomed = IsZoomed(s->hwnd) != 0;
+    if (what == UI_ACT_MAXIMIZED) return zoomed ? 1uLL : 0uLL;
+    if (what == UI_ACT_MINIMIZE || what == UI_ACT_MAXIMIZE) {
+        return PostMessageW(s->hwnd, WM_SYSCOMMAND, what == UI_ACT_MINIMIZE ? SC_MINIMIZE : zoomed ? SC_RESTORE : SC_MAXIMIZE, 0) ? 1uLL : 0uLL;
+    }
+    if (what == UI_ACT_RAISE) {
+        if (IsIconic(s->hwnd)) (void)ShowWindow(s->hwnd, SW_RESTORE);
+        // Windows lets only the program last typed to come forward.
+        INPUT alt[2] = { { .type = INPUT_KEYBOARD, .ki = { .wVk = VK_MENU } }, { .type = INPUT_KEYBOARD, .ki = { .wVk = VK_MENU, .dwFlags = KEYEVENTF_KEYUP } } };
+        if (GetForegroundWindow() != s->hwnd) (void)SendInput(2u, alt, sizeof alt[0]);
+        return SetForegroundWindow(s->hwnd) ? 1uLL : 0uLL;
+    }
+    // The system's own loop follows the pointer from here, and keeps the button's release.
+    POINT at;
+    if (!GetCursorPos(&at)) return 0uLL;
+    POINT in = at;
+    (void)ScreenToClient(s->hwnd, &in);
+    (void)ReleaseCapture();
+    float es = effective_scale(s);
+    (void)push_event_shell(s, (HostEvent){
+        .kind = EV_UP, .mods = win_current_mods(),
+        .a = (int32_t)lroundf((float)in.x / es * 16.0f), .b = (int32_t)lroundf((float)in.y / es * 16.0f), .t_ns = mono_ns(),
+    });
+    return PostMessageW(s->hwnd, WM_NCLBUTTONDOWN, what == UI_ACT_MOVE ? HTCAPTION : edges[what - UI_ACT_RESIZE], MAKELPARAM(at.x, at.y)) ? 1uLL : 0uLL;
 }
 
 // 9. blood_ui_post_event

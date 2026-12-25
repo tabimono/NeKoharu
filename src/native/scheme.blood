@@ -1,5 +1,19 @@
 namespace native
 
+/// The language the user has their desktop in, as `ru_RU`.
+pub fn desktop_language() -> str needs { C } fails { Failed } {
+    let r = taken(C.language())?
+    r.text()
+}
+
+/// Whether the desktop prefers dark, `None` when nothing says.
+pub fn dark() -> Option<bool> needs { C } {
+    let bus = C.scheme_open()
+    if bus == 0 { return .None }
+    let now = C.scheme_now(bus)
+    C.scheme_close(bus)
+    if now < 0 { .None } else { .Some(now == 1) }
+}
 /// Tells `each` whether the desktop prefers dark, at first and when that changes, until `over` or the bus is gone. Never, when
 /// nothing on it says.
 pub fn schemes(over: () -> bool, each: bool -> ()) needs { C } {

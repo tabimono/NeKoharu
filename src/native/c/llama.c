@@ -460,6 +460,7 @@ int64_t kh_llama_render(const char *source, const char *vars) {
   return answer;
 }
 
+#ifndef _WIN32
 /* How many cores the CPU has, not counting the threads that share one. */
 int32_t kh_cores(void) {
   FILE *f = fopen("/proc/cpuinfo", "r");
@@ -475,3 +476,4 @@ int32_t kh_cores(void) {
   if (f) fclose(f);
   return n ? n : 1;
 }
+#endif

@@ -1,0 +1,80 @@
+/// A second launch, which hands its files to the app already running and ends.
+namespace app
+
+/// The files of each launch since, for the window to open.
+struct Doorstep { files: std.sync.Channel<Vec<str>> }
+
+/// What a launch sends: the word only this user's programs can read, and its files.
+@derive(std.Json) priv struct Launch { word: str, files: Vec<str> }
+@derive(std.Json) priv struct Running { port: u16, word: str }
+
+/// How long one side waits for the other.
+priv const PATIENCE: u64 = 2_000_000_000
+priv const LONGEST: u64 = 4_000_000
+
+/// Where the app that runs says how to reach it, in a folder of the user's own.
+fn Library.running(l: Library) -> str { "${l.root[..l.root.len() - "/projects".len()]}/running" }
+
+/// A file the command line names, from the folder it was named in.
+fn absolute(path: str) -> str needs { std.sys.Fs } {
+    if std.path.is_abs(path) { return runtime.slashed(path) }
+    let own: Option<str> = try std.path.resolve(path)
+    runtime.slashed(own ?? path)
+}
+
+/// Whether the app already runs, and took `files`.
+fn hand_over(l: Library, files: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock } {
+    let text: Option<str> = try std.sys.Fs.read_text("${l.running()}/door.json")
+    let .Some(held) = text else { return false }
+    let own: Option<Running> = try std.json.decode<Running>(held)
+    let .Some(to) = own else { return false }
+    let .Ok(fd) = (try std.sys.Net.connect(std.sys.SocketAddr.localhost(to.port), .Some(std.os.Timespec { sec: 1, nsec: 0 }))) else { return false }
+    let said = (try std.sys.Net.send(fd, "${std.json.encode(Launch { word: to.word, files: files.clone() })}\n")) is .Ok(_)
+    let took = said && spoken(fd) == .Some("taken")
+    std.sys.Net.close_quiet(move fd)
+    took
+}
+
+/// Takes later launches until the desk closes.
+fn Doorstep.listen(d: Doorstep, folder: str, desk: agent.Desk, wake: () -> ()) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    let .Ok(listener) = (try std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})) else { return }
+    defer std.sys.Net.close_quiet(move listener)
+    let _ = try std.sys.Net.set_nonblocking(listener, true)
+    let .Ok(port) = (try std.sys.Net.local_port(listener)) else { return }
+    let .Ok(raw) = (try std.sys.Random.bytes(24)) else { return }
+    let word = std.enc.hex_str(raw)
+    let _ = try std.sys.Fs.create_dir_mode(folder, 0o700)
+    let bytes: [u8] = std.json.encode(Running { port, word: word.clone() })
+    if (try std.sys.Fs.write("$folder/door.json", bytes.to_vec())) is .Err(_) { return }
+    while desk.open() {
+        let .Ok(caller) = (try std.sys.Net.accept_nonblocking(listener)) else {
+            std.sys.Clock.sleep(std.time.millis(100))
+            continue
+        }
+        if spoken(caller) is .Some(text) {
+            let own: Option<Launch> = try std.json.decode<Launch>(text)
+            if own is .Some(l) && l.word == word {
+                let _ = try std.sys.Net.send(caller, "taken\n")
+                let _ = d.files.send(l.files.clone())
+                wake()
+            }
+        }
+        std.sys.Net.close_quiet(move caller)
+    }
+    let _ = try std.sys.Fs.remove("$folder/door.json")
+}
+
+/// The line the other side sends; none from one that stalls or leaves.
+priv fn spoken(fd: std.os.Fd) -> Option<str> needs { std.sys.Net, std.sys.Clock } {
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    let got = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + PATIENCE
+    while std.sys.Clock.now() < until && got.len() < LONGEST {
+        match try std.sys.Net.recv(fd, mut got) {
+            .Ok(0) => return .None
+            .Ok(_) => if (try std.text.from_utf8_lossy(got.view_of()).split_once("\n")) is .Ok(p) { return .Some(p.before.clone()) }
+            .Err(e) => if e.kind is .WouldBlock { std.sys.Clock.sleep(std.time.millis(10)) } else { return .None }
+        }
+    }
+    .None
+}

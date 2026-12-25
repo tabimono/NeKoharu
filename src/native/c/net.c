@@ -67,7 +67,7 @@ static void trust(CURL *easy) {
   for (size_t i = 0; i < sizeof known / sizeof *known; i++)
     if (!access(known[i], R_OK)) { curl_easy_setopt(easy, CURLOPT_CAINFO, known[i]); return; }
 #else
-  curl_easy_setopt(easy, CURLOPT_SSL_OPTIONS, (long)CURLSSLOPT_NATIVE_CA);
+  curl_easy_setopt(easy, CURLOPT_SSL_OPTIONS, (long)(CURLSSLOPT_NATIVE_CA | CURLSSLOPT_REVOKE_BEST_EFFORT));
 #endif
 }
 
@@ -190,9 +190,11 @@ int64_t kh_archive_next(int64_t h) {
   kh_result *r = kh_result_new();
   struct archive_entry *e;
   /* A name past ASCII is only read in a locale that has its letters. */
+#ifndef _WIN32
   static _Atomic(locale_t) letters;
   if (!letters) letters = newlocale(LC_CTYPE_MASK, "C.UTF-8", (locale_t)0);
   locale_t had = letters ? uselocale(letters) : (locale_t)0;
+#endif
   int code;
   const char *name = NULL, *link = NULL;
   do {
@@ -202,7 +204,9 @@ int64_t kh_archive_next(int64_t h) {
     if (!name) name = archive_entry_pathname(e);
     link = archive_entry_symlink(e);
   } while (!name || !(archive_entry_filetype(e) == AE_IFREG || link));
+#ifndef _WIN32
   if (had) uselocale(had);
+#endif
   if (code < ARCHIVE_WARN) return kh_fail(r, 1, archive_error_string(a) ? archive_error_string(a) : "the archive is damaged");
   if (code == ARCHIVE_EOF) return kh_done(r);
   runs = archive_entry_perm(e) & 0100;
@@ -220,7 +224,9 @@ int64_t kh_archive_read(int64_t h, const uint8_t *path, size_t n) {
     out = fopen(name, "wb");
     free(name);
     if (!out) return kh_fail(r, 1, "the file can't be written");
+#ifndef _WIN32
     if (runs) fchmod(fileno(out), 0755);
+#endif
   }
   static const size_t LUMP = 1 << 18;
   char *lump = malloc(LUMP);

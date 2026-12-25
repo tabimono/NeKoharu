@@ -1,0 +1,27 @@
+// What Windows shows of koharu.exe; VERSION and NUMBERS come from scripts/windows.
+#include <winver.h>
+1 ICON "../../crates/koharu/icons/icon.ico"
+1 24 "koharu.manifest"
+1 VERSIONINFO
+FILEVERSION NUMBERS
+PRODUCTVERSION NUMBERS
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "Koharu"
+      VALUE "FileVersion", VERSION
+      VALUE "InternalName", "koharu"
+      VALUE "OriginalFilename", "koharu.exe"
+      VALUE "ProductName", "Koharu"
+      VALUE "ProductVersion", VERSION
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 0x04B0
+  END
+END

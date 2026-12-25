@@ -67,6 +67,16 @@
 
 // HostEvent.kind values matching pkg/ui/shell_core.blood.
 #define UI_EV_HOTKEY      11u
+// What `blood_ui_window_act` does with a window that draws its own frame. A move or a resize goes on under the system's hand
+// until the button is let go, which the window hears of as let go at once; a resize is by an edge or a corner, clockwise from
+// the top.
+#define UI_ACT_MAXIMIZED 0u // Only answers whether it is.
+#define UI_ACT_MINIMIZE  1u
+#define UI_ACT_MAXIMIZE  2u // Or back.
+#define UI_ACT_MOVE      3u
+#define UI_ACT_RESIZE    4u
+#define UI_ACT_RAISE     12u // And brings back a minimized one.
+#define UI_ACT_LAST      12u
 // The hotkey told of when files are dropped on the window, whose addresses `blood_ui_taken` gives.
 #define UI_HOTKEY_DROPPED 0xD0Fu
 #define UI_EV_BLUR        12u

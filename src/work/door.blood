@@ -3,14 +3,20 @@
 namespace work
 
 /// What browsers that can are called, the first found opens.
+/// Where Windows has them, in a folder for programs.
+priv const INSTALLED: [str; 4] = ["Google/Chrome/Application/chrome.exe", "Chromium/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe", "BraveSoftware/Brave-Browser/Application/brave.exe"]
 priv const BROWSERS: [str; 8] = ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "microsoft-edge-stable", "microsoft-edge", "brave", "brave-browser"]
 
 /// Where to find a browser and make its profile, read from the environment.
-struct Around { path: str, temporary: str }
-fn Around.here() -> Around needs { std.sys.Env } { Around { path: std.sys.Env.var("PATH") ?? "", temporary: std.sys.temp_dir() } }
+struct Around { folders: Vec<str>, temporary: str }
+fn Around.here() -> Around needs { std.sys.Env } {
+    let folders: Vec<str> = if runtime.windows() { [runtime.slashed(std.sys.Env.var(name) ?? "") for name in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]] } else { [folder.clone() for folder in (std.sys.Env.var("PATH") ?? "").split(":")] }
+    Around { folders, temporary: runtime.slashed(std.sys.temp_dir()) }
+}
 
 priv fn Around.browser(a: Around) -> Option<str> needs { std.sys.Fs } {
-    for name in BROWSERS { for folder in a.path.split(":") { if folder != "" && (std.sys.Fs.exists("$folder/$name") ?? false) { return .Some("$folder/$name") } } }
+    let names: Vec<str> = if runtime.windows() { INSTALLED.to_vec() } else { BROWSERS.to_vec() }
+    for name in names { for folder in a.folders { if folder != "" && (std.sys.Fs.exists("$folder/$name") ?? false) { return .Some("$folder/$name") } } }
     .None
 }
 

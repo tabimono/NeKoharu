@@ -4,8 +4,7 @@ namespace app
 struct Library { root: str }
 
 fn Library.open() -> Library needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
-    let data = std.sys.Env.var("XDG_DATA_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.local/share"
-    let root = "$data/Koharu/projects"
+    let root = "${runtime.data_folder()}/Koharu/projects"
     std.sys.Fs.make_dir_all(root)?
     Library { root }
 }
@@ -39,7 +38,10 @@ fn is_file_name(name: str) -> bool {
 /// A path's file name without its extension.
 fn stem(path: str) -> str {
     let name = piece(path.split("/"), path.split("/").len() - 1)
-    if name.ends_with(".khr") { name[..name.len() - 4].clone() } else { name.clone() }
+    match try name.rsplit_once(".") {
+        .Ok(parts) if parts.before != "" => parts.before.clone()
+        _ => name
+    }
 }
 
 fn piece(parts: Vec<str>, at: u64) -> str { if at < parts.len() { parts[at].clone() } else { "" } }

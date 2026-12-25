@@ -12,5 +12,11 @@ Package {
             libs: ["wgpu_native", "sqlite3", "fontconfig", "harfbuzz", "icui18n", "icuuc", "curl", "crypto", "archive", "khjinja", "avif", "jxl", "jpeg", "webp", "lcms2", "png", "z", "pdfium", "dbus-1", "lexbor", "xcb", "xcb-randr", "xcb-shape"]
             ld_flags: ["-L/usr/local/lib"]
         }
+        windows: Link {
+            c_sources: ["c/result.c", "c/db.c", "c/text.c", "c/data.c", "c/gpu.c", "c/torch.c", "c/net.c", "c/html.c", "c/llama.c", "c/diffusion.c", "c/pages.c", "c/encode.c", "c/pet.c", "c/win/desktop.c", "c/win/float.c", "c/win/fonts.c"]
+            include_dirs: ["c/win", "c"]
+            c_flags: ["-std=c23", "-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_WARNINGS", "-DAVIF_DLL", "-DLEXBOR_STATIC"]
+            libs: ["wgpu_native", "sqlite3", "fontconfig", "harfbuzz", "icuin", "icuuc", "libcurl", "libcrypto", "archive", "khjinja", "avif", "jxl", "jpeg", "libwebp", "lcms2", "libpng16", "zdll", "pdfium", "lexbor", "advapi32", "dwrite", "gdi32", "ole32", "shcore", "shell32", "user32", "uuid", "ws2_32"]
+        }
     }
 }

@@ -3,8 +3,14 @@ namespace runtime
 
 pub struct Store { pub root: str, priv sent: u64 = 0 }
 
+/// Whether this is Windows, whose paths are used with `/` here too.
+pub fn windows() -> bool { std.os.target() is .Windows }
+pub fn slashed(path: str) -> str { if windows() { path.replace("\\", "/") } else { path.clone() } }
+pub fn home_folder() -> str needs { std.sys.Env } { slashed(std.sys.Env.var(if windows() { "USERPROFILE" } else { "HOME" }) ?? "") }
+/// Where the user's programs keep what they make.
+pub fn data_folder() -> str needs { std.sys.Env } { slashed(std.sys.Env.var_non_empty(if windows() { "LOCALAPPDATA" } else { "XDG_DATA_HOME" }) ?? "${home_folder()}/${if windows() { "AppData/Local" } else { ".local/share" }}") }
 /// The released app's store, so what it downloaded isn't downloaded again.
-pub fn store_folder() -> str needs { std.sys.Env } { "${std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.cache"}/koharu/store" }
+pub fn store_folder() -> str needs { std.sys.Env } { "${if windows() { data_folder() } else { std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? "${home_folder()}/.cache" }}/koharu/store" }
 /// The store at `root`, its transfers numbered after `from`.
 pub fn Store.at(root: str, from: u64) -> Store { Store { root: root.clone(), sent: from } }
 
@@ -37,14 +43,14 @@ struct Release { repository: str, package: str, tag: str }
 /// The folder of a release's archive for `variant`, once its files, of which `needed` says what it must hold, are there.
 fn Store.release(mut s: Store, r: Release, variant: str, needed: Vec<str>, tell: Transfer -> bool) -> str needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
     let version = "${s.root}/${r.package}/${r.tag}"
-    let at = "$version/$PLATFORM-$variant"
+    let at = "$version/${platform()}-$variant"
     s.sent += 1
     let id = s.sent
     put(version, at, { folder => holds(folder, needed) }, { staged => {
-        let archive = "$staged/$PLATFORM-$variant.tar.gz"
+        let archive = "$staged/${platform()}-$variant.tar.gz"
         std.sys.Fs.make_dir_all(staged)?
-        fetch("https://github.com/${r.repository}/releases/download/${r.tag}/$PLATFORM-$variant.tar.gz", archive, id, tell)?
-        unpack(archive, staged) { name => name.ends_with(".so") || name.contains(".so.") }?
+        fetch("https://github.com/${r.repository}/releases/download/${r.tag}/${platform()}-$variant.tar.gz", archive, id, tell)?
+        unpack(archive, staged) { name => name.ends_with(".dll") || name.ends_with(".so") || name.contains(".so.") }?
         std.sys.Fs.remove(archive)?
     } })?
     remove_others(version)
@@ -63,12 +69,13 @@ fn remove_others(version: str) needs { std.sys.Fs } {
 /// Antigravity's CLI, as Google releases it, by its version and build: <https://antigravity.google/docs/changelog>. It's a program
 /// the user signs in to and not a library a device needs, so it's downloaded for the sign-in.
 priv const ANTIGRAVITY: str = "1.6.1-5833254750781440"
+priv fn antigravity_program() -> str { if windows() { "antigravity.exe" } else { "antigravity" } }
 /// The program in the store: this release, or the one an earlier Koharu downloaded.
 pub fn antigravity(root: str) -> Option<str> needs { std.sys.Fs } {
     let all = "$root/antigravity"
     let there: Vec<str> = [ANTIGRAVITY]
     for e in (try std.sys.Fs.list(all)).ok() ?? [] { if e.name != ANTIGRAVITY && !e.name.starts_with(".") { there.push(e.name.clone()) } }
-    for version in there { if holds("$all/$version", ["antigravity"]) { return .Some("$all/$version/antigravity") } }
+    for version in there { if holds("$all/$version", [antigravity_program()]) { return .Some("$all/$version/${antigravity_program()}") } }
     .None
 }
 /// The program of this release, downloaded first if the store doesn't have it.
@@ -76,15 +83,19 @@ pub fn Store.antigravity(mut s: Store, tell: Transfer -> bool) -> str needs { na
     let at = "${s.root}/antigravity/$ANTIGRAVITY"
     s.sent += 1
     let id = s.sent
-    put(at, at, { folder => holds(folder, ["antigravity"]) }, { staged => {
-        let archive = "$staged/antigravity.tar.gz"
+    put(at, at, { folder => holds(folder, [antigravity_program()]) }, { staged => {
         std.sys.Fs.make_dir_all(staged)?
-        fetch("https://storage.googleapis.com/antigravity-public/antigravity-cli/$ANTIGRAVITY/linux-x64/cli_linux_x64.tar.gz", archive, id, tell)?
-        unpack(archive, staged) { name => name == "antigravity" }?
-        std.sys.Fs.remove(archive)?
+        let from = "https://storage.googleapis.com/antigravity-public/antigravity-cli/$ANTIGRAVITY"
+        // Windows' is the program itself.
+        if windows() { fetch("$from/windows-x64/cli_windows_x64.exe", "$staged/${antigravity_program()}", id, tell)? } else {
+            let archive = "$staged/antigravity.tar.gz"
+            fetch("$from/linux-x64/cli_linux_x64.tar.gz", archive, id, tell)?
+            unpack(archive, staged) { name => name == "antigravity" }?
+            std.sys.Fs.remove(archive)?
+        }
     } })?
     remove_others(at)
-    "$at/antigravity"
+    "$at/${antigravity_program()}"
 }
 /// The desktop pets, as https://github.com/koharu-rs/pets releases them: every pet, with its artists' credits and terms. No device
 /// needs them, so they're downloaded once a pet comes out.
@@ -105,7 +116,9 @@ pub fn Store.pets(mut s: Store, tell: Transfer -> bool) -> str needs { native.C,
     at
 }
 /// The platform Koharu's releases name this one.
-const PLATFORM: str = "x86_64-unknown-linux-gnu"
+priv fn platform() -> str { if windows() { "x86_64-pc-windows-msvc" } else { "x86_64-unknown-linux-gnu" } }
+/// How this platform names the library `name`.
+fn library(name: str) -> str { if windows() { "$name.dll" } else { "lib$name.so" } }
 
 priv fn holds(folder: str, needed: Vec<str>) -> bool needs { std.sys.Fs } {
     for name in needed { if !((try std.sys.Fs.exists("$folder/$name")).ok() ?? false) { return false } }

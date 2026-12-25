@@ -1,4 +1,4 @@
-/// Koharu: `koharu [PROJECT.khr]`.
+/// Koharu: `koharu [FILE]...`, projects or pages.
 namespace app
 
 priv fn draw(s: State, mut v: ui.View<Msg>) needs { native.C } {
@@ -30,6 +30,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) needs { native.C } {
         if s.replacing is .Some(folder) { s.ask(mut v, s.words.t("export.replaceTitle"), s.words.with("export.replaceDescription", "folder", folder), s.words.t("export.replace"), false, .Send(.Replace(false)), .Send(.Replace(true))) }
         if s.browse.removing is .Some(own) { s.ask(mut v, s.words.t("gallery.removeTitle"), s.words.with("gallery.removeDescription", "title", own.title), s.words.t("gallery.removeAction"), true, .Gallery(.Drop(.None)), .Gallery(.Dropped)) }
         if s.doomed is .Some(name) { s.ask(mut v, s.words.t("start.deleteTitle"), s.words.with("start.deleteDescription", "name", name), s.words.t("start.deleteAction"), true, .Doom(.None), .Delete) }
+        if !s.maximized { edges(mut v) }
         if s.failure != "" {
             v.col("failure", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(40.0), style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
                 let card = v.style(ui.Style { overlay: true, bg: .Some(t.floating), border_w: 1.0, border: .Some(t.danger), radius: 10.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, pad: ui.Insets { left: 14.0, right: 6.0, top: 6.0, bottom: 6.0 } })
@@ -42,8 +43,9 @@ priv fn draw(s: State, mut v: ui.View<Msg>) needs { native.C } {
     }
 }
 
-/// Whether the desktop prefers dark, as GNOME's setting says, which other desktops keep too.
-priv fn prefers_dark() -> bool needs { std.sys.Process } {
+/// Whether the desktop prefers dark, as Windows or GNOME's setting says, which other desktops keep too.
+priv fn prefers_dark() -> bool needs { native.C, std.sys.Process } {
+    if runtime.windows() { return native.dark() ?? false }
     let ask = std.sys.argv_command(["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"])
     ask.stdout = .Capture
     let asked: Option<std.sys.Output> = try std.sys.Process.run(ask)
@@ -56,12 +58,13 @@ priv fn State.end(mut s: State) needs { native.C, std.sys.Stdio, std.sys.Clock, 
     s.close()
 }
 
-/// The project the command line names.
-priv fn asked(args: Vec<str>) -> Option<Msg> { if args.len() > 0 { .Some(.Open(args[0].clone())) } else { .None } }
+/// The least the window's shrunk to.
+priv const LEAST: (f32, f32) = (900.0, 600.0)
 
 /// `ui.Window.run_with`, where the canvas is painted before each `draw`.
-priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, talker: Talker, gallery: work.Gallery, pet: work.Pets, night: std.sync.Atomic<u8>, window: std.sync.Atomic<u64>, move first: Option<Msg>) -> u8 needs { native.Sd, ui.WindowHost, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
-    let sh = ui.Window.open(1440.0, 900.0, "Koharu", if state.theme.dark { .Dark } else { .Light }, ui.SurfaceMode.Standard {})
+priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, talker: Talker, gallery: work.Gallery, pet: work.Pets, night: std.sync.Atomic<u8>, window: std.sync.Atomic<u64>, door: Doorstep, move first: Vec<str>) -> u8 needs { native.Sd, ui.WindowHost, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let frame = state.chosen.frame
+    let sh = ui.Window.open(frame.w, frame.h, "Koharu", if state.theme.dark { .Dark } else { .Light }, ui.SurfaceMode.Standard { start_hidden: true, min_w_pt: LEAST.0, min_h_pt: LEAST.1 })
     if !sh.is_open() {
         desk.close()
         talker.asks.close()
@@ -71,12 +74,15 @@ priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, talker: Talke
         return 2
     }
     defer sh.close()
+    if frame.at is .Some(p) { let _ = sh.set_panel_origin(p.x, p.y) }
+    sh.set_visible(true)
+    if frame.maximized { sh.act(ui.MAXIMIZE) }
     window.store(sh.host_handle(), .SeqCst)
-    let w = ui.Scene.new<Msg>(1440.0, 900.0)
+    let w = ui.Scene.new<Msg>(frame.w, frame.h)
     state.await_of(lanes, .Hardware, 1)
     state.check_newer(lanes, false)
     w.send(.Hear)
-    if move first is .Some(msg) { w.send(move msg) }
+    if first.len() > 0 { w.send(.Opened(first)) }
     let (driver, turn) = ui.engine.RunDriver.begin(mut sh, mut w, 16)
     loop {
         match move turn {
@@ -117,7 +123,18 @@ priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, talker: Talke
                 state.lay_gallery(sh.host_handle(), w.scroll_of(shelves_id()))
                 state.ask_gallery(gallery)
                 state.lay_names(sh.host_text())
+                state.maximized = sh.maximized()
+                frame.maximized = state.maximized
+                if !frame.maximized && state.size.w >= LEAST.0 && state.size.h >= LEAST.1 {
+                    frame.w = state.size.w
+                    frame.h = state.size.h
+                }
+                while move door.files.try_recv().ok() is .Some(files) {
+                    sh.act(ui.RAISE)
+                    if files.len() > 0 { w.send(.Opened(files)) }
+                }
                 paint(mut state, mut sh, w.draft.vp())
+                state.point_edge(mut sh)
                 for r in std.mem.replace(mut state.reveals, []) {
                     let at = w.scroll_of(r.id)
                     let to = if r.bottom - r.top >= r.room || r.top < at { r.top } else { at.max(r.bottom - r.room) }
@@ -134,16 +151,21 @@ priv fn run(mut state: State, lanes: work.Lanes, desk: agent.Desk, talker: Talke
                 ui.dispatch_commit(mut w, move cmds)
                 for ask in std.mem.replace(mut state.chat.asks, []) { let _ = talker.asks.send(ask.clone()) }
                 state.ask_gallery(gallery)
+                if std.mem.replace(mut state.framing, .None) is .Some(what) { sh.act(what) }
                 turn = .Draw
             }
         }
     }
     window.store(0, .SeqCst)
+    // A minimized window on Windows is far off every screen.
+    if !frame.maximized && sh.panel_origin() is .Some((x, y)) && x > -16000.0 { frame.at = .Some(Spot { x, y }) }
+    state.chosen.frame = frame
     desk.close()
     talker.asks.close()
     gallery.close()
     pet.close()
     state.store(lanes)
+    state.keep()
     state.end()
     state.rest(lanes, talker, gallery)
     0
@@ -170,18 +192,19 @@ priv fn State.rest(mut s: State, lanes: work.Lanes, talker: Talker, gallery: wor
 }
 
 pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
-    let args = std.os.args()
-    let locale = std.sys.Env.var_non_empty("LC_ALL") ?? std.sys.Env.var_non_empty("LC_MESSAGES") ?? std.sys.Env.var_non_empty("LANG") ?? ""
     let library = try { Library.open()? } catch { e => {
         std.sys.Stdio.eprintln("the projects folder can't be made: $e")
         return 1
     } }
-    let home = "${std.sys.Env.var("HOME") ?? ""}/.koharu"
+    let files = [absolute(f) for f in std.os.args()]
+    if hand_over(library, files) { return 0 }
+    let running = library.running()
+    let home = "${runtime.home_folder()}/.koharu"
     let settings: Result<config.File, config.Bad> = try config.File.open(home)
     provide { ui.WindowHost, ui.WakeHost, native.C, native.Torch, native.Sd, native.Llama, std.tasks.PoolTasks } {
         let night = prefers_dark()
         let chosen = Workspace.open(library.workspace())
-        let state = State { words: Words.load(chosen.language ?? nearest(locale)), theme: Theme.of(night), night, dressed: night, kept: chosen.clone(), chosen, library, names: (try library.names()).ok() ?? [], pipeline: pipeline.PipelineConfig {}, store: runtime.store_folder() }
+        let state = State { words: Words.load(chosen.language ?? nearest((try native.desktop_language()).ok() ?? "")), theme: Theme.of(night), night, dressed: night, kept: chosen.clone(), chosen, library, names: (try library.names()).ok() ?? [], pipeline: pipeline.PipelineConfig {}, store: runtime.store_folder() }
         state.dress()
         match move settings {
             .Ok(file) => {
@@ -205,6 +228,7 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, 
         let talker = Talker.new()
         let gallery = work.Gallery.new(home, state.chosen.signed)
         let pet = work.Pets.new()
+        let door = Doorstep { files: std.sync.Channel.unbounded<Vec<str>>() }
         state.tells.push(.Keep(state.pet.clone()))
         // Whether the desktop prefers dark, from 1.
         let shade = std.sync.Atomic.new<u8>(if night { 1 } else { 0 })
@@ -231,7 +255,8 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, 
                 shade.store(if dark { 1 } else { 0 }, .SeqCst)
                 ui.wake(window.load(.SeqCst))
             } } }
-            code = run(mut state, lanes, desk, talker, gallery, pet, shade, window, asked(args))
+            let r = fork { door.listen(running, desk, { => ui.wake(window.load(.SeqCst)) }) }
+            code = run(mut state, lanes, desk, talker, gallery, pet, shade, window, door, files)
             let _ = std.tasks.Task.join(move h)
             let _ = std.tasks.Task.join(move i)
             let _ = std.tasks.Task.join(move j)
@@ -248,12 +273,14 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, 
             let _ = std.tasks.Task.join(move e)
             let _ = std.tasks.Task.join(move f)
             let _ = std.tasks.Task.join(move g)
+            let _ = std.tasks.Task.join(move r)
         }
         lanes.release()
         desk.release()
         talker.release()
         gallery.release()
         pet.release()
+        std.sync.Channel.release<Vec<str>>(move door.files)
         std.sync.Channel.close_drain<std.os.Fd>(move callers) { move fd => std.sys.Net.close_quiet(move fd) }
         code
     }

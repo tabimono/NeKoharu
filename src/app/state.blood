@@ -12,9 +12,12 @@ enum Msg {
     Named(str)
     Create
     Open(str)
+    /// Files the system asked the app to open: the command line's, or a second launch's.
+    Opened(Vec<str>)
     Doom(Option<str>)
     Delete
     Failed(str)
+    Framing(Framing)
     Menu(Option<Menu>)
     Act(Act)
     Pick(canvas.Tool)
@@ -367,6 +370,11 @@ struct State {
     asking: u64 = 0
     /// What has the keys.
     focus: ui.Id = ui.Id.none()
+    /// What to do to the window, whether it's maximized, and which of its edges the pointer is on.
+    framing: Option<u32> = .None
+    maximized: bool = false
+    edge: Option<u32> = .None
+    edged: bool = false
     reveals: Vec<Reveal> = []
     /// The window's size, in points.
     size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
@@ -453,6 +461,28 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
             let session = scene.Session.open(path, s.styles.meta())?
             s.show(lanes, stem(path), move session, mut c)
         }
+        .Opened(files) => {
+            s.finish()?
+            let projects = [f.clone() for f in files if f.lower().ends_with(".khr")]
+            let pages = [f.clone() for f in files if !f.lower().ends_with(".khr")]
+            if projects.len() > 0 {
+                let path = projects[projects.len() - 1].clone()
+                if s.open.len() == 0 || s.open[0].session.path != path {
+                    let session = scene.Session.open(path, s.styles.meta())?
+                    s.show(lanes, stem(path), move session, mut c)
+                }
+            }
+            if pages.len() == 0 { return }
+            if s.open.len() == 0 {
+                let name = stem(pages[0])
+                if !is_file_name(name) { return s.fail("\"$name\" can't be a file name") }
+                let path = s.library.path(name)
+                let session = if std.sys.Fs.exists(path)? { scene.Session.open(path, s.styles.meta())? } else { scene.Session.create(path, s.styles.meta())? }
+                s.show(lanes, name, move session, mut c)
+            }
+            s.importing_at = .None
+            s.order(lanes, .Files, .Read(pages))
+        }
         .Doom(name) => s.doomed = name
         .Delete => {
             if s.doomed is .Some(name) { std.sys.Fs.remove(s.library.path(name))? }
@@ -460,6 +490,7 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
             s.names = s.library.names()?
         }
         .Failed(why) => s.failure = why
+        .Framing(f) => s.frame(f, mut c)
         .Menu(menu) => s.menu = menu
         .Act(act) => {
             s.menu = .None

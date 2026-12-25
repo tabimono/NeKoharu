@@ -1,6 +1,9 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#ifdef _WIN32
+#include "win/posix.h"
+#endif
 /* A growable byte buffer handed to Blood whole. Numbers are little-endian, as on every target we build for. */
 typedef struct { uint8_t *data; size_t len, cap; int32_t code; } kh_result;
 kh_result *kh_result_new(void);

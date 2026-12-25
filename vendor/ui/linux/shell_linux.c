@@ -2135,6 +2135,11 @@ uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_
 }
 
 uint64_t blood_ui_toggle_fullscreen(uint64_t host) { return blood_linux_toggle_fullscreen(host); }
+uint64_t blood_ui_window_act(uint64_t host, uint32_t what) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead || s->is_panel || what > UI_ACT_LAST) return 0u;
+    return s->kind == UI_SURFACE_WAYLAND ? wayland_act(s, what) : s->kind == UI_SURFACE_XCB ? x11_act(s, what) : 0u;
+}
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
     return blood_linux_post_event(host, kind, mods, a, b);
 }
@@ -2616,6 +2621,7 @@ uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
 uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_t rects_len, uint64_t blocking_len) {
     (void)host; (void)rects; (void)rects_len; (void)blocking_len; errno = ENOSYS; return 0uLL;
 }
+uint64_t blood_ui_window_act(uint64_t host, uint32_t what) { (void)host; (void)what; return 0; }
 uint64_t blood_ui_toggle_fullscreen(uint64_t host) { return blood_linux_toggle_fullscreen(host); }
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
     return blood_linux_post_event(host, kind, mods, a, b);

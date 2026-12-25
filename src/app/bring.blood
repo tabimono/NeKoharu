@@ -6,7 +6,7 @@ namespace app
 
 fn State.importing(s: State) -> bool { s.bringing.contains(.Files) || s.bringing.contains(.Pasted) }
 
-priv fn State.order(mut s: State, lanes: work.Lanes, what: Bringing, move order: work.Order) {
+fn State.order(mut s: State, lanes: work.Lanes, what: Bringing, move order: work.Order) {
     s.failure = ""
     s.bringing.push(what)
     lanes.order(.Pages, move order)
@@ -50,7 +50,7 @@ priv fn path_of(address: str) -> Option<str> {
     let .Ok(parts) = (try address.split_once("://")) else { return .None }
     let .Ok(own) = (try parts.after.split_once("/")) else { return .None }
     if parts.before != "file" { return .None }
-    let bytes = std.bytes.of_str("/${own.after}")
+    let bytes = std.bytes.of_str(if runtime.windows() { own.after } else { "/${own.after}" })
     let out: Vec<u8> = []
     let i: u64 = 0
     while i < bytes.len() {

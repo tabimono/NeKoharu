@@ -571,6 +571,16 @@ pub fn Window.clipboard_read(sh: ui.Window) -> Option<str> needs { ui.WindowHost
 
 /// The hotkey files dropped on the window press.
 pub const DROPPED: u32 = 0xD0F
+/// What `Window.act` does to a window that draws its own frame; `MOVE` and `RESIZE` and the seven after it, clockwise from the
+/// top edge, take the pointer's press.
+pub const MINIMIZE: u32 = 1
+pub const MAXIMIZE: u32 = 2
+pub const MOVE: u32 = 3
+pub const RESIZE: u32 = 4
+/// Back from minimized, and in front of the other programs' windows where the desktop lets a program do that.
+pub const RAISE: u32 = 12
+pub fn Window.act(sh: ui.Window, what: u32) needs { ui.WindowHost } { let _ = ui.WindowHost.window_act(sh.core.host_handle(), what) }
+pub fn Window.maximized(sh: ui.Window) -> bool needs { ui.WindowHost } { ui.WindowHost.window_act(sh.core.host_handle(), 0) == 1 }
 /// The clipboard's image, as PNG.
 pub fn Window.clipboard_image(sh: ui.Window) -> Option<Vec<u8>> needs { ui.WindowHost } { sh.taken(0) }
 /// The addresses of the files dropped last, a line each.

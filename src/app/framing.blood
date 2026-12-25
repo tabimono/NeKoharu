@@ -1,0 +1,75 @@
+/// The window's own frame: its buttons in the title bar, and its edges.
+namespace app
+
+/// An edge or a corner is counted clockwise from the top one.
+@derive(Copy, Eq) enum Framing { Minimize, Maximize, Close, Move, Resize(u32), Over(Option<u32>) }
+
+const WINDOW_BUTTON: f32 = 44.0
+
+fn State.window_buttons(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let size = if s.maximized { ("window.restore", Icon.Copy, Framing.Maximize) } else { ("window.maximize", Icon.Square, Framing.Maximize) }
+    for (key, i, does) in [("window.minimize", Icon.Minus, Framing.Minimize), size, ("window.close", Icon.X, Framing.Close)] {
+        let over = v.hover_within(v.scope_id().child(key))
+        let style = v.style(ui.Style { hover_bg: .Some(if does == .Close { t.danger } else { t.thin(t.primary, 0.1) }) })
+        v.col(key, ui.Box { w: .Fixed { pt: WINDOW_BUTTON }, h: .Fill, align: .Center, justify: .Center, style }) { mut v =>
+            v.on_click(.Framing(does))
+            v.describe(0, s.words.t(key))
+            icon(mut v, "icon", i, 14.0, if over { t.fg } else { t.muted })
+        }
+    }
+}
+
+/// What the window is resized by, over everything.
+fn edges(mut v: ui.View<Msg>) {
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("edges", ui.Box { w: .Fill, h: .Fill, style: over }) { mut v =>
+        v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: 8.0 } }) { mut v =>
+            edge(mut v, 7, 8.0, 8.0)
+            edge(mut v, 0, 0.0, 4.0)
+            edge(mut v, 1, 8.0, 8.0)
+        }
+        v.row("sides", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            edge(mut v, 6, 4.0, 0.0)
+            v.col("between", ui.Box { w: .Fill, h: .Fill }) { _ => () }
+            edge(mut v, 2, 4.0, 0.0)
+        }
+        v.row("bottom", ui.Box { w: .Fill, h: .Fixed { pt: 8.0 }, align: .End }) { mut v =>
+            edge(mut v, 5, 8.0, 8.0)
+            edge(mut v, 4, 0.0, 4.0)
+            edge(mut v, 3, 8.0, 8.0)
+        }
+    }
+}
+/// As long as there's room where a side is 0.
+priv fn edge(mut v: ui.View<Msg>, at: u32, w: f32, h: f32) {
+    v.col("$at", ui.Box { w: side(w), h: side(h) }) { _ => () }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(.Framing(.Resize(at)))
+            .Move => .Send(.Framing(.Over(.Some(at))))
+            .Leave => .Send(.Framing(.Over(.None)))
+            _ => .Pass
+        }
+    }
+}
+priv fn side(pt: f32) -> ui.Sizing { if pt == 0.0 { .Fill } else { .Fixed { pt } } }
+
+fn State.frame(mut s: State, f: Framing, mut c: ui.Cmds<Msg>) {
+    match f {
+        .Minimize => s.framing = .Some(ui.MINIMIZE)
+        .Maximize => s.framing = .Some(ui.MAXIMIZE)
+        .Move => s.framing = .Some(ui.MOVE)
+        .Resize(at) => s.framing = .Some(ui.RESIZE + at)
+        .Over(at) => s.edge = at
+        .Close => c.quit()
+    }
+}
+
+/// The pointer's shape on an edge, over what the canvas set.
+fn State.point_edge(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
+    if s.edge is .Some(at) {
+        let _ = sh.set_cursor(match at % 4 { 0 => .ResizeNS, 1 => .ResizeNESW, 2 => .ResizeEW, _ => .ResizeNWSE })
+    } else if s.edged { let _ = sh.set_cursor(.Default) }
+    s.edged = s.edge is .Some(_)
+}

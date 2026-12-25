@@ -13,7 +13,11 @@ fn Around.name(a: Around) -> str { match a { .Default => "default", .Black => "b
 /// A point of the canvas, in points from its corner.
 @derive(Copy, Eq, std.Json) struct Spot { x: f32, y: f32 }
 
+/// The window as it was left, in points: its size and, where the desktop tells, its place while it isn't maximized.
+@derive(Copy, Eq, std.Json) struct Frame { w: f32 = 1024.0, h: f32 = 768.0, at: Option<Spot> = .None, maximized: bool = false }
+
 @derive(Eq, std.Json) struct Workspace {
+    frame: Frame = Frame {}
     look: Look = .System
     /// None for the desktop's.
     language: Option<str> = .None

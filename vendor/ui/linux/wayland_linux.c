@@ -771,10 +771,11 @@ static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h,
     LinuxShell *s = d;
     s->pending_w = w;
     s->pending_h = h;
-    s->pending_full = false;
+    s->pending_full = s->pending_max = false;
     const uint32_t *st;
     wl_array_for_each(st, states) {
         if (*st == XDG_TOPLEVEL_STATE_FULLSCREEN) s->pending_full = true;
+        if (*st == XDG_TOPLEVEL_STATE_MAXIMIZED) s->pending_max = true;
     }
 }
 static void top_close(void *d, struct xdg_toplevel *t) {
@@ -793,6 +794,7 @@ static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
     xdg_surface_ack_configure(xs, ser);
     // Only a change is news: a configure sent before a fullscreen request repeats the old state.
     if (s->acked_full != s->pending_full) s->fullscreen = s->acked_full = s->pending_full;
+    s->acked_max = s->pending_max;
     s->configured = true;
     if (s->pending_w > 0 && s->pending_h > 0) {
         set_size(s, wayland_points(s, s->pending_w), wayland_points(s, s->pending_h));
@@ -1041,6 +1043,7 @@ static void destroy_toplevel(LinuxShell *s) {
     s->pending_h = 0;
     s->pending_full = false;
     s->acked_full = false;
+    s->pending_max = s->acked_max = false;
 }
 
 // Gives the surface its xdg-shell window; the caller commits. On false, destroy_toplevel cleans up.
@@ -1059,10 +1062,7 @@ static bool create_toplevel(LinuxShell *s, const char *app_id) {
         s->deco = zxdg_decoration_manager_v1_get_toplevel_decoration(s->deco_mgr, s->xdg_top);
         if (s->deco) {
             zxdg_toplevel_decoration_v1_add_listener(s->deco, &deco_l, s);
-            uint32_t mode = s->is_panel
-                ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
-                : ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
-            zxdg_toplevel_decoration_v1_set_mode(s->deco, mode);
+            zxdg_toplevel_decoration_v1_set_mode(s->deco, ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
         }
     }
     return true;
@@ -1354,6 +1354,30 @@ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s) {
     else xdg_toplevel_unset_fullscreen(s->xdg_top);
     wl_display_flush(s->wl_dpy);
     return 1;
+}
+
+UI_LINUX_INTERNAL uint64_t wayland_act(LinuxShell *s, uint32_t what) {
+    static const uint32_t edges[] = {
+        XDG_TOPLEVEL_RESIZE_EDGE_TOP, XDG_TOPLEVEL_RESIZE_EDGE_TOP_RIGHT, XDG_TOPLEVEL_RESIZE_EDGE_RIGHT, XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_RIGHT,
+        XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM, XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_LEFT, XDG_TOPLEVEL_RESIZE_EDGE_LEFT, XDG_TOPLEVEL_RESIZE_EDGE_TOP_LEFT,
+    };
+    if (s->dead || !s->xdg_top) return 0u;
+    const WlClipState *cs = wl_clip_find(s);
+    if (what == UI_ACT_MAXIMIZED) return s->acked_max;
+    if (what == UI_ACT_RAISE) return 0u; // Only the desktop may.
+    if (what == UI_ACT_MINIMIZE) xdg_toplevel_set_minimized(s->xdg_top);
+    else if (what == UI_ACT_MAXIMIZE && s->acked_max) xdg_toplevel_unset_maximized(s->xdg_top);
+    else if (what == UI_ACT_MAXIMIZE) xdg_toplevel_set_maximized(s->xdg_top);
+    else {
+        // The press's serial is the last there is.
+        if (!s->ptr_down || !s->wl_seat || !cs || !cs->has_serial) return 0u;
+        if (what == UI_ACT_MOVE) xdg_toplevel_move(s->xdg_top, s->wl_seat, cs->last_serial);
+        else xdg_toplevel_resize(s->xdg_top, s->wl_seat, cs->last_serial, edges[what - UI_ACT_RESIZE]);
+        s->ptr_down = false;
+        push_point(s, EV_UP, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
+    }
+    wl_display_flush(s->wl_dpy);
+    return 1u;
 }
 
 UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMetrics *out) {

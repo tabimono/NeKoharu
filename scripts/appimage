@@ -15,10 +15,10 @@ cat > "$dir/koharu.desktop" <<'DESKTOP'
 Type=Application
 Name=Koharu
 Comment=Manga translator
-Exec=koharu %f
+Exec=koharu %F
 Icon=koharu
 Categories=Graphics;
-MimeType=application/x-koharu;
+MimeType=application/x-koharu-project;image/png;image/jpeg;image/webp;image/avif;image/jxl;application/vnd.comicbook+zip;application/vnd.comicbook-rar;application/pdf;
 DESKTOP
 ln -s usr/bin/koharu "$dir/AppRun"
 # Fontconfig, FreeType, Wayland, libxcb and the C and C++ libraries are the desktop's own: its fonts' settings and its GPU driver need them.
