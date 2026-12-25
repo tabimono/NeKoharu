@@ -1,0 +1,6 @@
+namespace native
+
+/// Keeps the computer from sleeping while long work goes on, until `drop`; the screen can still turn off.
+pub struct Awake { priv held: i32 }
+pub fn keep_awake() -> Awake needs { C } { Awake { held: C.awake() } }
+pub fn Awake.drop(move a: Awake) needs { C } { C.awake_end(a.held) }

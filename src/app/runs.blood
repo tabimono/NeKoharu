@@ -3,6 +3,8 @@ namespace app
 
 /// How often the lanes are heard while they work.
 const HEARD: std.time.Duration = std.time.millis(50)
+/// How long the models stay loaded after the last run.
+const IDLE: std.time.Duration = std.time.millis(300_000)
 /// How long no bytes arrive before a download waits for the connection.
 const STALLED: u64 = 3_000_000_000
 
@@ -71,6 +73,8 @@ fn State.hear(mut s: State, lanes: work.Lanes, mut c: ui.Cmds<Msg>) needs { nati
             .Ended { job, reason, alone } => {
                 s.runs.ended(job, reason, alone)
                 s.idle.push(job.lane())
+                s.ends += 1
+                if !s.running() { c.after(IDLE, .Rested(s.ends)) }
             }
             .Moved(t) => s.moved(t)
             .Fonts { missing, .. } => {
@@ -185,5 +189,15 @@ fn State.store(mut s: State, lanes: work.Lanes) needs { std.sys.Fs } {
     if s.pipeline == s.saved { return }
     if s.settings.len() > 0 { try { s.settings[0].update("pipeline", pipeline.PipelineConfig {}, s.saved, s.pipeline)? } catch { config.Bad { message } => return s.fail(message) } }
     s.saved = s.pipeline.clone()
-    for lane in [work.Lane.Networks, work.Lane.Words] { lanes.order(lane, .Settle(.Some(s.pipeline.clone()))) }
+    s.settle(lanes, .Some(s.pipeline.clone()))
+}
+/// Unloads the models `config` doesn't use; every model without it.
+fn State.settle(s: State, lanes: work.Lanes, config: Option<pipeline.PipelineConfig>) { for lane in [work.Lane.Networks, work.Lane.Words] { lanes.order(lane, .Settle(config.clone())) } }
+
+/// Keeps the computer from sleeping while a run or a download goes on.
+fn State.keep_awake(mut s: State) needs { native.C } {
+    let busy = s.running()
+    for d in s.downloads { busy = busy || d.state == .Running }
+    if busy && s.awake.len() == 0 { s.awake.push(native.keep_awake()) }
+    if !busy { while move s.awake.try_pop() is .Some(a) { a.drop() } }
 }

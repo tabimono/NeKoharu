@@ -68,6 +68,8 @@ pub shareable extern service C {
     fn pdf_close(pdf: i64, own: i64) -> () = "kh_pdf_close";
     fn keyring_get() -> i64 = "kh_keyring_get";
     fn keyring_set(text: [u8]) -> i64 = "kh_keyring_set";
+    fn awake() -> i32 = "kh_awake";
+    fn awake_end(held: i32) -> () = "kh_awake_end";
     fn browse(url: [u8]) -> () = "kh_browse";
     fn pick(folder: u8, name: [u8], globs: [u8]) -> i64 = "kh_pick";
     fn res_code(res: i64) -> i32 = "kh_res_code";

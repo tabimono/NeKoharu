@@ -5,7 +5,7 @@ namespace app
 @derive(Copy, Eq) enum Menu { File, Import, Edit, View }
 
 /// What a menu's entry, or its keys, does.
-@derive(Copy, Eq) enum Act { CloseProject, Paste, Undo, Redo, UseStyles, SaveStyles, SelectAll, Deselect, ZoomIn, ZoomOut, Fit, ActualSize }
+@derive(Copy, Eq) enum Act { CloseProject, Paste, Undo, Redo, Unload, UseStyles, SaveStyles, SelectAll, Deselect, ZoomIn, ZoomOut, Fit, ActualSize }
 
 @derive(Copy) struct Keys { shift: bool, ctrl: bool, alt: bool, logo: bool }
 
@@ -44,6 +44,8 @@ enum Msg {
     Dropped
     /// The lanes may have told something.
     Hear
+    /// No run came since this many had ended.
+    Rested(u64)
     Fold
     /// The settings' page that's open, or none.
     Settings(Option<Tab>)
@@ -247,6 +249,10 @@ struct State {
     runs: work.Runs = work.Runs {}
     /// The model lanes without a job.
     idle: Vec<work.Lane> = [.Networks, .Words]
+    /// How many runs have ended, for the models to be unloaded once none came for a while.
+    ends: u64 = 0
+    /// One while a run or a download goes on.
+    awake: Vec<native.Awake> = []
     /// Whether the lane for files fetches fonts.
     fetching: bool = false
     listening: bool = false
@@ -291,6 +297,7 @@ fn on(mut s: State, lanes: work.Lanes, move msg: Msg, move c: ui.Cmds<Msg>) -> u
     }
     s.build()
     s.listen(mut cmds)
+    s.keep_awake()
     s.told()
     s.keep()
     move cmds
@@ -396,6 +403,8 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
         }
         .Dropped => s.dropped = true
         .Hear => s.hear(lanes, mut c)?
+        // A model left loaded goes on using the GPU's memory, so those of one run alone go once no other came.
+        .Rested(n) => if n == s.ends && !s.running() { s.settle(lanes, .Some(s.pipeline.clone())) }
         .Fold => s.folded = !s.folded
         .Copy(text) => {
             s.copied = .Some(text.clone())
@@ -501,9 +510,11 @@ fn State.close(mut s: State) needs { native.C } {
 }
 
 priv fn State.act(mut s: State, lanes: work.Lanes, act: Act, mut c: ui.Cmds<Msg>) needs { native.Sd, native.C, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { scene.Error, native.Failed, std.sys.IoError } {
+    if act is .Unload { return s.settle(lanes, .None) }
     s.finish()?
     if s.open.len() == 0 { return }
     match act {
+        .Unload => {}
         .CloseProject => {
             s.leave(lanes)
             s.names = s.library.names()?

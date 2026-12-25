@@ -47,7 +47,18 @@ fn Store.release(mut s: Store, r: Release, variant: str, needed: Vec<str>, tell:
         unpack(archive, staged) { name => name.ends_with(".so") || name.contains(".so.") }?
         std.sys.Fs.remove(archive)?
     } })?
+    remove_others(version)
     at
+}
+/// Removes every other version beside `version`, one that's used. What can't be removed stays, since models still run; a later
+/// start removes it. A version's lock file stays too: a process waiting on it would hold it beside the next one to make it anew.
+fn remove_others(version: str) needs { std.sys.Fs } {
+    let all = folder_of(version)
+    for e in (try std.sys.Fs.list(all)).ok() ?? [] {
+        let old = "$all/${e.name}"
+        if old == version || e.hidden || !(e.kind is .Dir) { continue }
+        try { std.sys.Fs.with_lock("$all/.${e.name}.lock", .Exclusive) { => std.sys.Fs.remove_tree(old)? }? } catch { _ => {} }
+    }
 }
 /// Antigravity's CLI, as Google releases it, by its version and build: <https://antigravity.google/docs/changelog>. It's a program
 /// the user signs in to and not a library a device needs, so it's downloaded for the sign-in.
@@ -72,6 +83,7 @@ pub fn Store.antigravity(mut s: Store, tell: Transfer -> bool) -> str needs { na
         unpack(archive, staged) { name => name == "antigravity" }?
         std.sys.Fs.remove(archive)?
     } })?
+    remove_others(at)
     "$at/antigravity"
 }
 /// The platform Koharu's releases name this one.
