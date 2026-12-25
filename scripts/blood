@@ -14,7 +14,8 @@ mkdir -p "$cache" "$store"
 fonts=(); for d in /usr/share/fonts /usr/share/fontconfig /etc/fonts; do [ -d "$d" ] && fonts+=(-v "$d:$d:ro"); done
 gpu=(); [ -d /dev/dri ] && gpu=(--device /dev/dri)
 run() {
-  podman run --rm --init "${gpu[@]}" "${fonts[@]}" --network host --shm-size 1g -v "$home:/root/.blood" -v "$cache:/root/.cache" -v "$PWD:/work" -w /work \
+  # Any x86-64 since 2009, where the toolchain by itself asks for AVX2.
+  podman run --rm --init -e BLOOD_CPU=x86-64-v2 "${gpu[@]}" "${fonts[@]}" --network host --shm-size 1g -v "$home:/root/.blood" -v "$cache:/root/.cache" -v "$PWD:/work" -w /work \
     -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e 'GIT_CONFIG_VALUE_0=*' "$image" "$@"
 }
 if [ -f package.lock ] && ! cmp -s package.lock "$store/fetched.lock"; then
