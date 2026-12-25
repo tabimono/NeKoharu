@@ -364,6 +364,7 @@
     "import": "匯入頁面",
     "openLog": "開啟記錄檔",
     "original": "顯示原圖",
+    "palette": "命令選擇區",
     "paste": "貼上",
     "redo": "重做",
     "rulers": "尺標",
@@ -426,6 +427,12 @@
     "search": "搜尋語言",
     "targetLanguage": "目標語言",
     "title": "翻譯輸出"
+  },
+  "palette": {
+    "actions": "動作",
+    "none": "找不到結果",
+    "search": "搜尋動作、頁面和文字",
+    "text": "文字"
   },
   "phase": {
     "detect": "偵測",

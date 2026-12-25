@@ -5,7 +5,7 @@ namespace app
 /// A setting that's a number.
 @derive(Copy, Eq) enum Number { Dilation, Text, Onomatopoeia, Window, Gridline, Subdivisions, Brush, Tolerance, Pages }
 
-priv const TABS: [(Tab, str, Icon); 9] = [(Tab.Appearance, "appearance", Icon.Palette), (Tab.Canvas, "canvas", Icon.Pencil), (Tab.Keyboard, "keyboard", Icon.Keyboard), (Tab.Hardware, "hardware", Icon.Gpu), (Tab.Pipeline, "pipeline", Icon.Cpu), (Tab.Providers, "providers", Icon.KeyRound), (Tab.Typesetting, "typesetting", Icon.Type), (Tab.Gallery, "gallery", Icon.Library), (Tab.Features, "features", Icon.Sparkles)]
+const TABS: [(Tab, str, Icon); 9] = [(Tab.Appearance, "appearance", Icon.Palette), (Tab.Canvas, "canvas", Icon.Pencil), (Tab.Keyboard, "keyboard", Icon.Keyboard), (Tab.Hardware, "hardware", Icon.Gpu), (Tab.Pipeline, "pipeline", Icon.Cpu), (Tab.Providers, "providers", Icon.KeyRound), (Tab.Typesetting, "typesetting", Icon.Type), (Tab.Gallery, "gallery", Icon.Library), (Tab.Features, "features", Icon.Sparkles)]
 priv const NAV: f32 = 256.0
 /// How long the settings wait for the next change before they're written.
 priv const SETTLE: std.time.Duration = std.time.millis(260)

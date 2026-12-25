@@ -1,0 +1,74 @@
+/// Every command by name, and the project's pages and texts, in one list to search, as editors have on Ctrl+K.
+namespace app
+
+/// How wide it is, and how many pages, texts and projects it lists at most.
+priv const ACROSS: f32 = 520.0
+priv const SOME: u64 = 30
+
+fn State.open_palette(mut s: State, mut c: ui.Cmds<Msg>) needs { native.C } {
+    if s.open.len() > 0 { s.tell() }
+    s.picking = .Some(Picking { what: .Command, at: ui.Rect { x: (s.size.w - ACROSS) / 2.0, y: 72.0, w: ACROSS, h: 0.0 } })
+    s.query = ""
+    s.opened(mut c)
+}
+/// Does what the row at `i` says.
+fn State.command(mut s: State, i: u64, mut c: ui.Cmds<Msg>) needs { native.C } {
+    let rows = s.commands()
+    s.picking = .None
+    s.query = ""
+    if s.open.len() > 0 && s.settings_at is .None { c.focus(canvas_id()) }
+    if i < rows.len() && rows[i].msg is .Some(msg) { c.send(msg.clone()) }
+}
+
+/// What can be done now that says every word searched for, each row with the message it stands for.
+fn State.commands(s: State) -> Vec<Row> needs { native.C } {
+    let words = [w.clone() for w in s.query.trim().lower().split(" ") if w != ""]
+    let out: Vec<Row> = []
+    let from: u64 = 0
+    let editing = s.open.len() > 0 && s.settings_at is .None && !s.reading.on
+    if editing {
+        out.push(Row { msg: .Some(if s.running() { .Stop } else { .Run }), label: s.words.t(if s.running() { "inference.stopProcessing" } else { "inference.runProcessing" }) })
+        if s.open[0].page is .Some(id) && !s.running() { for stage in pipeline.STAGES { out.push(Row { msg: .Some(.RunOn { pages: [id], stage }), label: "${s.words.t("phase.${stage.name()}")} · ${s.words.with("navigator.pageNumber", "number", "${number(s.open[0].session.project, id)}")}" }) } }
+    }
+    for (menu, name) in MENUS { for own in s.entries(menu) { if own.3 && !(own.2 is .Palette) { out.push(Row { msg: .Some(.Act(own.2)), label: "${s.words.t(name)}: ${s.words.t(own.0)}", note: own.1.clone() }) } } }
+    if editing {
+        if !s.importing() { for (key, folder) in [("navigator.importFiles", false), ("navigator.importFolder", true)] { out.push(Row { msg: .Some(.Import(folder)), label: "${s.words.t("menu.import")}: ${s.words.t(key)}" }) } }
+        if s.sending is .None && s.open[0].session.project.order.len() > 0 { for to in OUTWARD { out.push(Row { msg: .Some(.Send(.As { selected: false, to })), label: "${s.words.t("menu.export")}: ${to.name()}" }) } }
+        for (own, tool, _, key) in TOOLS { out.push(Row { msg: .Some(.Pick(tool)), label: "${s.words.t("settings.keyboard.tools")}: ${s.words.t(key)}", note: s.shortcut(own) }) }
+        for (panel, key) in [(Panel.Layers, "layers.title"), (Panel.Story, "story.title"), (Panel.Agent, "agent.title")] { out.push(Row { msg: .Some(.Show(panel)), label: "${s.words.t("menu.view")}: ${s.words.t(key)}" }) }
+        out.push(Row { msg: .Some(.Reader(.Mode(true))), label: "${s.words.t("reader.mode")}: ${s.words.t("reader.read")}" })
+    }
+    for (tab, key, _) in TABS { out.push(Row { msg: .Some(.Settings(.Some(tab))), label: "${s.words.t("menu.settings")}: ${s.words.t("settings.tabs.$key")}" }) }
+    for (key, msg) in [("menu.openLog", HelpMsg.Log), ("menu.checkForUpdates", HelpMsg.Check), ("menu.about", HelpMsg.About(true))] { out.push(Row { msg: .Some(.Help(msg.clone())), label: "${s.words.t("menu.help")}: ${s.words.t(key)}" }) }
+    out.retain { r => says(r.label, words) }
+    if out.len() > 0 { let _ = try out.insert(0, Row { label: s.words.t("palette.actions") }) }
+    if s.open.len() == 0 {
+        from = out.len()
+        for name in s.names { if out.len() < from + SOME && says(name, words) { out.push(Row { msg: .Some(.Open(s.library.path(name))), label: name.clone(), i: .Some(.Folder) }) } }
+        if out.len() > from { let _ = try out.insert(from, Row { label: s.words.t("start.projectList") }) }
+        return out
+    }
+    // Every page and text would only bury the commands before a word is typed.
+    if !editing || words.len() == 0 { return out }
+    from = out.len()
+    let order = s.open[0].session.project.order.clone()
+    for i in 0..order.len() {
+        let name = s.words.with("navigator.pageNumber", "number", "${i + 1}")
+        if out.len() < from + SOME && says(name, words) { out.push(Row { msg: .Some(.Leaf(i)), label: name, i: .Some(.Image) }) }
+    }
+    if out.len() > from { let _ = try out.insert(from, Row { label: s.words.t("navigator.pages") }) }
+    from = out.len()
+    for i in 0..s.plain.len() {
+        let p: view Plain = s.plain[i]
+        if out.len() >= from + SOME { break }
+        let text = if says(p.words, words) { p.words.clone() } else if says(p.source, words) { p.source.clone() } else { continue }
+        out.push(Row { msg: .Some(.Seek(.Go(i))), label: text.replace("\r", "").replace("\n", " "), i: .Some(.Type), note: s.words.with("navigator.pageNumber", "number", "${p.page + 1}") })
+    }
+    if out.len() > from { let _ = try out.insert(from, Row { label: s.words.t("palette.text") }) }
+    out
+}
+priv fn says(text: str, words: Vec<str>) -> bool {
+    let own = text.lower()
+    for w in words { if !own.contains(w) { return false } }
+    true
+}

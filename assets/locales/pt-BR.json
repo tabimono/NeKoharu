@@ -364,6 +364,7 @@
     "import": "Importar páginas",
     "openLog": "Abrir registro",
     "original": "Mostrar original",
+    "palette": "Paleta de comandos",
     "paste": "Colar",
     "redo": "Refazer",
     "rulers": "Réguas",
@@ -426,6 +427,12 @@
     "search": "Pesquisar idiomas",
     "targetLanguage": "Idioma de destino",
     "title": "Saída da tradução"
+  },
+  "palette": {
+    "actions": "Ações",
+    "none": "Nada encontrado",
+    "search": "Pesquisar ações, páginas e texto",
+    "text": "Texto"
   },
   "phase": {
     "detect": "Detecção",

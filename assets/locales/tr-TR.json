@@ -364,6 +364,7 @@
     "import": "Sayfaları İçe Aktar",
     "openLog": "Günlüğü aç",
     "original": "Orijinali Göster",
+    "palette": "Komut paleti",
     "paste": "Yapıştır",
     "redo": "Yinele",
     "rulers": "Cetveller",
@@ -426,6 +427,12 @@
     "search": "Dil ara",
     "targetLanguage": "Hedef dil",
     "title": "Çeviri çıktısı"
+  },
+  "palette": {
+    "actions": "Eylemler",
+    "none": "Hiçbir şey bulunamadı",
+    "search": "Eylem, sayfa ve metin ara",
+    "text": "Metin"
   },
   "phase": {
     "detect": "Algılama",

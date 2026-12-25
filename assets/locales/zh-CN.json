@@ -364,6 +364,7 @@
     "import": "导入页面",
     "openLog": "打开日志",
     "original": "显示原图",
+    "palette": "命令面板",
     "paste": "粘贴",
     "redo": "重做",
     "rulers": "标尺",
@@ -426,6 +427,12 @@
     "search": "搜索语言",
     "targetLanguage": "目标语言",
     "title": "翻译输出"
+  },
+  "palette": {
+    "actions": "操作",
+    "none": "未找到结果",
+    "search": "搜索操作、页面和文本",
+    "text": "文本"
   },
   "phase": {
     "detect": "检测",

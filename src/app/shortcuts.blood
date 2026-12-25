@@ -2,13 +2,13 @@
 namespace app
 
 /// What a key can be given to.
-@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") enum Shortcut { Undo, Redo, Paste, SelectAll, Find, Delete, Copy, Duplicate, PreviousPage, NextPage, ZoomIn, ZoomOut, Fit, ActualSize, Original, Rulers, Grid, Snap, Layers, Bold, Italic, BiggerType, SmallerType, TighterLeading, LooserLeading, TighterTracking, LooserTracking, AlignStart, AlignCenter, AlignEnd, Deselect, Select, DirectSelect, Marquee, Lasso, MagicWand, Text, Block, Ocr, OcrClean, Draw, Eraser, ColorPicker, Remove, CloneStamp, Pan, Rotate, SmallerBrush, BiggerBrush }
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") enum Shortcut { Undo, Redo, Paste, SelectAll, Find, Palette, Delete, Copy, Duplicate, PreviousPage, NextPage, ZoomIn, ZoomOut, Fit, ActualSize, Original, Rulers, Grid, Snap, Layers, Bold, Italic, BiggerType, SmallerType, TighterLeading, LooserLeading, TighterTracking, LooserTracking, AlignStart, AlignCenter, AlignEnd, Deselect, Select, DirectSelect, Marquee, Lasso, MagicWand, Text, Block, Ocr, OcrClean, Draw, Eraser, ColorPicker, Remove, CloneStamp, Pan, Rotate, SmallerBrush, BiggerBrush }
 
 /// The shortcuts as the menus and the bars group them, each with its name and its key: what's held with it, then a letter, what a
 /// US layout types there, or a key's name.
-priv const COMMANDS: [(str, Shortcut, str, str); 49] = [
+priv const COMMANDS: [(str, Shortcut, str, str); 50] = [
     ("menu.edit", Shortcut.Undo, "menu.undo", "Ctrl+z"), ("menu.edit", Shortcut.Redo, "menu.redo", "Ctrl+Shift+z"), ("menu.edit", Shortcut.Copy, "menu.copy", "Ctrl+c"), ("menu.edit", Shortcut.Paste, "menu.paste", "Ctrl+v")
-    ("menu.edit", Shortcut.SelectAll, "menu.selectAllLayers", "Ctrl+a"), ("menu.edit", Shortcut.Find, "menu.find", "Ctrl+f"), ("menu.edit", Shortcut.Deselect, "fill.deselect", "Ctrl+d"), ("menu.edit", Shortcut.Duplicate, "menu.duplicate", "Ctrl+j"), ("menu.edit", Shortcut.Delete, "menu.delete", "Delete")
+    ("menu.edit", Shortcut.SelectAll, "menu.selectAllLayers", "Ctrl+a"), ("menu.edit", Shortcut.Find, "menu.find", "Ctrl+f"), ("menu.edit", Shortcut.Palette, "menu.palette", "Ctrl+k"), ("menu.edit", Shortcut.Deselect, "fill.deselect", "Ctrl+d"), ("menu.edit", Shortcut.Duplicate, "menu.duplicate", "Ctrl+j"), ("menu.edit", Shortcut.Delete, "menu.delete", "Delete")
     ("settings.keyboard.pages", Shortcut.PreviousPage, "settings.keyboard.previousPage", "a"), ("settings.keyboard.pages", Shortcut.NextPage, "settings.keyboard.nextPage", "d")
     ("menu.view", Shortcut.ZoomIn, "menu.zoomIn", "Ctrl+="), ("menu.view", Shortcut.ZoomOut, "menu.zoomOut", "Ctrl+-"), ("menu.view", Shortcut.Fit, "menu.fit", "Ctrl+0"), ("menu.view", Shortcut.ActualSize, "menu.actualSize", "Ctrl+1")
     ("menu.view", Shortcut.Original, "menu.original", "\\"), ("menu.view", Shortcut.Rulers, "menu.rulers", "Ctrl+r"), ("menu.view", Shortcut.Grid, "menu.grid", "Ctrl+'"), ("menu.view", Shortcut.Snap, "menu.snapToGrid", "Ctrl+Shift+;"), ("menu.view", Shortcut.Layers, "settings.keyboard.layers", "F7")

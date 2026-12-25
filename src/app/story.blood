@@ -58,7 +58,7 @@ fn State.write_text(mut s: State) needs { native.C, std.sys.Random, std.sys.Cloc
 }
 
 /// Reads the project's texts again once it changed, their boxes kept while they're typed into.
-priv fn State.tell(mut s: State) {
+fn State.tell(mut s: State) {
     let now = (s.open[0].session.path.clone(), s.open[0].session.revision)
     if s.told_of is .Some(was) && was == now { return }
     s.told_of = .Some(now)

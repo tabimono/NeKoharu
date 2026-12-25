@@ -9,7 +9,7 @@ fn editor(s: State, mut v: ui.View<Msg>) needs { native.C } {
     v.key(.Hotkey { id: ui.DROPPED }, ui.Mods {}, .Dropped)
     // What's open over the editor keeps the keys.
     if !s.reading.on && s.menu is .None && s.choice is .None && s.importing_at is .None && s.actions is .None && s.layer_menu is .None && s.told_menu is .None && s.scope_at is .None && s.ruby_at is .None && s.shelf_at is .None && s.card is .None && s.picking is .None && s.send_as is .None && s.replacing is .None && s.doomed_pages.len() == 0 {
-        for (own, act) in [(Shortcut.Find, Act.Find), (Shortcut.Fit, Act.Fit), (Shortcut.ActualSize, Act.ActualSize), (Shortcut.ZoomIn, Act.ZoomIn), (Shortcut.ZoomOut, Act.ZoomOut), (Shortcut.Rulers, Act.Rulers), (Shortcut.Grid, Act.Grid), (Shortcut.Snap, Act.Snap), (Shortcut.Deselect, Act.Deselect)] { s.bind(mut v, own, .Act(act)) }
+        for (own, act) in [(Shortcut.Find, Act.Find), (Shortcut.Palette, Act.Palette), (Shortcut.Fit, Act.Fit), (Shortcut.ActualSize, Act.ActualSize), (Shortcut.ZoomIn, Act.ZoomIn), (Shortcut.ZoomOut, Act.ZoomOut), (Shortcut.Rulers, Act.Rulers), (Shortcut.Grid, Act.Grid), (Shortcut.Snap, Act.Snap), (Shortcut.Deselect, Act.Deselect)] { s.bind(mut v, own, .Act(act)) }
         s.bind(mut v, .Layers, .Show(if s.panel is .Layers { .Story } else { .Layers }))
         if s.area() is .None { s.type_keys(mut v) }
         // What's typed into keeps its keys.
@@ -111,7 +111,21 @@ const MENUS: [(Menu, str); 4] = [(.File, "menu.file"), (.Edit, "menu.edit"), (.V
 /// How wide the app's picture before the menus is, with the room around it.
 priv const LOGO: f32 = 40.0
 
-priv fn number(p: scene.Project, id: scene.Id) -> u64 { (p.order.index_of(id) ?? 0) + 1 }
+fn number(p: scene.Project, id: scene.Id) -> u64 { (p.order.index_of(id) ?? 0) + 1 }
+
+/// A menu's commands, each with its key and whether it can be done now.
+fn State.entries(s: State, menu: Menu) -> Vec<(str, str, Act, bool)> {
+    let held = s.open.len() > 0
+    let (back, on, picked) = if held { (s.open[0].session.undo_label() is .Some(_), s.open[0].session.redo_label() is .Some(_), s.open[0].canvas.selection.len() > 0) } else { (false, false, false) }
+    let grid = s.chosen.canvas.grid
+    let own: Vec<(str, str, Act, bool)> = match menu {
+        .File => [("menu.useDefaultStyles", "", .UseStyles, true), ("menu.saveDefaultStyles", "", .SaveStyles, true), ("menu.closeProject", "", .CloseProject, true)]
+        .Edit => [("menu.undo", s.shortcut(.Undo), .Undo, back), ("menu.redo", s.shortcut(.Redo), .Redo, on), ("menu.copy", s.shortcut(.Copy), .Copy, picked), ("menu.paste", s.shortcut(.Paste), .Paste, !s.importing()), ("menu.duplicate", s.shortcut(.Duplicate), .Duplicate, picked), ("menu.selectAllLayers", s.shortcut(.SelectAll), .SelectAll, true), ("menu.find", s.shortcut(.Find), .Find, true), ("menu.palette", s.shortcut(.Palette), .Palette, true), ("menu.delete", s.shortcut(.Delete), .Delete, picked), ("menu.unloadModels", "", .Unload, true)]
+        .Help => []
+        _ => [("menu.zoomIn", s.shortcut(.ZoomIn), .ZoomIn, true), ("menu.zoomOut", s.shortcut(.ZoomOut), .ZoomOut, true), ("menu.fit", s.shortcut(.Fit), .Fit, true), ("menu.actualSize", s.shortcut(.ActualSize), .ActualSize, true), ("menu.original", s.shortcut(.Original), .Original, true), ("menu.rulers", s.shortcut(.Rulers), .Rulers, true), ("menu.grid", s.shortcut(.Grid), .Grid, true), ("menu.snapToGrid", s.shortcut(.Snap), .Snap, grid.shown), ("menu.history", "", .History, true)]
+    }
+    [(key.clone(), keys.clone(), act, can && (held || act is .Unload || act is .Palette) && (s.settings_at is .None && !s.reading.on || act is .CloseProject || act is .UseStyles || act is .SaveStyles || act is .Unload)) for (key, keys, act, can) in own]
+}
 
 /// The open menu's entries, under its name.
 fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
@@ -122,14 +136,8 @@ fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
         if other == menu.top() { break }
         left += v.measure_text(s.words.t(key), medium(11.0)) + 12.0
     }
-    let (back, on, picked) = if held { (s.open[0].session.undo_label() is .Some(_), s.open[0].session.redo_label() is .Some(_), s.open[0].canvas.selection.len() > 0) } else { (false, false, false) }
     let grid = s.chosen.canvas.grid
-    let entries: Vec<(str, str, Act, bool)> = match menu.top() {
-        .File => [("menu.useDefaultStyles", "", .UseStyles, true), ("menu.saveDefaultStyles", "", .SaveStyles, true), ("menu.closeProject", "", .CloseProject, true)]
-        .Edit => [("menu.undo", s.shortcut(.Undo), .Undo, back), ("menu.redo", s.shortcut(.Redo), .Redo, on), ("menu.copy", s.shortcut(.Copy), .Copy, picked), ("menu.paste", s.shortcut(.Paste), .Paste, !s.importing()), ("menu.duplicate", s.shortcut(.Duplicate), .Duplicate, picked), ("menu.selectAllLayers", s.shortcut(.SelectAll), .SelectAll, true), ("menu.find", s.shortcut(.Find), .Find, true), ("menu.delete", s.shortcut(.Delete), .Delete, picked), ("menu.unloadModels", "", .Unload, true)]
-        .Help => []
-        _ => [("menu.zoomIn", s.shortcut(.ZoomIn), .ZoomIn, true), ("menu.zoomOut", s.shortcut(.ZoomOut), .ZoomOut, true), ("menu.fit", s.shortcut(.Fit), .Fit, true), ("menu.actualSize", s.shortcut(.ActualSize), .ActualSize, true), ("menu.original", s.shortcut(.Original), .Original, true), ("menu.rulers", s.shortcut(.Rulers), .Rulers, true), ("menu.grid", s.shortcut(.Grid), .Grid, true), ("menu.snapToGrid", s.shortcut(.Snap), .Snap, grid.shown), ("menu.history", "", .History, true)]
-    }
+    let entries = s.entries(menu.top())
     let wide: f32 = 230.0
     for (key, keys, _, _) in entries { wide = wide.max(v.measure_text(s.words.t(key), font(12.0)) + v.measure_text(keys, font(10.0)) + if keys == "" { 30.0 } else { 60.0 }) }
     if menu.top() == .File { for key in ["navigator.importing", "menu.import", "menu.export", "menu.exportSelected"] { wide = wide.max(v.measure_text(s.words.t(key), font(12.0)) + 52.0) } }
@@ -147,9 +155,8 @@ fn State.dropped(s: State, mut v: ui.View<Msg>, menu: Menu) {
                     s.submenu(mut v, "export", menu, .Export, "menu.export", still, s.sending is .Some(own) && !own.selected)
                     s.submenu(mut v, "export-selected", menu, .ExportSelected, "menu.exportSelected", still || s.open[0].chosen.len() == 0, s.sending is .Some(own) && own.selected)
                 }
-                for (key, keys, act, can) in entries {
+                for (key, keys, act, enabled) in entries {
                     if act is .UseStyles || act is .CloseProject || act is .Unload || act is .Rulers || act is .History { v.col("above-$key", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => rule(mut v, t, "rule", false) } }
-                    let enabled = can && (held || act is .Unload) && (s.settings_at is .None && !s.reading.on || act is .CloseProject || act is .UseStyles || act is .SaveStyles || act is .Unload)
                     v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { hover_bg: if enabled { .Some(t.hover()) } else { .None }, opacity: if enabled { 1.0 } else { 0.45 } }) }) { mut v =>
                         if enabled { v.on_click(.Act(act)) }
                         let on = act is .Original && held && s.open[0].canvas.original || act is .Rulers && s.chosen.canvas.rulers || act is .Grid && grid.shown || act is .History && s.history is .Some(_) || act is .Snap && grid.snap

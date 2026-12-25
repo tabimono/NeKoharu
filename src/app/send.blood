@@ -2,8 +2,8 @@
 namespace app
 
 @derive(Copy, Eq) enum Outward { Png, Jpeg, Webp, Avif, Jxl, Psd, Cbz, Pdf }
-priv const OUTWARD: [Outward; 8] = [Outward.Png, Outward.Jpeg, Outward.Webp, Outward.Avif, Outward.Jxl, Outward.Psd, Outward.Cbz, Outward.Pdf]
-priv fn Outward.name(o: Outward) -> str { match o { .Png => "PNG", .Jpeg => "JPEG", .Webp => "WebP", .Avif => "AVIF", .Jxl => "JPEG XL", .Psd => "PSD", .Cbz => "CBZ", .Pdf => "PDF" } }
+const OUTWARD: [Outward; 8] = [Outward.Png, Outward.Jpeg, Outward.Webp, Outward.Avif, Outward.Jxl, Outward.Psd, Outward.Cbz, Outward.Pdf]
+fn Outward.name(o: Outward) -> str { match o { .Png => "PNG", .Jpeg => "JPEG", .Webp => "WebP", .Avif => "AVIF", .Jxl => "JPEG XL", .Psd => "PSD", .Cbz => "CBZ", .Pdf => "PDF" } }
 /// The images a page can go out as, alone or in a CBZ.
 priv fn Outward.coding(o: Outward) -> Option<native.Coding> { match o { .Png => .Some(.Png), .Jpeg => .Some(.Jpeg), .Webp => .Some(.Webp), .Avif => .Some(.Avif), .Jxl => .Some(.Jxl), _ => .None } }
 

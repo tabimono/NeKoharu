@@ -364,6 +364,7 @@
     "import": "Nhập trang",
     "openLog": "Mở nhật ký",
     "original": "Hiện bản gốc",
+    "palette": "Bảng lệnh",
     "paste": "Dán",
     "redo": "Làm lại",
     "rulers": "Thước",
@@ -426,6 +427,12 @@
     "search": "Tìm ngôn ngữ",
     "targetLanguage": "Ngôn ngữ đích",
     "title": "Ngôn ngữ bản dịch"
+  },
+  "palette": {
+    "actions": "Hành động",
+    "none": "Không tìm thấy gì",
+    "search": "Tìm hành động, trang và văn bản",
+    "text": "Văn bản"
   },
   "phase": {
     "detect": "Phát hiện vùng chữ",

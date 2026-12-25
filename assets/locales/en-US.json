@@ -364,6 +364,7 @@
     "import": "Import Pages",
     "openLog": "Open Log",
     "original": "Show Original",
+    "palette": "Command Palette",
     "paste": "Paste",
     "redo": "Redo",
     "rulers": "Rulers",
@@ -426,6 +427,12 @@
     "search": "Search languages",
     "targetLanguage": "Target language",
     "title": "Translation output"
+  },
+  "palette": {
+    "actions": "Actions",
+    "none": "Nothing found",
+    "search": "Search actions, pages and text",
+    "text": "Text"
   },
   "phase": {
     "detect": "Detection",
