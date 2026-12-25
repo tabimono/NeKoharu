@@ -9,7 +9,8 @@ version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"/\1/p' src/pipeline/stages
 if [ "${1:-}" = --packing ]; then
   dir=out/windows/Tsurugi bin=/opt/win/bin
   rm -rf "$dir" && mkdir "$dir" # What was packed here before.
-  cp out/windows/tsurugi.exe LICENSE-MIT LICENSE-APACHE assets/fonts/OFL.txt "$dir"
+  cp out/windows/tsurugi.exe LICENSE-MIT LICENSE-APACHE "$dir"
+  ci/licenses "$dir/THIRD-PARTY.txt"
   # A package may give the linker no resources, so they go in after it.
   llvm-rc-19 -C 65001 -I /opt/xwin/sdk/include/um -I /opt/xwin/sdk/include/shared -D "VERSION=\"$version\"" -D "NUMBERS=${version//./,},0" -FO "$dir/res" ci/windows/tsurugi.rc
   lld-link-19 -dll -noentry -machine:x64 -manifest:no -out:"$dir/res.dll" "$dir/res"

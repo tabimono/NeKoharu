@@ -26,6 +26,15 @@ Tsurugi finds the text on a page, reads it, removes it, translates it, and sets 
 - Reader for reading a project as a book, two pages at a time
 - Agent-driven workflow with an MCP server for AI agents
 
+## Download
+
+From the [latest release](https://github.com/tabimono/Tsurugi/releases/latest):
+
+- **Linux** x86-64, glibc 2.38 or newer: make `Tsurugi-x86_64.AppImage` executable and run it.
+- **Windows** 10 or newer, x64: run `Tsurugi-setup.exe`. It isn't signed, so SmartScreen may ask first: *More info*, then *Run anyway*.
+
+Models are downloaded when they are first used.
+
 ## Hardware
 
 Language models, PaddleOCR-VL, and the generative inpainting models run on the GPU through Vulkan, or on the CPU without one. Detection, the other OCR models, and LaMa run on the CPU.
@@ -120,4 +129,4 @@ Run a package's tests with `scripts/blood test src/canvas`.
 Copyright 2025-2026 Mayo Takanashi and Koharu contributors.
 
 Tsurugi is dual-licensed under the [MIT License](LICENSE-MIT) or the
-[Apache License, Version 2.0](LICENSE-APACHE), at your option. Its interface is set in IBM Plex Mono and its name in Anton, both under the [SIL Open Font License](assets/fonts/OFL.txt).
+[Apache License, Version 2.0](LICENSE-APACHE), at your option. Its interface is set in IBM Plex Mono and its name in Anton, both under the [SIL Open Font License](assets/licenses/fonts.txt).

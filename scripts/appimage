@@ -9,7 +9,8 @@ held="/root/.cache/tools/appimage-runtime-20251108"
 if [ ! -f "$held" ]; then mkdir -p "$(dirname "$held")"; curl -fsSL "$runtime" -o "$held.new"; echo "$sum  $held.new" | sha256sum -c --quiet; mv "$held.new" "$held"; fi
 dir=$(mktemp -d)
 install -D out/tsurugi "$dir/usr/bin/tsurugi"
-install -Dm644 assets/fonts/OFL.txt "$dir/usr/share/licenses/tsurugi/OFL.txt"
+install -Dm644 -t "$dir/usr/share/licenses/tsurugi" LICENSE-MIT LICENSE-APACHE
+ci/licenses "$dir/usr/share/licenses/tsurugi/THIRD-PARTY.txt"
 install -Dm644 assets/icon.png "$dir/tsurugi.png"
 cat > "$dir/tsurugi.desktop" <<'DESKTOP'
 [Desktop Entry]

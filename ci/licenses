@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# ci/licenses FILE: writes the notices of everything the program carries, inside either image. What the images build or
+# download themselves has its text in assets/licenses; Debian's packages bring theirs, which hold for Windows' copies too.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+{
+  echo "Tsurugi carries the works below, each under its own license."
+  for own in assets/licenses/*.txt; do printf '\n\n======== %s\n\n' "$(basename "$own" .txt)"; cat "$own"; done
+  printf '\n\n======== dictionaries\n\n'; cat src/native/data/README.md
+  for own in libacl1 libarchive13t64 libbrotli1 libbz2-1.0 libdav1d7 libexpat1 libfontconfig1 libfreetype6 libhwy1t64 libicu76 libjpeg62-turbo libjxl0.11 liblcms2-2 liblz4-1 liblzma5 libnettle8t64 libnghttp2-14 libpng16-16t64 librav1e0.7 libsharpyuv0 libsqlite3-0 libssl3t64 libwebp7 libxcb1 libxkbcommon0 libxml2 libxxhash0 libzstd1 zlib1g; do
+    printf '\n\n======== %s\n\n' "$own"; cat "/usr/share/doc/$own/copyright"
+  done
+  printf '\n\n======== GNU libiconv and libintl, in the Windows program\n\nUnder the GNU LGPL 2.1 or later, unchanged: https://www.gnu.org/software/libiconv/ and https://www.gnu.org/software/gettext/\n'
+  for own in Apache-2.0 GPL-2 GPL-3 LGPL-2.1 LGPL-3; do printf '\n\n======== the text of %s\n\n' "$own"; cat "/usr/share/common-licenses/$own"; done
+} > "$1"
