@@ -25,12 +25,11 @@ fn Draft.text(d: Draft, view: View) -> scene.Text {
 const TEXT: str = "$$text"
 
 /// The step adding a block: its source's frame and its mask are the box, and it goes in the balloon under the box's middle, else
-/// in the panel, else on the page. The OCR tool has it read too, and the one that cleans leaves the box for detection to look
-/// into. A click does nothing.
+/// in the panel, else on the page. The OCR tools leave the box for detection to look into. A click does nothing.
 fn Draft.boxed(d: Draft, view: View, on: scene.Page) -> Vec<Effect> {
     if d.clicked(view) { return [] }
     let .Some(rect) = scene.Rect.covering(d.rect(), on.size) else { return [] }
-    if d.tool is .OcrClean { return [.Clean(rect)] }
+    if d.tool is .Ocr | .OcrClean { return [.Read { rect, one: d.tool is .Ocr }] }
     let holder = on.holder(d.rect().center())
     let source = scene.Text {
         frame: .Box { bounds: scene.Bounds { x: rect.x.to_f64(), y: rect.y.to_f64(), width: rect.width.to_f64(), height: rect.height.to_f64() } }
@@ -41,7 +40,5 @@ fn Draft.boxed(d: Draft, view: View, on: scene.Page) -> Vec<Effect> {
         .AddLayer { id: TEXT, page: on.id.text(), parent: if holder.0 == scene.Id.none() { "" } else { holder.0.text() }, index: holder.1, layer }
         .WritePixels { layer: "${TEXT}.mask", rect, pixels: Vec.filled(rect.width.to_u64() * rect.height.to_u64(), 255) }
     ]
-    let out: Vec<Effect> = [.Edit { label: "add_text", ops, selects: [TEXT] }]
-    if d.tool is .Ocr { out.push(.Read) }
-    out
+    [.Edit { label: "add_text", ops, selects: [TEXT] }]
 }

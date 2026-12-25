@@ -47,7 +47,8 @@
     "moveBar": "Çubuğu taşı",
     "notice": {
       "clone_needs_source": "Kopyalanacak temiz bir yere {{alt}} ile tıklayın.",
-      "eraser_needs_raster": "Silmek için bir raster katman seçin."
+      "eraser_needs_raster": "Silmek için bir raster katman seçin.",
+      "no_text_found": "Kutuda metin bulunamadı. “{{tool}}” aracı kutunun tamamını okur."
     },
     "unpinBar": "Çubuğun sabitlemesini kaldır"
   },

@@ -47,7 +47,8 @@
     "moveBar": "バーを移動",
     "notice": {
       "clone_needs_source": "{{alt}}+クリックでコピー元のきれいな場所を指定してください。",
-      "eraser_needs_raster": "消去するにはラスターレイヤーを選択してください。"
+      "eraser_needs_raster": "消去するにはラスターレイヤーを選択してください。",
+      "no_text_found": "枠内に文字が見つかりません。「{{tool}}」ツールなら枠全体を読み取ります。"
     },
     "unpinBar": "バーの固定を解除"
   },

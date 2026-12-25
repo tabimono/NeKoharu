@@ -47,7 +47,8 @@
     "moveBar": "Move bar",
     "notice": {
       "clone_needs_source": "{{alt}}-click a clean spot to copy from.",
-      "eraser_needs_raster": "Select a raster layer to erase."
+      "eraser_needs_raster": "Select a raster layer to erase.",
+      "no_text_found": "No text found in the box. The {{tool}} tool reads the whole box."
     },
     "unpinBar": "Unpin bar"
   },

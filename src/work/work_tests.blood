@@ -91,10 +91,10 @@ test "what PaddleOCR-VL read loses its furigana and its lines" {
 test "a box's detection makes the blocks its run goes on with, and none without it" {
     let p = chapter(1)
     let r = Runs {}
-    let rect = scene.Rect { x: 1, y: 1, width: 5, height: 5 }
-    let _ = r.start(p, .Box { page: p.order[0], rect }, [.Detect, .Recognize, .Translate, .Inpaint], pipeline.PipelineConfig {})?
+    let drawn = pipeline.Drawn { rect: scene.Rect { x: 1, y: 1, width: 5, height: 5 }, one: false }
+    let _ = r.start(p, .Box { page: p.order[0], drawn }, [.Detect, .Recognize, .Translate, .Inpaint], pipeline.PipelineConfig {})?
     let .Some(look) = r.next(.Networks) else { return assert false }
-    assert look.stage == .Detect && look.within == .Some(rect) && look.blocks == .Some([])
+    assert look.stage == .Detect && look.within == .Some(drawn) && look.blocks == .Some([])
     let (new, old) = (scene.Id.parse("00000000-0000-7000-8000-0000000000a1") ?? scene.Id.none(), scene.Id.parse("00000000-0000-7000-8000-0000000000a2") ?? scene.Id.none())
     r.found(1, [new], [old, new])
     r.ended(look, "", false)

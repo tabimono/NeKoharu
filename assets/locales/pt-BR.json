@@ -47,7 +47,8 @@
     "moveBar": "Mover a barra",
     "notice": {
       "clone_needs_source": "Clique com {{alt}} em uma área limpa para copiá-la.",
-      "eraser_needs_raster": "Selecione uma camada raster para apagar."
+      "eraser_needs_raster": "Selecione uma camada raster para apagar.",
+      "no_text_found": "Nenhum texto encontrado na caixa. A ferramenta “{{tool}}” lê a caixa inteira."
     },
     "unpinBar": "Desafixar a barra"
   },

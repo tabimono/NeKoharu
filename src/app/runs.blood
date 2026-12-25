@@ -158,7 +158,13 @@ priv fn State.made(mut s: State, lanes: work.Lanes, job: work.Job, seen: scene.P
     if !same { return lanes.answer(job.lane(), .Again { now: s.open[0].session.snapshot(), shares: s.shares(job)? }) }
     try {
         let made = s.open[0].session.edit(job.stage.name(), move ops)?
-        if job.stage == .Detect && job.within is .Some(rect) && s.open[0].session.project.page(job.page) is .Some(on) { s.runs.found(job.run, [m.id for m in made], pipeline.blocks_in(on, rect)) }
+        if job.stage == .Detect && job.within is .Some(drawn) && s.open[0].session.project.page(job.page) is .Some(on) {
+            let new = [id for (id, _) in on.blocks() if ![true for m in made if m.id == id].is_empty()]
+            let inside = pipeline.blocks_in(on, drawn.rect)
+            s.runs.found(job.run, new, inside)
+            if new.len() == 0 && inside.len() == 0 { s.say(s.words.with("canvas.notice.no_text_found", "tool", s.words.t("tools.ocr")), mut c) }
+            if drawn.one && s.open[0].page == .Some(job.page) && !s.open[0].canvas.busy() && s.open[0].canvas.typing.len() == 0 { s.open[0].canvas.select(new) }
+        }
     } catch { e => s.fail("$e") }
     lanes.answer(job.lane(), .Kept)
     // A text typed into may be gone, with nothing left to keep what was typed.

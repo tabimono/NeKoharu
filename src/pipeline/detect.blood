@@ -44,20 +44,23 @@ pub fn detected(move detections: Vec<layout.Detection>, picture: pix.Grid<pix.Rg
     Detected { layout: found, typography, masks }
 }
 
-/// The part of a page the detector is shown, and the box in it the user drew, whose lettering is asked for.
-pub struct Look { part: scene.Rect, within: Option<scene.Rect> }
-/// What's shown around a box, as a share of its longer side, so lettering its edge cuts through still reads as whole.
-priv const BESIDE: f64 = 0.1
+/// A box the user drew over lettering: `one` text, whatever is in it, or as many as are found there.
+@derive(Copy, Eq) pub struct Drawn { pub rect: scene.Rect, pub one: bool }
+/// The part of a page the detector is shown, and the box in it whose lettering is asked for.
+pub struct Look { part: scene.Rect, within: Option<Drawn> }
+/// What's shown around a box, as a share of its longer side: enough for the balloon around a box drawn tight on its text.
+priv const BESIDE: f64 = 1.0
 pub fn Look.whole(picture: pix.Grid<pix.Rgb>) -> Look { Look { part: scene.Rect { x: 0, y: 0, width: picture.w.to_u32(), height: picture.h.to_u32() }, within: .None } }
-/// A box is looked into on a crop, where small lettering takes far more of what the detector sees than on the whole page.
-pub fn Look.into(r: scene.Rect, picture: pix.Grid<pix.Rgb>) -> Look {
+/// A box is looked into on a crop, where small lettering takes more of what the detector sees than on the whole page.
+pub fn Look.into(own: Drawn, picture: pix.Grid<pix.Rgb>) -> Look {
+    let r = own.rect
     let by = (std.num.max(r.width, r.height).to_f64() * BESIDE).round()
     let wide = geom.Rect.sized(r.x.to_f64() - by, r.y.to_f64() - by, r.width.to_f64() + 2.0 * by, r.height.to_f64() + 2.0 * by)
-    Look { part: covering(wide, picture.w, picture.h) ?? r, within: .Some(r) }
+    Look { part: covering(wide, picture.w, picture.h) ?? r, within: .Some(own) }
 }
 pub fn Look.shown(l: Look, picture: pix.Grid<pix.Rgb>) -> pix.Grid<pix.Rgb> { cut(picture, l.part) }
-/// The page's layout by what the detector found in the part shown: of a box, the lettering whose middle is in it, or the box
-/// itself as one text when there's none.
+/// The page's layout by what the detector found in the part shown: of a box, the lettering whose middle is in it and the
+/// balloons, or for one text the box itself, with what's found in it as its mask, and all of it when nothing is.
 pub fn Look.detected(l: Look, move detections: Vec<layout.Detection>, picture: pix.Grid<pix.Rgb>, config: DetectorConfig) -> Detected {
     let .Some(own) = l.within else { return detected(move detections, picture, config) }
     let (left, top) = (l.part.x.to_u64(), l.part.y.to_u64())
@@ -65,15 +68,33 @@ pub fn Look.detected(l: Look, move detections: Vec<layout.Detection>, picture: p
     let found: Vec<layout.Detection> = []
     for d in detections {
         let b = layout.Box { x0: d.bbox.x0 + x, y0: d.bbox.y0 + y, x1: d.bbox.x1 + x, y1: d.bbox.y1 + y }
-        if !d.label.is_lettering() || !holds_middle(own, b.rect()) { continue }
+        if d.label == .Panel || d.label.is_lettering() && !holds_middle(own.rect, b.rect()) { continue }
         found.push(layout.Detection { label: d.label, score: d.score, bbox: b, mask: layout.Mask { x: d.mask.x + left, y: d.mask.y + top, g: d.mask.g.clone() } })
     }
-    if found.len() > 0 { return detected(move found, picture, config) }
-    let (w, h) = (own.width.to_u64(), own.height.to_u64())
-    let mask = pix.Grid.filled<u8>(w, h, 255)
-    let bbox = layout.Box { x0: own.x.to_f32(), y0: own.y.to_f32(), x1: (own.x + own.width.to_i32()).to_f32(), y1: (own.y + own.height.to_i32()).to_f32() }
-    let whole = layout.Lettering { text: true, score: 1.0, bbox, mask: layout.Mask { x: own.x.to_u64(), y: own.y.to_u64(), g: mask.clone() } }
-    Detected { layout: layout.Layout { width: picture.w, height: picture.h, lettering: [whole], bubbles: [], panels: [] }, typography: [.None], masks: [.Some((own, mask.data))] }
+    let all = detected(move found, picture, config)
+    if own.one { all.joined(own.rect) } else { all }
+}
+/// The letterings as one over `r`, set and placed as the largest of them is.
+priv fn Detected.joined(d: Detected, r: scene.Rect) -> Detected {
+    let largest: Option<u64> = .None
+    let on = pix.Grid.filled<u8>(d.layout.width, d.layout.height, 0)
+    let reach: Option<geom.Rect> = .None
+    for i in 0..d.layout.lettering.len() {
+        if largest is .None || largest is .Some(at) && d.layout.lettering[i].bbox.area() > d.layout.lettering[at].bbox.area() { largest = .Some(i) }
+        let .Some((rect, mask)) = d.masks[i] else { continue }
+        stamp(mut on, rect, pix.Grid<u8> { w: rect.width.to_u64(), h: rect.height.to_u64(), data: mask.clone() })
+        let own = geom.Rect.sized(rect.x.to_f64(), rect.y.to_f64(), rect.width.to_f64(), rect.height.to_f64())
+        reach = .Some(if reach is .Some(had) { had.union(own) } else { own })
+    }
+    let mask = if reach is .Some(all) && covering(all, on.w, on.h) is .Some(rect) { (rect, cut(on, rect).data) } else { (r, Vec.filled<u8>(r.width.to_u64() * r.height.to_u64(), 255)) }
+    let bbox = layout.Box { x0: r.x.to_f32(), y0: r.y.to_f32(), x1: (r.x + r.width.to_i32()).to_f32(), y1: (r.y + r.height.to_i32()).to_f32() }
+    let whole = layout.Lettering { text: true, score: 1.0, bbox, mask: layout.no_mask() }
+    let typography: Option<layout.Typography> = .None
+    if largest is .Some(at) {
+        whole = layout.Lettering { bbox, mask: layout.no_mask(), ..d.layout.lettering[at].clone() }
+        typography = d.typography[at].clone()
+    }
+    Detected { layout: layout.Layout { width: d.layout.width, height: d.layout.height, lettering: [whole], bubbles: d.layout.bubbles.clone(), panels: [] }, typography: [typography], masks: [.Some(mask)] }
 }
 priv fn holds_middle(r: scene.Rect, b: geom.Rect) -> bool { geom.Rect.sized(r.x.to_f64(), r.y.to_f64(), r.width.to_f64(), r.height.to_f64()).contains(b.center()) }
 /// The page's blocks whose source has its middle in `r`.
@@ -182,19 +203,24 @@ pub fn Detected.ops(d: Detected, page: scene.Page, kernels: Vec<Vec<f32>>, model
     d.add(tree, tree.top, page.id.text(), "", first, kernels, model, mut labels, mut ops)
     ops
 }
-/// The ops adding the letterings no block of the page holds yet, each in the balloon or the panel under its middle.
-pub fn Detected.added(d: Detected, page: scene.Page, kernels: Vec<Vec<f32>>, model: str) -> Vec<scene.Op> {
+/// The ops adding the letterings no block of the page holds yet, or `one` text over whatever is there: each in the balloon
+/// under its middle, or in the one found around it, which goes in the panel there.
+pub fn Detected.added(d: Detected, page: scene.Page, one: bool, kernels: Vec<Vec<f32>>, model: str) -> Vec<scene.Op> {
     let ops: Vec<scene.Op> = []
     let kept: Vec<geom.Rect> = []
-    for (_, block) in page.blocks() { if block.source.bounds() is .Some(r) { kept.push(r) } }
+    if !one { for (_, block) in page.blocks() { if block.source.bounds() is .Some(r) { kept.push(r) } } }
     let tree = tree_of(d.layout, kept)
     let labels: u64 = 0
     // The last first, as each goes before the ones already put after its holder's layers.
     for i in 0..tree.top.len() {
-        let node = tree.top[tree.top.len() - 1 - i]
-        let .Lettering(at) = tree.nodes[node].part else { continue }
+        let top = tree.top[tree.top.len() - 1 - i]
+        let texts: Vec<u64> = if tree.nodes[top].part is .Lettering(_) { [top] } else { tree.nodes[top].children.clone() }
+        // A balloon with none of the box's lettering.
+        if texts.len() == 0 { continue }
+        let .Lettering(at) = tree.nodes[texts[0]].part else { continue }
         let (holder, count) = page.holder(d.layout.lettering[at].bbox.rect().center())
-        d.add(tree, [node], page.id.text(), if holder == scene.Id.none() { "" } else { holder.text() }, count, kernels, model, mut labels, mut ops)
+        let nodes: Vec<u64> = if page.layer(holder) is .Some(l) && l.content is .Balloon(_) { texts } else { [top] }
+        d.add(tree, nodes, page.id.text(), if holder == scene.Id.none() { "" } else { holder.text() }, count, kernels, model, mut labels, mut ops)
     }
     ops
 }

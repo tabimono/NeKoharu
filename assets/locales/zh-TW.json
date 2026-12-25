@@ -47,7 +47,8 @@
     "moveBar": "移動工具列",
     "notice": {
       "clone_needs_source": "請按住 {{alt}} 點按一處乾淨的地方，作為仿製來源。",
-      "eraser_needs_raster": "請先選擇點陣圖層再擦除。"
+      "eraser_needs_raster": "請先選擇點陣圖層再擦除。",
+      "no_text_found": "框內找不到文字。「{{tool}}」工具會讀取整個框。"
     },
     "unpinBar": "取消固定工具列"
   },

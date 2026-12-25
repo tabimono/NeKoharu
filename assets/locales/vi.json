@@ -47,7 +47,8 @@
     "moveBar": "Di chuyển thanh",
     "notice": {
       "clone_needs_source": "Nhấn {{alt}} và bấm vào một chỗ sạch để lấy mẫu.",
-      "eraser_needs_raster": "Chọn một lớp điểm ảnh để dùng tẩy."
+      "eraser_needs_raster": "Chọn một lớp điểm ảnh để dùng tẩy.",
+      "no_text_found": "Không tìm thấy chữ trong khung. Công cụ “{{tool}}” đọc toàn bộ khung."
     },
     "unpinBar": "Bỏ ghim thanh"
   },

@@ -47,7 +47,8 @@
     "moveBar": "Déplacer la barre",
     "notice": {
       "clone_needs_source": "Cliquez avec {{alt}} sur une zone propre à copier.",
-      "eraser_needs_raster": "Sélectionnez un calque matriciel pour effacer."
+      "eraser_needs_raster": "Sélectionnez un calque matriciel pour effacer.",
+      "no_text_found": "Aucun texte trouvé dans le cadre. L’outil « {{tool}} » lit le cadre entier."
     },
     "unpinBar": "Détacher la barre"
   },

@@ -56,7 +56,7 @@ fn Networks.detect(mut n: Networks, l: Lanes, mut store: runtime.Store, job: Job
         let crops = found.crops(picture)
         found.averaged(crops, n.styles[0].read([c.1.clone() for c in crops])?)
     } else { [] }
-    l.hand(.Networks, job, mut s, { now => if now.project.page(job.page) is .Some(p) { if job.within is .Some(_) { found.added(p, kernels, config.model.name()) } else { found.ops(p, kernels, config.model.name()) } } else { [] } })?
+    l.hand(.Networks, job, mut s, { now => if now.project.page(job.page) is .Some(p) { if job.within is .Some(own) { found.added(p, own.one, kernels, config.model.name()) } else { found.ops(p, kernels, config.model.name()) } } else { [] } })?
 }
 
 fn Networks.recognize(mut n: Networks, l: Lanes, mut store: runtime.Store, job: Job, mut s: scene.Session) needs { native.Torch, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError, std.json.Bad, std.Malformed, scene.Error, Stopped } {

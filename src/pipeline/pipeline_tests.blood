@@ -241,16 +241,31 @@ test "an area goes onto the layer it names, or those that show, and opens a clea
 
 priv fn glyph(x: u64, y: u64) -> layout.Detection { layout.Detection { label: .Text, score: 0.9, bbox: layout.Box { x0: x.to_f32(), y0: y.to_f32(), x1: x.to_f32() + 8.0, y1: y.to_f32() + 8.0 }, mask: layout.Mask { x, y, g: pix.Grid.filled<u8>(8, 8, 255) } } }
 
-test "a box takes the lettering whose middle is in it from its crop, or is one text itself, and none a block holds" {
-    let picture = pix.Grid.filled<pix.Rgb>(200, 200, pix.Rgb { r: 255, g: 255, b: 255 })
-    let look = Look.into(at_rect(100, 50, 60, 100), picture)
-    assert look.part == at_rect(90, 40, 80, 120)
-    let found = look.detected([glyph(30, 30), glyph(0, 30)], picture, DetectorConfig {})
-    assert found.layout.lettering.len() == 1 && found.layout.lettering[0].bbox.rect().center().x > 120.0
-    let whole = look.detected([glyph(0, 30)], picture, DetectorConfig {})
-    assert whole.masks[0] == .Some((at_rect(100, 50, 60, 100), Vec.filled<u8>(6000, 255)))
-    let page = scene.Page { id: scene.Id.none(), size: scene.Size { width: 200, height: 200 }, background: .None, name: .None, layers: [] }
-    assert whole.added(page, [], "m").len() == 2
+test "a box takes the lettering whose middle is in it from its crop, with its balloon, or is one text itself" {
+    let picture = pix.Grid.filled<pix.Rgb>(300, 300, pix.Rgb { r: 255, g: 255, b: 255 })
+    let rect = at_rect(120, 110, 60, 40)
+    let many = Look.into(Drawn { rect, one: false }, picture)
+    assert many.part == at_rect(60, 50, 180, 160)
+    let balloon = layout.Detection { label: .Bubble, score: 0.9, bbox: layout.Box { x0: 40.0, y0: 40.0, x1: 140.0, y1: 120.0 }, mask: layout.Mask { x: 40, y: 40, g: pix.Grid.filled<u8>(100, 80, 255) } }
+    // One in the box and one beside it, both in the balloon.
+    let seen: Vec<layout.Detection> = [glyph(80, 80), glyph(45, 45), balloon]
+    let page = scene.Page { id: scene.Id.none(), size: scene.Size { width: 300, height: 300 }, background: .None, name: .None, layers: [] }
+    let found = many.detected(seen.clone(), picture, DetectorConfig {})
+    assert found.layout.lettering.len() == 1 && found.layout.bubbles.len() == 1
+    // The balloon, the block in it, and its mask.
+    assert found.added(page, false, [], "m").len() == 3
+    assert many.detected([], picture, DetectorConfig {}).added(page, false, [], "m").len() == 0
+
+    let single = Look.into(Drawn { rect, one: true }, picture)
+    let whole = single.detected(seen.clone(), picture, DetectorConfig {})
+    assert whole.layout.lettering[0].bbox.rect() == geom.Rect.sized(120.0, 110.0, 60.0, 40.0) && whole.added(page, true, [], "m").len() == 3
+    let .Some((masked_at, _)) = whole.masks[0] else { return assert false }
+    assert masked_at.width < 30
+    // With nothing found it's still read, all of it.
+    let unseen = single.detected([], picture, DetectorConfig {})
+    assert unseen.masks[0] == .Some((rect, Vec.filled<u8>(2400, 255))) && unseen.added(page, true, [], "m").len() == 2
     page.layers.push(scene.Layer.of(block_of(whole.layout.lettering[0], .None)))
-    assert whole.added(page, [], "m").len() == 0 && blocks_in(page, at_rect(100, 50, 60, 100)).len() == 1
+    assert found.added(page, true, [], "m").len() == 3 && blocks_in(page, rect).len() == 1
+    let again = Detected { layout: whole.layout.clone(), typography: [.None], masks: [.None] }
+    assert again.added(page, false, [], "m").len() == 0
 }

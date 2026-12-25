@@ -47,7 +47,8 @@
     "moveBar": "移动工具条",
     "notice": {
       "clone_needs_source": "先揿牢 {{alt}} 点一记清爽个地方，当仿制源。",
-      "eraser_needs_raster": "先选一个栅格图层，再好擦。"
+      "eraser_needs_raster": "先选一个栅格图层，再好擦。",
+      "no_text_found": "框里寻勿着文字。“{{tool}}”工具会读整个框。"
     },
     "unpinBar": "取消固定工具条"
   },

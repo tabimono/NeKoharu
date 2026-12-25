@@ -47,7 +47,8 @@
     "moveBar": "نقل الشريط",
     "notice": {
       "clone_needs_source": "انقر مع {{alt}} على موضع نظيف للنسخ منه.",
-      "eraser_needs_raster": "حدد طبقة نقطية للمسح."
+      "eraser_needs_raster": "حدد طبقة نقطية للمسح.",
+      "no_text_found": "لم يُعثر على نص في الإطار. أداة «{{tool}}» تقرأ الإطار كله."
     },
     "unpinBar": "إلغاء تثبيت الشريط"
   },
