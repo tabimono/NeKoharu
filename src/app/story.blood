@@ -118,8 +118,9 @@ fn State.lay_told(mut s: State, host: u64) needs { ui.WindowHost, native.C } {
         }
         s.told = []
         let (at, top): (u64, f32) = (0, 0.0)
-        // The boxes follow the texts, after Find's own.
-        let next: u64 = if s.box_of(.Find) is .Some(_) { 2 } else { 0 } + if s.box_of(.Message) is .Some(_) { 1 } else { 0 }
+        // The texts' boxes stand together, with Find's and the agent's before or after them.
+        let next: u64 = 0
+        while next < s.areas.len() && !(s.areas[next].place is .Source(_) || s.areas[next].place is .Words(_)) { next += 1 }
         for id in s.open[0].session.project.order {
             let page = ToldPage { id, top, tall: 24.0, texts: [] }
             while at < s.plain.len() && s.plain[at].on == id {
@@ -231,7 +232,7 @@ priv fn State.told_page(s: State, mut v: ui.View<Msg>, n: u64) {
     let shown = s.open[0].page == .Some(p.id)
     v.col(p.id.text(), ui.Box { w: .Fill, h: .Fixed { pt: p.tall }, gap: 4.0 }) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, pad: ui.Insets { top: 4.0 } }) { mut v =>
-            v.row("name", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(t.thin(t.primary, 0.1)) }) }) { mut v =>
+            v.row("name", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: v.style(ui.Style { hover_bg: .Some(t.thin(t.primary, 0.1)) }) }) { mut v =>
                 if !shown { v.on_click(.Told(.Page(n))) }
                 v.text("text", s.words.with("navigator.pageNumber", "number", "${n + 1}"), ink(mut v, if shown { t.primary } else { t.muted }, semibold(10.0)))
             }
@@ -245,7 +246,7 @@ priv fn State.told_page(s: State, mut v: ui.View<Msg>, n: u64) {
 fn reading_number(mut v: ui.View<Msg>, t: Theme, n: u64, sfx: bool) {
     let text = "$n"
     let wide = (v.measure_text(text, semibold(9.0)) + 10.0).max(16.0)
-    v.row("number", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(t.primary), bg: .Some(if sfx { t.canvas } else { t.primary }) }) }) { mut v => v.text("text", text, ink(mut v, if sfx { t.primary } else { t.on_primary }, semibold(9.0))) }
+    v.row("number", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { border_w: 1.0, border: .Some(t.primary), bg: .Some(if sfx { t.canvas } else { t.primary }) }) }) { mut v => v.text("text", text, ink(mut v, if sfx { t.primary } else { t.on_primary }, semibold(9.0))) }
 }
 
 /// A text's number and its boxes, highlighted while its layer, or one of a block's parts, is selected. Under its number, while the
@@ -259,12 +260,12 @@ priv fn State.told_text(s: State, mut v: ui.View<Msg>, x: ToldText) {
     let key = p.layer.text()
     let over = picked || v.hover_within(v.scope_id().child(key)) || s.told_menu is .Some((_, _, id)) && id == p.layer
     let name = (if p.words != "" { p.words.clone() } else { p.source.clone() }).replace("\n", " ")
-    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: x.tall }, gap: 4.0, pad: ui.Insets.all(4.0), style: v.style(ui.Style { radius: 6.0, bg: if picked { .Some(t.accent) } else { .None } }) }) { mut v =>
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: x.tall }, gap: 4.0, pad: ui.Insets.all(4.0), style: v.style(ui.Style { bg: if picked { .Some(t.accent) } else { .None } }) }) { mut v =>
         v.col("side", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
             reading_number(mut v, t, p.number, p.sfx)
             if over && p.block {
                 let label = s.words.with("story.translate", "name", p.source.replace("\n", " "))
-                v.stack("translate", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, pad: ui.Insets.all(4.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(t.thin(t.primary, 0.15)), hover_bg: .Some(t.thin(t.primary, 0.25)), border_w: 1.0, border: .Some(t.thin(t.primary, 0.2)), opacity: if p.locked { 0.5 } else { 1.0 } }) }) { mut v =>
+                v.stack("translate", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, pad: ui.Insets.all(4.0), style: v.style(ui.Style { bg: .Some(t.thin(t.primary, 0.15)), hover_bg: .Some(t.thin(t.primary, 0.25)), border_w: 1.0, border: .Some(t.thin(t.primary, 0.2)), opacity: if p.locked { 0.5 } else { 1.0 } }) }) { mut v =>
                     if !p.locked { v.on_click(.Told(.Run { id: p.layer, stage: .Translate })) }
                     v.describe(if p.locked { ui.DISABLED } else { 0 }, label)
                     icon(mut v, "icon", .Languages, 12.0, t.on_accent)
@@ -272,7 +273,7 @@ priv fn State.told_text(s: State, mut v: ui.View<Msg>, x: ToldText) {
                 s.tipped(mut v, label, "", true)
             }
             if over {
-                v.stack("more", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, pad: ui.Insets.all(4.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(t.canvas), hover_bg: .Some(t.hover()), border_w: 1.0, border: .Some(t.border) }) }) { mut v => icon(mut v, "icon", .MoreHorizontal, 12.0, t.muted) }
+                v.stack("more", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, pad: ui.Insets.all(4.0), style: v.style(ui.Style { bg: .Some(t.canvas), hover_bg: .Some(t.hover()), border_w: 1.0, border: .Some(t.border) }) }) { mut v => icon(mut v, "icon", .MoreHorizontal, 12.0, t.muted) }
                 v.on_input { move e => if e.kind is .Down { button, .. } && button is .Left { .Send(.Told(.More(.Some((e.rect.x, e.rect.y + e.rect.h + 4.0, p.layer))))) } else { .Pass } }
                 v.describe(0, s.words.with("navigator.actionsFor", "page", name))
             }
@@ -280,8 +281,8 @@ priv fn State.told_text(s: State, mut v: ui.View<Msg>, x: ToldText) {
         v.col("boxes", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
             if p.kind != "" { v.row("kind", ui.Box { w: .Fill, h: .Fixed { pt: 12.0 }, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v => v.text("text", p.kind.upper(), ink(mut v, t.muted, medium(8.0))) } }
             let wide = s.room.side - 41.0
-            if x.source is .Some(i) { s.boxed(mut v, "source", i, s.words.t("inspector.source"), wide, t.muted, t.input, 6.0, !p.locked) }
-            s.boxed(mut v, "words", x.words, s.words.t(if p.block { "inspector.translation" } else { "inspector.text" }), wide, t.fg, if p.block { t.thin(t.primary, 0.25) } else { t.input }, 6.0, !p.locked)
+            if x.source is .Some(i) { s.boxed(mut v, "source", i, s.words.t("inspector.source"), wide, t.muted, t.input, !p.locked) }
+            s.boxed(mut v, "words", x.words, s.words.t(if p.block { "inspector.translation" } else { "inspector.text" }), wide, t.fg, if p.block { t.thin(t.primary, 0.25) } else { t.input }, !p.locked)
         }
     }
 }
