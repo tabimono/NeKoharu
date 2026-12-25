@@ -12,7 +12,6 @@ Package {
         Dep { name: "imports", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "llm", allow_ffi: true, caps: [.Fs] },
         Dep { name: "native", allow_ffi: true },
-        Dep { name: "page", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "pipeline", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "pix" },
         Dep { name: "psd", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
