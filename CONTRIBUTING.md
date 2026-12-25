@@ -21,4 +21,4 @@ AI tools may assist development or communication, but a human contributor must r
 
 Personally review the complete diff, verify generated claims against the code, understand and be able to explain every change, and provide the same relevant tests and evidence expected from any other contribution.
 
-For more details, read the complete [contributing guide](https://koharu.rs/development/contributing).
+The rules a change follows, and how to build and test, are in [AGENTS.md](AGENTS.md).

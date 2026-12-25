@@ -1,6 +1,6 @@
 # Working on Koharu
 
-Koharu is a local-first manga translator: a Rust workspace with a TypeScript interface, shipped as a desktop app. This file holds durable decision rules only. Architecture, file layouts, crate and helper names, model inventories, commands, and anything else a refactor can change belong in crate READMEs and the docs. Normal Rust, TypeScript, testing, formatting, and Git practices are assumed.
+Koharu is a local-first manga translator: a native desktop app in Blood for Linux and Windows, kept buildable for macOS. This file holds durable decision rules and the traps of building and testing. Architecture, model inventories, and anything else a refactor can change belong in the packages' own comments.
 
 ## Product
 
@@ -21,7 +21,7 @@ Koharu is a local-first manga translator: a Rust workspace with a TypeScript int
 ## Code
 
 - Write the smallest code that does the job. Inline a helper with one caller, keep a small module in its parent, and do not wrap a type without adding a responsibility.
-- Reach for a crate before writing code: a well-known external crate first, then one in this repository. Hand-write only what no crate covers, and prefer a cross-platform crate to per-platform branches.
+- Reach for a library before writing code: a well-known external one first, then a package in this repository. Hand-write only what none covers, and prefer a cross-platform library to per-platform branches.
 - Keep safe public APIs apart from unsafe FFI, dynamic loading, and build integration.
 - Do not hand-edit generated or derived source. Change its input and rerun the generator.
 - Comments explain ownership, invariants, upstream mapping, or a deliberate divergence. Do not narrate straightforward code.
@@ -30,7 +30,7 @@ Koharu is a local-first manga translator: a Rust workspace with a TypeScript int
 
 ## Interface
 
-- User-visible strings go through the translation function and the locale files. Hardcoded English in a translated surface is incomplete.
+- User-visible strings go through the translation function and the locale files in `assets/locales`. Hardcoded English in a translated surface is incomplete.
 - An interface language's display name is that language's own name in every locale.
 - The translation-target language list stays in the active UI language. Drop a country name unless the entry is a real variant.
 - Do not show status the current selection already implies. Do not add a second job kind, cancel path, or counter for an operation an existing command covers.
@@ -53,18 +53,11 @@ Koharu is a local-first manga translator: a Rust workspace with a TypeScript int
 
 ## Verification
 
-- Run the smallest relevant check or focused test once, in the debug profile. Run full suites, other profiles, or end-to-end tests only when asked.
-- Run Cargo through [`cargo gc`](https://github.com/leostera/cargo-gc), such as `cargo gc check` and `cargo gc test`; `bun dev` already does. It removes what old toolchains and lock files left in `target`, and whatever its recent runs did not use, so a build only ever started outside it gets rebuilt. `bun install` installs it.
+- Run the smallest relevant check or focused test once. Run full suites or end-to-end tests only when asked.
 - Add a test only where it protects a real regression boundary. Do not lock a translated phrase, a language display name, a registration string, or a one-line behavior the owner can read. Do not add a second harness for behavior existing tests cover, a test of a compatibility shim, or a benchmark nobody asked for.
 - A model port needs a structured comparison with upstream on identical inputs: shapes, ranges, boxes, scores, masks, and ordering. A green build is not that comparison.
 - A UI change needs a screenshot of the affected state. For truncation, include a long label.
 - A green check is not acceptance.
-
-## Testing
-
-- Automate the UI through a Chrome DevTools Protocol MCP server connected to `http://127.0.0.1:4000`, the debug build's remote debugging endpoint.
-- Capture the canvas with the harness's built-in screenshot tool.
-- Do not use computer use on Windows.
 
 ## Contributing
 
@@ -72,9 +65,9 @@ Koharu is a local-first manga translator: a Rust workspace with a TypeScript int
 - Keep pull-request text short: problem, change, and verification.
 - Never add an AI assistant as a commit co-author, for example through a `Co-Authored-By` trailer.
 
-## The Blood app (branch `blood`)
+## Building and testing
 
-- `src` and `vendor/ui` replace the Rust and TypeScript app stage by stage; the old code is the reference, and goes when the new code matches it. The `.khr` format stays as released.
+- The reference is the Rust and TypeScript Koharu this app was rewritten from: the `main` branch, upstream's `522efea8`. The `.khr` format stays as it released it.
 - `scripts/blood` runs the pinned toolchain in its image: `scripts/blood check src/app`, `scripts/blood test src/canvas`, `scripts/blood build app.main -o out/koharu`. `scripts/appimage` packs that build.
 - After a change to layout or drawing, compare with the reference: `src/compare/package.blood` says how.
 - HarfBuzz is built in the image with FreeType support, since the distribution's is older and sets text differently.

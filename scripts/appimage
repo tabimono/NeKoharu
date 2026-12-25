@@ -9,7 +9,7 @@ held="/root/.cache/tools/appimage-runtime-20251108"
 if [ ! -f "$held" ]; then mkdir -p "$(dirname "$held")"; curl -fsSL "$runtime" -o "$held.new"; echo "$sum  $held.new" | sha256sum -c --quiet; mv "$held.new" "$held"; fi
 dir=$(mktemp -d)
 install -D out/koharu "$dir/usr/bin/koharu"
-install -Dm644 crates/koharu/icons/icon.png "$dir/koharu.png"
+install -Dm644 assets/icon.png "$dir/koharu.png"
 cat > "$dir/koharu.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application

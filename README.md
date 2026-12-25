@@ -1,73 +1,36 @@
 <h1 align="center">Koharu</h1>
 
-<p align="center">ML-powered manga translator, written in <b>Rust</b>.</p>
+<p align="center">A local-first manga translator, written in <a href="https://github.com/anomalyco/blood"><b>Blood</b></a>.</p>
 
-<p align="center">
-<a href="https://github.com/koharu-rs/koharu/releases/latest" target="_blank"><img alt="GitHub Downloads (all assets, all releases)" src="https://img.shields.io/github/downloads/koharu-rs/koharu/total?style=for-the-badge&link=https%3A%2F%2Fgithub.com%2Fkoharu-rs%2Fkoharu%2Freleases%2Flatest"></a>
-</p>
+This is a native rewrite of [koharu-rs/koharu](https://github.com/koharu-rs/koharu): the same features and the same `.khr` projects, without a web view. The Rust and TypeScript version it was checked against is on the `main` branch.
 
-<p align="center">
-<a href="https://trendshift.io/repositories/20649" target="_blank"><img src="https://trendshift.io/api/badge/repositories/20649" alt="koharu-rs%2Fkoharu | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
-</p>
-
-<p align="center">
-<a href="https://koharu.rs/installation" target="_blank">Getting Started</a> · <a href="https://koharu.rs/" target="_blank">Docs</a> · <a href="https://github.com/koharu-rs/koharu/issues" target="_blank">Bug reports</a> · <a href="https://discord.gg/mHvHkxGnUY" target="_blank">Discord</a>
-</p>
-
-<p align="center">
-<a href="https://koharu.rs/ja" target="_blank">日本語</a> | <a href="https://koharu.rs/zh" target="_blank">简体中文</a>
-</p>
-
-Koharu introduces a local-first workflow for manga translation, utilizing the power of ML to automate the process. It combines the capabilities of object detection, OCR, inpainting, and LLMs to create a seamless translation experience.
+Koharu finds the text on a page, reads it, removes it, translates it, and sets the translation in its place.
 
 > [!NOTE]
-> Koharu runs its vision models and LLMs **locally** on your machine to keep your data private and secure.
-
----
-
-![screenshot](packages/docs/screenshot.png)
-
-> [!NOTE]
-> Join our [Discord server](https://discord.gg/mHvHkxGnUY) for support and discussion.
+> Koharu runs its vision models and LLMs **locally** on your machine. Pages and text leave it only through a hosted provider you choose.
 
 ## Features
 
-- [Projects](https://koharu.rs/guides/projects) from PNG, JPEG, WebP, AVIF, and JPEG XL images, archives, and PDFs, with long webtoon strips cut into pages and embedded ICC profiles, such as Adobe RGB, converted to sRGB
-- [Gallery](https://koharu.rs/guides/gallery) for finding series on built-in manga sites and opening a chapter as a project
-- [Selective pipeline](https://koharu.rs/guides/processing) for detection, OCR, translation, and inpainting at page or project scope
-- [Detection, segmentation, and OCR](https://koharu.rs/models/vision) for panels, speech bubbles, text, and sound effects, reading Japanese, Chinese, Korean, and English manga text
-- [Local GGUF inference and hosted providers](https://koharu.rs/models/providers) for LLM translation, including ChatGPT, GitHub Copilot, and Grok sign-in
-- [Generative inpainting](https://koharu.rs/guides/cleanup) for source-text removal and artwork reconstruction
-- [Proofreading](https://koharu.rs/guides/review) for correcting OCR and translation output
-- [GPU-based canvas](https://koharu.rs/guides/canvas) with Photoshop-style tools, from Lasso and Magic Wand to Clone Stamp, and pen pressure, for cleanup, text placement, and page composition
-- [Multilingual text shaping and layout](https://koharu.rs/guides/typesetting) with automatic fitting, font fallback, vertical CJK, ruby, and right-to-left text
-- [PNG, JPEG, WebP, AVIF, JPEG XL, CBZ, PDF, and layered PSD export](https://koharu.rs/guides/export) for flattened delivery and layered editing
-- [Reader](https://koharu.rs/guides/reader) for reading a project as a book, two pages at a time
-- [Agent-driven workflow](https://koharu.rs/agent/projects) with an [MCP server](https://koharu.rs/agent/setup) for AI agents
+- Projects from PNG, JPEG, WebP, AVIF, and JPEG XL images, archives, and PDFs, with long webtoon strips cut into pages and embedded ICC profiles, such as Adobe RGB, converted to sRGB
+- Gallery for finding series on built-in manga sites and opening a chapter as a project
+- Selective pipeline for detection, OCR, translation, and inpainting at page or project scope
+- Detection, segmentation, and OCR for panels, speech bubbles, text, and sound effects, reading Japanese, Chinese, Korean, and English manga text
+- Local GGUF inference and hosted providers for LLM translation, including ChatGPT, GitHub Copilot, and Grok sign-in
+- Generative inpainting for source-text removal and artwork reconstruction
+- Proofreading for correcting OCR and translation output
+- GPU-based canvas with Photoshop-style tools, from Lasso and Magic Wand to Clone Stamp, and pen pressure, for cleanup, text placement, and page composition
+- Multilingual text shaping and layout with automatic fitting, font fallback, vertical CJK, ruby, and right-to-left text
+- PNG, JPEG, WebP, AVIF, JPEG XL, CBZ, PDF, and layered PSD export for flattened delivery and layered editing
+- Reader for reading a project as a book, two pages at a time
+- Agent-driven workflow with an MCP server for AI agents
 
-## Hardware Acceleration
+## Hardware
 
-Koharu supports CUDA on Windows and Linux, ROCm / HIP on x86-64 Windows and Linux, Metal on Apple silicon, and Vulkan on Windows and Linux out of the box. See [Runtime and hardware requirements](https://koharu.rs/hardware) for model-specific guidance.
-
-### CUDA
-
-CUDA 13 requires an NVIDIA Turing-class or newer GPU and an R580 or newer driver. Check NVIDIA's official [CUDA toolkit, driver, and architecture matrix](https://docs.nvidia.com/datacenter/tesla/drivers/cuda-toolkit-driver-and-architecture-matrix.html) and install the [latest NVIDIA driver](https://www.nvidia.com/en-us/drivers/).
-
-### ROCm / HIP
-
-ROCm 10.2 support depends on the exact AMD GPU, operating system, and driver combination. Check AMD's official [ROCm 10.2.0 compatibility matrix](https://rocm.docs.amd.com/en/docs-10.2.0/compatibility/compatibility-matrix.html) and install a compatible [AMD driver](https://www.amd.com/en/support).
-
-### Metal
-
-Metal is available on Apple silicon Macs.
-
-### Vulkan
-
-Vulkan is available on Windows and Linux as an alternative to CUDA and ROCm / HIP. With Vulkan, some models still fall back to the CPU, which is slower.
+Language models, PaddleOCR-VL, and the generative inpainting models run on the GPU through Vulkan, or on the CPU without one. Detection, the other OCR models, and LaMa run on the CPU.
 
 ## Machine Learning Models
 
-Koharu uses separate models for detection, OCR, inpainting, and translation. [Vision and inpainting](https://koharu.rs/models/vision) and [translation](https://koharu.rs/models/translation) have separate model settings.
+Koharu uses separate models for detection, OCR, inpainting, and translation.
 
 ### Computer Vision Models
 
@@ -133,87 +96,22 @@ Subscriptions with sign-in: ChatGPT, [GitHub Copilot](https://github.com/feature
 
 Ollama and LM Studio, at their local addresses or a base URL you set, and one OpenAI-compatible endpoint at its base URL.
 
-## Installation
+## Building
 
-Download release builds from the [releases page](https://github.com/koharu-rs/koharu/releases/latest). [Installation requirements and first launch](https://koharu.rs/installation) vary by operating system.
-
-Builds are available for Windows (x64), macOS (Apple silicon), and Linux (x86-64 and ARM64).
-
-### WinGet
-
-Install on Windows with [winget](https://learn.microsoft.com/en-us/windows/package-manager/winget/):
+Both builds are made on Linux and need only [Podman](https://podman.io/) and [Blood](https://github.com/anomalyco/blood); the first one builds the image with everything else.
 
 ```bash
-winget install --id mayocream.koharu
+# Linux x86-64: out/Koharu-x86_64.AppImage
+scripts/blood build app.main -o out/koharu
+scripts/appimage
+
+# Windows x64: out/Koharu-setup.exe
+scripts/windows
 ```
 
-### Homebrew
+Building for Windows downloads Microsoft's headers and libraries and accepts their license.
 
-Install on macOS with [Homebrew](https://brew.sh/):
-
-```bash
-brew install --cask koharu
-```
-
-## Troubleshooting
-
-Startup, runtime, model, and provider errors are covered in [Troubleshooting](https://koharu.rs/reference/troubleshooting). Koharu writes a log file of its INFO messages and above; its location is listed in [Formats and data](https://koharu.rs/reference/data#logs). Set `RUST_LOG` to `debug` or `trace` for verbose logs in a terminal:
-
-```bash
-# macOS / Linux
-RUST_LOG=debug koharu
-# Windows (PowerShell)
-$env:RUST_LOG="debug"; koharu.exe
-```
-
-## Development
-
-Platform dependencies and validation commands for local builds are listed in [Development Setup](https://koharu.rs/development/setup).
-
-### Prerequisites
-
-- [Rust](https://www.rust-lang.org/tools/install) 1.97.1 or later (Rust 2024 edition)
-- [Bun](https://bun.sh/) 1.3.14 or later
-- [LLVM](https://llvm.org/) 22.1.8 or later
-- [CMake](https://cmake.org/), and [Ninja](https://ninja-build.org/) on Windows
-- [NASM](https://www.nasm.us/) on x86-64
-
-### Install dependencies
-
-```bash
-bun install
-```
-
-### Development
-
-```bash
-bun dev
-```
-
-### Build
-
-```bash
-bun run build
-```
-
-The executable is written to `target/release`.
-
-## Sponsorship
-
-If Koharu is useful in your workflow, consider sponsoring the project.
-
-- [GitHub Sponsors](https://github.com/sponsors/mayocream)
-- [Patreon](https://www.patreon.com/mayocream)
-
-![sponsors](./.github/sponsorkit/sponsors.svg)
-
-## Contributors ❤️
-
-Thanks to all the contributors who have helped make Koharu better!
-
-<a href="https://github.com/koharu-rs/koharu/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=koharu-rs/koharu" />
-</a>
+Run a package's tests with `scripts/blood test src/canvas`.
 
 ## License
 

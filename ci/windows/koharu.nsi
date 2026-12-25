@@ -20,8 +20,8 @@ VIAddVersionKey FileDescription "Koharu Setup"
 VIAddVersionKey FileVersion "${VERSION}"
 VIAddVersionKey LegalCopyright "MIT OR Apache-2.0"
 
-!define MUI_ICON "..\..\crates\koharu\icons\icon.ico"
-!define MUI_UNICON "..\..\crates\koharu\icons\icon.ico"
+!define MUI_ICON "..\..\assets\icon.ico"
+!define MUI_UNICON "..\..\assets\icon.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\koharu.exe"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES

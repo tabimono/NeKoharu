@@ -166,46 +166,46 @@ static const uint8_t hosted_models[] = {
 #embed "../../hosted/models.json"
 };
 static const uint8_t locale_ar[] = {
-#embed "../../../packages/koharu/public/locales/ar/translation.json"
+#embed "../../../assets/locales/ar.json"
 };
 static const uint8_t icon[] = {
-#embed "../../../packages/koharu/public/icon.png"
+#embed "../../../assets/icon-128.png"
 };
 static const uint8_t locale_en_US[] = {
-#embed "../../../packages/koharu/public/locales/en-US/translation.json"
+#embed "../../../assets/locales/en-US.json"
 };
 static const uint8_t locale_es_ES[] = {
-#embed "../../../packages/koharu/public/locales/es-ES/translation.json"
+#embed "../../../assets/locales/es-ES.json"
 };
 static const uint8_t locale_fr_FR[] = {
-#embed "../../../packages/koharu/public/locales/fr-FR/translation.json"
+#embed "../../../assets/locales/fr-FR.json"
 };
 static const uint8_t locale_ja_JP[] = {
-#embed "../../../packages/koharu/public/locales/ja-JP/translation.json"
+#embed "../../../assets/locales/ja-JP.json"
 };
 static const uint8_t locale_ko_KR[] = {
-#embed "../../../packages/koharu/public/locales/ko-KR/translation.json"
+#embed "../../../assets/locales/ko-KR.json"
 };
 static const uint8_t locale_pt_BR[] = {
-#embed "../../../packages/koharu/public/locales/pt-BR/translation.json"
+#embed "../../../assets/locales/pt-BR.json"
 };
 static const uint8_t locale_ru_RU[] = {
-#embed "../../../packages/koharu/public/locales/ru-RU/translation.json"
+#embed "../../../assets/locales/ru-RU.json"
 };
 static const uint8_t locale_tr_TR[] = {
-#embed "../../../packages/koharu/public/locales/tr-TR/translation.json"
+#embed "../../../assets/locales/tr-TR.json"
 };
 static const uint8_t locale_vi[] = {
-#embed "../../../packages/koharu/public/locales/vi/translation.json"
+#embed "../../../assets/locales/vi.json"
 };
 static const uint8_t locale_wuu[] = {
-#embed "../../../packages/koharu/public/locales/wuu/translation.json"
+#embed "../../../assets/locales/wuu.json"
 };
 static const uint8_t locale_zh_CN[] = {
-#embed "../../../packages/koharu/public/locales/zh-CN/translation.json"
+#embed "../../../assets/locales/zh-CN.json"
 };
 static const uint8_t locale_zh_TW[] = {
-#embed "../../../packages/koharu/public/locales/zh-TW/translation.json"
+#embed "../../../assets/locales/zh-TW.json"
 };
 
 #define ENTRY(name, data) {name, data, sizeof data}

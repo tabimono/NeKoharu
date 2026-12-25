@@ -1,6 +1,6 @@
 // What Windows shows of koharu.exe; VERSION and NUMBERS come from scripts/windows.
 #include <winver.h>
-1 ICON "../../crates/koharu/icons/icon.ico"
+1 ICON "../../assets/icon.ico"
 1 24 "koharu.manifest"
 1 VERSIONINFO
 FILEVERSION NUMBERS

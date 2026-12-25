@@ -1,6 +1,6 @@
-/// Checks this app against what the Rust Koharu made of the same project: run
+/// Checks this app against what the reference on `main` made of the same project: run there
 /// `cargo run -p koharu-renderer --example golden DIR`, then this with DIR. Each
-/// model's comparison says in its file what it takes. Goes when the Rust code goes.
+/// model's comparison says in its file what it takes.
 Package {
     name: "compare"
     entry: "compare.main"
