@@ -18,7 +18,7 @@ namespace runtime
 /// Why a transfer failed that its user stopped.
 pub const STOPPED: str = "stopped"
 /// The user agent every transfer sends.
-priv const AGENT: str = "tsurugi/0.131.0"
+priv const AGENT: str = "tsurugi/0.131.1"
 priv const RANGE: u64 = 67108864
 /// How often a part that breaks off is asked for again.
 priv const TRIES: u32 = 3

@@ -2,7 +2,7 @@
 namespace pipeline
 
 /// The app's version, which a model's record names.
-pub const VERSION: str = "0.131.0"
+pub const VERSION: str = "0.131.1"
 
 @derive(Copy, Eq, Ord, std.Hash, std.Json) @std.Json(rename_all: "snake_case") pub enum Stage { Detect, Recognize, Inpaint, Translate }
 
