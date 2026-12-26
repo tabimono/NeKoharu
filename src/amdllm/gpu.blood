@@ -1,0 +1,128 @@
+/// Typed wrapper over `native.Llama`'s `bc_*` Vulkan bridge symbols.
+namespace amdllm
+
+pub struct GpuError { pub message: str }
+
+@derive(Copy)
+pub struct Buf { priv raw: u64 }
+
+@derive(Copy)
+pub struct Pipe { priv raw: u64 }
+
+@derive(Copy)
+pub struct Gpu {
+    priv dev: u64
+    priv queue: u64
+    priv lib: u64
+}
+
+@derive(Copy)
+pub struct Enc {
+    priv cb: u64
+    priv enc: u64
+}
+
+@derive(Copy)
+pub struct GpuSpan {
+    pub start_ns: u64
+    pub end_ns: u64
+}
+
+priv fn check(rc: i32) needs { native.Llama } fails { GpuError } {
+    if rc != 0 {
+        let raw: [u8; 2048] = [0; 2048]
+        let n = native.Llama.bc_last_error(mut raw)
+        let text = std.text.from_utf8_slice(raw[0..n]) catch { std.Malformed { .. } => "unreadable Vulkan error" }
+        fail GpuError { message: text }
+    }
+}
+
+pub fn Gpu.open() -> Gpu needs { native.Llama } fails { GpuError } {
+    let dev: u64 = 0
+    let queue: u64 = 0
+    check(native.Llama.bc_device_open(mut dev, mut queue))?
+    let lib: u64 = 0
+    try { check(native.Llama.bc_library_new(dev, mut lib))? } catch {
+        GpuError { message } => {
+            native.Llama.bc_release(queue)
+            native.Llama.bc_release(dev)
+            fail GpuError { message }
+        }
+    }
+    Gpu { dev: dev, queue: queue, lib: lib }
+}
+
+pub fn Gpu.close(g: Gpu) needs { native.Llama } {
+    native.Llama.bc_release(g.lib)
+    native.Llama.bc_release(g.queue)
+    native.Llama.bc_release(g.dev)
+}
+
+pub fn Gpu.info(g: Gpu, what: u32) -> u64 needs { native.Llama } { native.Llama.bc_device_info(g.dev, what) }
+
+pub fn Gpu.map_file(g: Gpu, path: str, mut file_len: u64) -> Buf needs { native.Llama } fails { GpuError } {
+    let raw: u64 = 0
+    check(native.Llama.bc_map_file(g.dev, path, mut raw, mut file_len))?
+    Buf { raw: raw }
+}
+
+pub fn Gpu.buffer(g: Gpu, len: u64) -> Buf needs { native.Llama } fails { GpuError } {
+    let raw: u64 = 0
+    check(native.Llama.bc_buffer_new(g.dev, len, mut raw))?
+    Buf { raw: raw }
+}
+
+pub fn Gpu.pipeline(g: Gpu, name: str, consts: [u32]) -> Pipe needs { native.Llama } fails { GpuError } {
+    let raw: u64 = 0
+    check(native.Llama.bc_pipeline_new(g.dev, g.lib, name, consts, mut raw))?
+    Pipe { raw: raw }
+}
+
+pub fn Gpu.resident(g: Gpu, bufs: [Buf]) needs { native.Llama } fails { GpuError } {
+    let raws: Vec<u64> = [b.raw for b in bufs]
+    let set: u64 = 0
+    check(native.Llama.bc_residency_new(g.dev, g.queue, raws, mut set))?
+    native.Llama.bc_release(set)
+}
+
+pub fn Gpu.begin(g: Gpu) -> Enc needs { native.Llama } fails { GpuError } {
+    let cb: u64 = 0
+    let enc: u64 = 0
+    check(native.Llama.bc_cb_begin(g.queue, mut cb, mut enc))?
+    Enc { cb: cb, enc: enc }
+}
+
+pub fn Buf.write(b: Buf, off: u64, src: [u8]) needs { native.Llama } fails { GpuError } {
+    check(native.Llama.bc_buffer_write(b.raw, off, src))?
+}
+
+pub fn Buf.read(b: Buf, off: u64, mut dst: [u8]) needs { native.Llama } fails { GpuError } {
+    check(native.Llama.bc_buffer_read(b.raw, off, mut dst))?
+}
+
+pub fn Buf.release(b: Buf) needs { native.Llama } { native.Llama.bc_release(b.raw) }
+
+pub fn Enc.pipe(e: Enc, p: Pipe) needs { native.Llama } fails { GpuError } { check(native.Llama.bc_enc_pipeline(e.enc, p.raw))? }
+
+pub fn Enc.buf(e: Enc, index: u32, b: Buf, off: u64) needs { native.Llama } fails { GpuError } {
+    check(native.Llama.bc_enc_buffer(e.enc, index, b.raw, off))?
+}
+
+pub fn Enc.params(e: Enc, index: u32, words: [u32]) needs { native.Llama } fails { GpuError } {
+    check(native.Llama.bc_enc_u32s(e.enc, index, words))?
+}
+
+pub fn Enc.dispatch(e: Enc, groups: [u32; 3], threads: [u32; 3]) needs { native.Llama } fails { GpuError } {
+    check(native.Llama.bc_enc_dispatch(e.enc, groups[0], groups[1], groups[2], threads[0], threads[1], threads[2]))?
+}
+
+pub fn Enc.barrier(e: Enc) needs { native.Llama } fails { GpuError } { check(native.Llama.bc_enc_barrier(e.enc))? }
+
+pub fn Enc.submit(e: Enc) needs { native.Llama } fails { GpuError } { check(native.Llama.bc_cb_commit(e.cb, e.enc))? }
+
+pub fn Enc.wait(e: Enc) -> GpuSpan needs { native.Llama } fails { GpuError } {
+    let t0: u64 = 0
+    let t1: u64 = 0
+    check(native.Llama.bc_cb_wait(e.cb, mut t0, mut t1))?
+    GpuSpan { start_ns: t0, end_ns: t1 }
+}

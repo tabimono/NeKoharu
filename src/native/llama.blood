@@ -35,6 +35,28 @@ pub shareable extern service Llama {
     fn sample(m: i64, s: i64, index: i32, mask: [u8]) -> i32 = "kh_llama_sample";
     fn render(source: std.ffi.CStr, vars: std.ffi.CStr) -> i64 = "kh_llama_render";
     fn cores() -> i32 = "kh_cores";
+    // AMD Linux Vulkan 1.3 LLM backend (llama_amd.blood); stubbed on Windows.
+    fn bc_last_error(mut buf: [u8]) -> u64 = "bc_last_error";
+    fn bc_device_open(mut out_dev: u64, mut out_queue: u64) -> i32 = "bc_device_open";
+    fn bc_device_info(dev: u64, what: u32) -> u64 = "bc_device_info";
+    fn bc_map_file(dev: u64, path: [u8], mut out_buf: u64, mut out_file_len: u64) -> i32 = "bc_map_file";
+    fn bc_buffer_new(dev: u64, len: u64, mut out_buf: u64) -> i32 = "bc_buffer_new";
+    fn bc_buffer_write(buf: u64, off: u64, src: [u8]) -> i32 = "bc_buffer_write";
+    fn bc_buffer_read(buf: u64, off: u64, mut dst: [u8]) -> i32 = "bc_buffer_read";
+    fn bc_library_new(dev: u64, mut out_lib: u64) -> i32 = "bc_library_new";
+    fn bc_pipeline_new(dev: u64, lib: u64, name: [u8], consts: [u32], mut out_pipe: u64) -> i32 = "bc_pipeline_new";
+    fn bc_pipeline_info(pipe: u64, what: u32) -> u64 = "bc_pipeline_info";
+    fn bc_residency_new(dev: u64, queue: u64, bufs: [u64], mut out_set: u64) -> i32 = "bc_residency_new";
+    fn bc_cb_begin(queue: u64, mut out_cb: u64, mut out_enc: u64) -> i32 = "bc_cb_begin";
+    fn bc_enc_pipeline(enc: u64, pipe: u64) -> i32 = "bc_enc_pipeline";
+    fn bc_enc_buffer(enc: u64, index: u32, buf: u64, off: u64) -> i32 = "bc_enc_buffer";
+    fn bc_enc_u32s(enc: u64, index: u32, src: [u32]) -> i32 = "bc_enc_u32s";
+    fn bc_enc_threadgroup_mem(enc: u64, index: u32, bytes: u64) -> i32 = "bc_enc_threadgroup_mem";
+    fn bc_enc_dispatch(enc: u64, gx: u32, gy: u32, gz: u32, tx: u32, ty: u32, tz: u32) -> i32 = "bc_enc_dispatch";
+    fn bc_enc_barrier(enc: u64) -> i32 = "bc_enc_barrier";
+    fn bc_cb_commit(cb: u64, enc: u64) -> i32 = "bc_cb_commit";
+    fn bc_cb_wait(cb: u64, mut out_t0: u64, mut out_t1: u64) -> i32 = "bc_cb_wait";
+    fn bc_release(handle: u64) = "bc_release";
 }
 
 /// Loads llama.cpp's libraries, once for the life of the process.
@@ -61,6 +83,7 @@ pub fn rendered(template: str, vars: str) -> str needs { Llama, C } fails { Fail
 }
 
 @derive(Copy) pub struct Gguf { priv handle: i64 }
+pub fn Gguf.none() -> Gguf { Gguf { handle: 0 } }
 /// What a model's file says of it.
 pub struct GgufFacts { pub recurrent: bool, pub window: u32, pub adds_bos: bool, pub bos: str, pub eos: str, pub template: str }
 

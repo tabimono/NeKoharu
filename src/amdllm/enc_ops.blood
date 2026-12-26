@@ -1,0 +1,153 @@
+/// Encoders for the small kernels in `ops.metal`.
+namespace amdllm
+
+@derive(Copy)
+pub struct OpsPipes {
+    priv embed: Pipe
+    priv em_q4_0: Pipe
+    priv em_q4_k: Pipe
+    priv em_q8_0: Pipe
+    priv em_f16: Pipe
+    priv em_bf16: Pipe
+    priv rms_norm: Pipe
+    priv add_rms_norm: Pipe
+    priv rope_q: Pipe
+    priv kv_store: Pipe
+    priv rope_q_split: Pipe
+    priv kv_store_split: Pipe
+    priv swiglu: Pipe
+    priv add: Pipe
+    priv argmax: Pipe
+}
+
+pub fn OpsPipes.open(g: Gpu, s: Shape) -> OpsPipes needs { native.Llama } fails { GpuError } {
+    let c = s.consts()
+    let em6 = g.pipeline("embed_q6_K", c)?
+    let rq = g.pipeline("rope_q_split", c)?
+    let kv = g.pipeline("kv_store_split", c)?
+    OpsPipes {
+        embed: em6,
+        em_q4_0: em6,
+        em_q4_k: em6,
+        em_q8_0: em6,
+        em_f16: em6,
+        em_bf16: em6,
+        rms_norm: g.pipeline("rms_norm", c)?,
+        add_rms_norm: g.pipeline("add_rms_norm", c)?,
+        rope_q: rq,
+        kv_store: kv,
+        rope_q_split: rq,
+        kv_store_split: kv,
+        swiglu: g.pipeline("swiglu", c)?,
+        add: g.pipeline("add", c)?,
+        argmax: g.pipeline("argmax", c)?,
+    }
+}
+
+/// The same pipelines with the rotation layout of Qwen files: `enc_rope_q` and `enc_kv_store`
+/// rotate pairs (i, i + D/2) in place of the neighbors (2i, 2i + 1).
+pub fn OpsPipes.split_rope(p: OpsPipes) -> OpsPipes {
+    let out = p
+    out.rope_q = p.rope_q_split
+    out.kv_store = p.kv_store_split
+    out
+}
+
+/// out[i] = row `tokens[i]` of the weight `t` (any `token_embd` type the loader accepts), as float [n, t.n_in].
+pub fn OpsPipes.enc_embed(p: OpsPipes, e: Enc, w: Buf, t: TensorRef, tokens: At, out: At, n: u32) needs { native.Llama } fails { GpuError } {
+    let pipe = match t.ggml_type {
+        14 => p.embed
+        2 => p.em_q4_0
+        12 => p.em_q4_k
+        8 => p.em_q8_0
+        1 => p.em_f16
+        30 => p.em_bf16
+        _ => fail GpuError { message: "enc_embed: unsupported token_embd type ${t.ggml_type}" }
+    }
+    e.pipe(pipe)?
+    e.buf(0, tokens.buf, tokens.off)?
+    e.buf(1, w, t.off)?
+    e.buf(2, out.buf, out.off)?
+    e.params(3, [t.n_in, n, t.row_bytes])?
+    e.dispatch([(t.n_in + 255) / 256, n, 1u32], [256u32, 1u32, 1u32])?
+}
+
+/// out [n, n_embd] = rms_norm(x [n, n_embd]) * w [n_embd].
+pub fn OpsPipes.enc_rms_norm(p: OpsPipes, e: Enc, x: At, w: At, out: At, n: u32, n_embd: u32, eps: f32) needs { native.Llama } fails { GpuError } {
+    e.pipe(p.rms_norm)?
+    e.buf(0, x.buf, x.off)?
+    e.buf(1, w.buf, w.off)?
+    e.buf(2, out.buf, out.off)?
+    e.params(3, [n, n_embd, eps.to_bits()])?
+    e.dispatch([n, 1u32, 1u32], [256u32, 1u32, 1u32])?
+}
+
+/// Fused x += res; out = rms_norm(x) * w.
+pub fn OpsPipes.enc_add_rms_norm(p: OpsPipes, e: Enc, x: At, res: At, w: At, out: At, n: u32, n_embd: u32, eps: f32) needs { native.Llama } fails { GpuError } {
+    e.pipe(p.add_rms_norm)?
+    e.buf(0, x.buf, x.off)?
+    e.buf(1, res.buf, res.off)?
+    e.buf(2, w.buf, w.off)?
+    e.buf(3, out.buf, out.off)?
+    e.params(4, [n, n_embd, eps.to_bits()])?
+    e.dispatch([n, 1u32, 1u32], [256u32, 1u32, 1u32])?
+}
+
+/// q_out [n, s.heads, s.head_dim] = q_in rotated by pos[i] * inv_freq, neighboring pairs unless `split_rope`.
+pub fn OpsPipes.enc_rope_q(p: OpsPipes, e: Enc, s: Shape, q_in: At, q_out: At, inv_freq: At, pos: At, n: u32) needs { native.Llama } fails { GpuError } {
+    let pairs = s.heads * s.head_dim / 2
+    e.pipe(p.rope_q)?
+    e.buf(0, q_in.buf, q_in.off)?
+    e.buf(1, q_out.buf, q_out.off)?
+    e.buf(2, inv_freq.buf, inv_freq.off)?
+    e.buf(3, pos.buf, pos.off)?
+    e.params(4, [n, s.heads, s.head_dim, 0u32])?
+    e.dispatch([(pairs + 63) / 64, n, 1u32], [64u32, 1u32, 1u32])?
+}
+
+/// Rotates k [n, G*D] by pos, converts k and v to half, and writes row `i`, KV head `g` at
+/// element `row_base[i] + g * head_stride` of the K and V caches.
+pub fn OpsPipes.enc_kv_store(p: OpsPipes, e: Enc, s: Shape, k: At, v: At, k_cache: At, v_cache: At, inv_freq: At, pos: At, row_base: At, n: u32, head_stride: u32) needs { native.Llama } fails { GpuError } {
+    let pairs = s.kv_heads * s.head_dim / 2
+    e.pipe(p.kv_store)?
+    e.buf(0, k.buf, k.off)?
+    e.buf(1, v.buf, v.off)?
+    e.buf(2, k_cache.buf, k_cache.off)?
+    e.buf(3, v_cache.buf, v_cache.off)?
+    e.buf(4, inv_freq.buf, inv_freq.off)?
+    e.buf(5, pos.buf, pos.off)?
+    e.buf(6, row_base.buf, row_base.off)?
+    e.params(7, [n, s.kv_heads, s.head_dim, head_stride])?
+    e.dispatch([(pairs + 63) / 64, n, 1u32], [64u32, 1u32, 1u32])?
+}
+
+/// out[i] = silu(gate[i]) * up[i] for `count` elements (float4 vectorized).
+pub fn OpsPipes.enc_swiglu(p: OpsPipes, e: Enc, gate: At, up: At, out: At, count: u32) needs { native.Llama } fails { GpuError } {
+    let n4 = count / 4
+    e.pipe(p.swiglu)?
+    e.buf(0, gate.buf, gate.off)?
+    e.buf(1, up.buf, up.off)?
+    e.buf(2, out.buf, out.off)?
+    e.params(3, [count, 1u32, 0u32])?
+    e.dispatch([(n4 + 255) / 256, 1u32, 1u32], [256u32, 1u32, 1u32])?
+}
+
+/// out[i] = a[i] + b[i] for `count` elements (float4 vectorized).
+pub fn OpsPipes.enc_add(p: OpsPipes, e: Enc, a: At, b: At, out: At, count: u32) needs { native.Llama } fails { GpuError } {
+    let n4 = count / 4
+    e.pipe(p.add)?
+    e.buf(0, a.buf, a.off)?
+    e.buf(1, b.buf, b.off)?
+    e.buf(2, out.buf, out.off)?
+    e.params(3, [count, 1u32, 0u32])?
+    e.dispatch([(n4 + 255) / 256, 1u32, 1u32], [256u32, 1u32, 1u32])?
+}
+
+/// tokens[i] = the lowest index of the largest value in row `i` of logits [n_rows, n_vocab].
+pub fn OpsPipes.enc_argmax(p: OpsPipes, e: Enc, logits: At, tokens: At, n_rows: u32, n_vocab: u32) needs { native.Llama } fails { GpuError } {
+    e.pipe(p.argmax)?
+    e.buf(0, logits.buf, logits.off)?
+    e.buf(1, tokens.buf, tokens.off)?
+    e.params(2, [n_vocab, n_rows, 0u32])?
+    e.dispatch([n_rows, 1u32, 1u32], [1024u32, 1u32, 1u32])?
+}

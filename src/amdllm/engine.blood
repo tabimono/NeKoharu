@@ -1,0 +1,129 @@
+/// High-level AMD Linux Vulkan LLM engine for Tsurugi's `llm.Local`.
+/// Only activates on Linux with an AMD GPU (PCI vendor ID 0x1002) and supported Qwen3/Qwen3-VL Q4_K/Q6_K models.
+/// Returns `None` on any other platform, GPU, model architecture, or load error so Tsurugi falls back to llama.cpp.
+namespace amdllm
+
+priv const AMD_VENDOR_ID: u64 = 0x1002
+
+pub struct Engine {
+    g: Gpu
+    gr: Graph
+    tok: Tokenizer
+    pub context: i64
+    pub template: str
+    pub bos: str
+    pub eos: str
+    pub adds_bos: bool
+    /// Cached shared-prefix tokens currently held in `gr.shared_k/v`.
+    prefix_held: Vec<u32>
+}
+
+/// Tries to open `path` on the native AMD Vulkan backend. Returns `None` on non-AMD, Windows, or unsupported models.
+pub fn Engine.try_open(path: str, max_ctx: i64) -> Option<Engine> needs { native.Llama, std.sys.Fs } {
+    let .Some(g) = (try Gpu.open()).ok() else { return .None }
+    if g.info(4) != AMD_VENDOR_ID {
+        g.close()
+        return .None
+    }
+    let res = try {
+        let m = Model.open(g, path)?
+        let c = m.config
+        if c.head_dim != 128 || c.heads / c.kv_heads != 4 {
+            m.buf.release()
+            m.repacked.release()
+            fail GpuError { message: "unsupported head geometry" }
+        }
+        let template = gguf.get_str(m.head, "tokenizer.chat_template") ?? ""
+        let tok = Tokenizer.from_head(m.head)?
+        let bos = std.text.from_utf8_lossy(tok.token_bytes(c.bos))
+        let eos = std.text.from_utf8_lossy(tok.token_bytes(c.eos))
+        let adds_bos = tok.add_bos
+        let cap = std.num.min(max_ctx, 8192i64).to_u32()
+        let prefix_cap = if cap > 2048 { cap - 1024 } else { cap / 2 }
+        let tail_cap = cap - prefix_cap
+        let gr = Graph.open(g, m, prefix_cap, tail_cap, 1)?
+        gr.set_eog(tok.eog.clone())?
+        Engine { g, gr, tok, context: cap.to_i64(), template, bos, eos, adds_bos, prefix_held: [] }
+    }
+    match res {
+        .Ok(eng) => .Some(eng)
+        .Err(_) => {
+            g.close()
+            .None
+        }
+    }
+}
+
+pub fn Engine.close(move e: Engine) needs { native.Llama } {
+    e.g.close()
+}
+
+pub fn Engine.encode(e: Engine, text: str) -> Vec<i32> {
+    let ids = e.tok.encode(text, e.tok.add_bos)
+    [id.to_i32() for id in ids]
+}
+
+pub fn Engine.piece(e: Engine, token: i32) -> Vec<u8> {
+    if token < 0 { return [] }
+    e.tok.token_bytes(token.to_u32())
+}
+
+pub fn Engine.pieces(e: Engine) -> (Vec<u8>, Vec<u32>, Vec<bool>) {
+    let n = e.gr.config.n_vocab.to_u64()
+    let texts: Vec<u8> = []
+    let starts: Vec<u32> = []
+    let ends: Vec<bool> = []
+    for i in 0u64..n {
+        starts.push(texts.len().to_u32())
+        let b = e.tok.token_bytes(i.to_u32())
+        texts.append_copy(b)
+        ends.push(e.tok.is_eog(i.to_u32()))
+    }
+    starts.push(texts.len().to_u32())
+    (texts, starts, ends)
+}
+
+pub fn Engine.ends(e: Engine, token: i32) -> bool {
+    if token < 0 { return true }
+    e.tok.is_eog(token.to_u32())
+}
+
+/// Resets shared prefix when it diverges, prefills the prompt (except the last token), and decodes the last token.
+/// Returns the argmax token ID and leaves `logits_row(0)` ready for sampling or grammar masking.
+pub fn Engine.begin_prompt(mut e: Engine, tokens: [i32]) -> i32 needs { native.Llama } fails { GpuError } {
+    let n = tokens.len()
+    if n == 0 { fail GpuError { message: "empty prompt" } }
+    let u: Vec<u32> = [t.to_u32() for t in tokens]
+    if n > 1 {
+        let want = u[0..(n - 1)]
+        // Reuse shared KV cache prefix when the new prompt starts with the exact previously cached prefix.
+        let same: u64 = 0
+        let lim = std.num.min(e.prefix_held.len(), want.len())
+        while same < lim && e.prefix_held[same] == want[same] { same += 1 }
+        if same < e.prefix_held.len() {
+            e.gr.prefix_len = 0
+            e.prefix_held.clear()
+            same = 0
+        }
+        if same < want.len() {
+            e.gr.prefill(want[same..want.len()])?
+            for i in same..want.len() { e.prefix_held.push(want[i]) }
+        }
+    } else {
+        e.gr.prefix_len = 0
+        e.prefix_held.clear()
+    }
+    let last = u[n - 1]
+    let pos = (n - 1).to_u32()
+    let next = e.gr.decode_step([last], [pos], [1u32], 1)?[0]
+    next.to_i32()
+}
+
+pub fn Engine.step(mut e: Engine, token: i32, pos: i32, tail_len: i32) -> i32 needs { native.Llama } fails { GpuError } {
+    let next = e.gr.decode_step([token.to_u32()], [pos.to_u32()], [tail_len.to_u32()], 1)?[0]
+    next.to_i32()
+}
+
+pub fn Engine.logits(e: Engine) -> Vec<f32> needs { native.Llama } fails { GpuError } {
+    e.gr.logits_row(0)?
+}

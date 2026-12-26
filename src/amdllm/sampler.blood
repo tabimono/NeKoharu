@@ -1,0 +1,195 @@
+/// Token sampling on the CPU, in llama.cpp's default order:
+/// penalties, top-k, top-p, min-p, temperature, then one draw.
+/// A logit of -FLT_MAX or -Inf bans its token: it is never kept and never drawn. A NaN or +Inf
+/// logit is an error, as is a vector where every token is banned.
+namespace amdllm
+
+@derive(Copy)
+pub struct SampleParams {
+    /// 0 or less picks the most likely token.
+    pub temperature: f32
+    /// 0 keeps every token.
+    pub top_k: u32
+    /// 1 or more keeps every token.
+    pub top_p: f32
+    /// 0 or less keeps every token.
+    pub min_p: f32
+    /// 1 turns the penalty off.
+    pub repeat_penalty: f32
+    /// Number of recent tokens the penalty looks at.
+    pub repeat_last_n: u32
+    pub seed: u64
+}
+
+pub fn SampleParams.greedy() -> SampleParams {
+    SampleParams { temperature: 0.0f32, top_k: 40, top_p: 0.95f32, min_p: 0.05f32, repeat_penalty: 1.0f32, repeat_last_n: 64, seed: 0 }
+}
+
+/// True when the GPU argmax gives the same answer, so the logits need no readback.
+pub fn SampleParams.is_plain_greedy(p: SampleParams) -> bool { p.temperature <= 0.0f32 && p.repeat_penalty == 1.0f32 }
+
+pub struct Sampler {
+    pub params: SampleParams
+    priv rng: std.rand.Rng
+    priv recent: Vec<u32>
+}
+
+/// One token that can still be drawn, with its probability.
+@derive(Copy)
+pub struct Cand { pub id: u32, pub logit: f32, pub p: f32 }
+
+pub fn Sampler.new(p: SampleParams) -> Sampler {
+    Sampler { params: p, rng: std.rand.seeded(p.seed), recent: [] }
+}
+
+/// Records a prompt or generated token for the repetition penalty.
+pub fn Sampler.accept(mut s: Sampler, id: u32) {
+    let cap = s.params.repeat_last_n.to_u64()
+    if cap == 0 { return }
+    if s.recent.len() >= cap { let _ = s.recent.remove(0) ?? 0u32 }
+    s.recent.push(id)
+}
+
+/// True for a banned token: `ignore_eos` masks with -FLT_MAX, and -Inf means the same.
+priv fn banned(x: f32) -> bool { x <= -std.f32.MAX }
+
+/// Bans every token of `ids` in `logits`, as `ignore_eos` does. An ID outside `logits` is an error.
+pub fn ban(mut logits: Vec<f32>, ids: [u32]) fails { GpuError } {
+    for id in ids {
+        if id.to_u64() >= logits.len() { fail GpuError { message: "end-of-generation token $id is outside the model's ${logits.len()} logits" } }
+        logits[id.to_u64()] = -std.f32.MAX
+    }
+}
+
+/// `a` ranks below `b`: smaller logit, or the same logit and a larger ID.
+priv fn below(a: Cand, b: Cand) -> bool { a.logit < b.logit || (a.logit == b.logit && a.id > b.id) }
+
+/// Restores the min-heap property below `i`.
+priv fn sift(mut h: Vec<Cand>, at: u64) {
+    let i = at
+    let n = h.len()
+    loop {
+        let least = i
+        let l = 2 * i + 1
+        if l < n && below(h[l], h[least]) { least = l }
+        if l + 1 < n && below(h[l + 1], h[least]) { least = l + 1 }
+        if least == i { return }
+        let t = h[i]
+        h[i] = h[least]
+        h[least] = t
+        i = least
+    }
+}
+
+/// The `k` best candidates, best first.
+priv fn top(logits: [f32], k: u64) -> Vec<Cand> {
+    let h: Vec<Cand> = []
+    for i in 0u64..k { h.push(Cand { id: i.to_u32(), logit: logits[i], p: 0.0f32 }) }
+    let i = k / 2
+    while i > 0 {
+        i -= 1
+        sift(mut h, i)
+    }
+    for t in k..logits.len() {
+        if logits[t] > h[0].logit {
+            h[0] = Cand { id: t.to_u32(), logit: logits[t], p: 0.0f32 }
+            sift(mut h, 0)
+        }
+    }
+    h.sort_by(|a, b| if below(b, a) { .Less } else { .Greater })
+    h
+}
+
+/// Probabilities at `temperature`, normalized in f64. `c` is best first, and `c[0]` is not banned.
+priv fn softmax(mut c: Vec<Cand>, temperature: f32) {
+    let best = c[0].logit.to_f64()
+    let t = temperature.to_f64()
+    let e: Vec<f64> = []
+    let sum = 0.0f64
+    for i in 0u64..c.len() {
+        let x = std.f64.exp((c[i].logit.to_f64() - best) / t)
+        e.push(x)
+        sum += x
+    }
+    for i in 0u64..c.len() { c[i].p = (e[i] / sum).to_f32() }
+}
+
+/// The tokens that survive every filter, best first, with probabilities above 0 that sum to 1.
+pub fn Sampler.dist(s: Sampler, mut logits: Vec<f32>) -> Vec<Cand> fails { GpuError } {
+    let p = s.params
+    let n = logits.len()
+    if n == 0 { fail GpuError { message: "the sampler got no logits" } }
+    for i in 0u64..n {
+        let x = logits[i]
+        if std.f32.is_nan(x) || x > std.f32.MAX { fail GpuError { message: "the logit of token $i is not finite: $x" } }
+    }
+    if p.repeat_penalty != 1.0f32 {
+        // A set, since a triangular "seen before" loop can miscompile on Blood 0.0.22 (#4872).
+        let done: Map<u32, bool> = Map.new()
+        for i in 0u64..s.recent.len() {
+            let id = s.recent[i]
+            // Unknown IDs have no logit, and a banned token stays banned.
+            if id.to_u64() >= n || done.contains(id) { continue }
+            done.insert(id, true)
+            let v = logits[id.to_u64()]
+            if banned(v) { continue }
+            let w = if v <= 0.0f32 { v * p.repeat_penalty } else { v / p.repeat_penalty }
+            logits[id.to_u64()] = if w > std.f32.MAX { std.f32.MAX } else { w }
+        }
+    }
+    if p.temperature <= 0.0f32 {
+        let one = top(logits, 1)
+        if banned(one[0].logit) { fail GpuError { message: "every token is banned, so none can be drawn" } }
+        one[0].p = 1.0f32
+        return one
+    }
+    let k = if p.top_k == 0 || p.top_k.to_u64() > n { n } else { p.top_k.to_u64() }
+    let c = top(logits, k)
+    // Banned tokens rank last.
+    let live = c.len()
+    while live > 0 && banned(c[live - 1].logit) { live -= 1 }
+    if live == 0 { fail GpuError { message: "every token is banned, so none can be drawn" } }
+    c.truncate(live)
+    if p.top_p < 1.0f32 {
+        softmax(mut c, 1.0f32)
+        let sum = 0.0f64
+        let target = p.top_p.to_f64()
+        let keep = c.len()
+        for i in 0u64..c.len() {
+            sum += c[i].p.to_f64()
+            if sum >= target {
+                keep = i + 1
+                break
+            }
+        }
+        c.truncate(keep)
+    }
+    if p.min_p > 0.0f32 {
+        let floor = c[0].logit + std.f32.ln(p.min_p)
+        let keep = 1u64
+        while keep < c.len() && c[keep].logit >= floor { keep += 1 }
+        c.truncate(keep)
+    }
+    softmax(mut c, p.temperature)
+    // A probability that rounds to 0 can never be drawn.
+    let keep = c.len()
+    while keep > 1 && c[keep - 1].p <= 0.0f32 { keep -= 1 }
+    c.truncate(keep)
+    c
+}
+
+/// Draws one token. The caller then calls `accept` with it.
+pub fn Sampler.sample(mut s: Sampler, mut logits: Vec<f32>) -> u32 fails { GpuError } {
+    let c = s.dist(mut logits)?
+    if c.len() == 1 { return c[0].id }
+    let r = s.rng.unit()
+    let sum = 0.0f64
+    for i in 0u64..c.len() {
+        sum += c[i].p.to_f64()
+        if r < sum { return c[i].id }
+    }
+    // Rounding left the sum just under r: take the last token that can be drawn.
+    let last = c.len() - 1
+    while last > 0 && c[last].p <= 0.0f32 { last -= 1 }
+    c[last].id
+}

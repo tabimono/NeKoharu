@@ -19,6 +19,7 @@ const CHECKPOINT_BACK: u64 = 16
 pub struct Local {
     entry: Entry
     m: native.Gguf
+    amd: Option<amdllm.Engine> = .None
     template: Template
     /// The most tokens a request can hold, prompt and answer together.
     pub context: i64
@@ -65,6 +66,24 @@ pub fn image_mark() -> str { MARKER }
 /// tokens, the shortfall's share of what it took. The CPU's share runs on a thread per core up to 8: each token of a reply
 /// reads every weight, so more of them only compete for the same memory.
 pub fn load(entry: Entry, files: Files, context: i64) -> Local needs { native.Llama, native.C, std.sys.Fs } fails { native.Failed, std.sys.IoError } {
+    // On Linux with an AMD GPU, prefer the native Vulkan 1.3 backend (llama_amd.blood) for supported text-only models.
+    // Any other platform, GPU, vision projector, or unsupported model/quant falls back cleanly to llama.cpp below.
+    if files.projector == "" && amdllm.Engine.try_open(files.model, context) is .Some(eng) {
+        let source = if entry.markup.template() == "" { eng.template.clone() } else { entry.markup.template() }
+        if source != "" {
+            let facts = native.GgufFacts {
+                recurrent: false, window: 0, adds_bos: eng.adds_bos,
+                bos: eng.bos.clone(), eos: eng.eos.clone(), template: eng.template.clone(),
+            }
+            let ctx = eng.context
+            return Local {
+                entry: entry.clone(), m: native.Gguf.none(), amd: .Some(eng),
+                template: Template.of(source, facts), context: ctx, images: false,
+                batch: 512, recurrent: false, window: 0,
+            }
+        }
+        eng.close()
+    }
     let batch = std.num.min(context, 2048i64)
     let eyes: i64 = if files.projector == "" { 0 } else { std.sys.Fs.stat(files.projector)?.len.to_i64() }
     let least = std.num.min(MIN_CONTEXT, context)
@@ -101,7 +120,9 @@ priv fn settled(entry: Entry, files: Files, m: native.Gguf, context: i64) -> Loc
         batch: std.num.min(own, 2048i64).to_u64(), recurrent: facts.recurrent, window: facts.window.to_u64()
     }
 }
-pub fn Local.close(move l: Local) needs { native.Llama } { l.m.close() }
+pub fn Local.close(move l: Local) needs { native.Llama } {
+    if l.amd is .Some(eng) { eng.close() } else { l.m.close() }
+}
 
 /// The prompt a request makes, and the reasoning its answer comes after when its form holds only past that.
 priv fn Local.prompt(l: Local, q: Request) -> (str, Option<Markers>) needs { native.Llama, native.C } fails { native.Failed } {
@@ -199,6 +220,7 @@ priv fn Reply.answer(mut r: Reply) needs { native.Llama } {
 
 /// Asks the model. `on` gets each piece of the reply as it comes, and between steps an empty one, and says whether to go on.
 pub fn Local.ask(mut l: Local, q: Request, on: str -> bool) -> Answer needs { native.Llama, native.C } fails { native.Failed, TooLong } {
+    if l.amd is .Some(_) { return l.ask_amd(q, on)? }
     let (prompt, after) = l.prompt(q)?
     let split: u64 = if q.images.len() == 0 { prompt.len() } else { (try prompt.find(MARKER)).ok() ?? prompt.len() }
     if q.images.len() > 0 && split == prompt.len() { fail native.Failed { code: 1, message: "the model's chat template left out the request's image" } }
@@ -411,4 +433,172 @@ fn repeats(reply: Vec<i32>) -> bool {
         if same { return true }
     }
     false
+}
+
+/// Runs a text-only request on the native Linux AMD Vulkan backend (`amdllm`).
+priv fn Local.ask_amd(mut l: Local, q: Request, on: str -> bool) -> Answer needs { native.Llama, native.C } fails { native.Failed, TooLong } {
+    if q.images.len() > 0 { fail native.Failed { code: 1, message: "amdllm does not accept images" } }
+    let (prompt, after) = l.prompt(q)?
+    let eng = match move l.amd {
+        .Some(e) => e
+        .None => {
+            l.amd = .None
+            fail native.Failed { code: 1, message: "amdllm engine not loaded" }
+        }
+    }
+    let head = eng.encode(prompt)
+    let total = head.len().to_i64()
+    if total == 0 {
+        l.amd = .Some(eng)
+        fail native.Failed { code: 1, message: "the prompt is empty" }
+    }
+    if total >= l.context {
+        l.amd = .Some(eng)
+        fail TooLong { message: "the prompt is too long: it takes $total tokens, and the model has ${l.context} for each request" }
+    }
+
+    let settings = l.entry.sampling.clone()
+    if q.temperature is .Some(t) { settings.temperature = .Some(t) }
+    if q.repeats { settings.repeat_penalty = .Some(1.0) }
+    let temp = (settings.temperature ?? 1.0).to_f32()
+    let rep = settings.repeat_penalty ?? 1.0f32
+    let sp = amdllm.SampleParams {
+        temperature: temp,
+        top_k: (settings.top_k ?? 0).to_u32(),
+        top_p: (settings.top_p ?? 1.0).to_f32(),
+        min_p: settings.min_p ?? 0.0f32,
+        repeat_penalty: rep,
+        repeat_last_n: (settings.repeat_last ?? 64).to_u32(),
+        seed: (settings.seed ?? 0).to_u64(),
+    }
+    let greedy = sp.is_plain_greedy()
+    let sampler = amdllm.Sampler.new(sp)
+    if !greedy { for t in head { sampler.accept(t.to_u32()) } }
+
+    let form: Option<Form> = if q.keys.len() > 0 { .Some(Form.of(q.keys)) } else { .None }
+    if q.keys.len() > 0 && l.words is .None {
+        let (texts, starts, ends) = eng.pieces()
+        l.words = .Some(Words.of(texts, starts, ends))
+    }
+    let spot = Spot {}
+    let use_form = form is .Some(_) && after is .None
+    let open_mark = ""
+    let close_mark = ""
+    let tail_bytes: Vec<u8> = []
+    if form is .Some(_) && after is .Some(own) {
+        close_mark = own.close.clone()
+        if !opened(own.open, prompt) { open_mark = own.open.clone() }
+    }
+
+    let limit = (settings.max_tokens ?? l.context / 4).to_u64()
+    let tokens: Vec<i32> = []
+    let pending: Vec<u8> = []
+    let text: str = ""
+    let end = End.Done
+    let pos = head.len().to_i32()
+    let tail_len: i32 = 1
+
+    let argmax = try { eng.begin_prompt(head)? } catch {
+        amdllm.GpuError { message } => {
+            l.amd = .Some(eng)
+            fail native.Failed { code: 1, message }
+        }
+    }
+
+    while true {
+        let picked = argmax
+        if !greedy || use_form {
+            let logits = try { eng.logits()? } catch {
+                amdllm.GpuError { message } => {
+                    l.amd = .Some(eng)
+                    fail native.Failed { code: 1, message }
+                }
+            }
+            if use_form && form is .Some(f) && l.words is .Some(words) {
+                let mask = words.mask(f, spot)
+                let neg_inf = std.f32.from_bits(0xFF800000u32)
+                for i in 0u64..logits.len() {
+                    if i >= mask.len() || mask[i] == 0 { logits[i] = neg_inf }
+                }
+            }
+            if greedy {
+                let best: i32 = 0
+                let best_v = std.f32.from_bits(0xFF800000u32)
+                for i in 0u64..logits.len() {
+                    if logits[i] > best_v { best_v = logits[i]; best = i.to_i32() }
+                }
+                picked = best
+            } else {
+                let s_tok = try { sampler.sample(mut logits)? } catch {
+                    amdllm.GpuError { message } => {
+                        l.amd = .Some(eng)
+                        fail native.Failed { code: 1, message }
+                    }
+                }
+                picked = s_tok.to_i32()
+            }
+        }
+        if !greedy { sampler.accept(picked.to_u32()) }
+
+        // Transition from reasoning phase into JSON-key-constrained answer phase if applicable.
+        if !use_form && form is .Some(f) && close_mark != "" {
+            tail_bytes.append_copy(eng.piece(picked))
+            if open_mark != "" {
+                let sp_i: u64 = 0
+                while sp_i < tail_bytes.len() && (tail_bytes[sp_i] == 0x20 || (tail_bytes[sp_i] >= 9 && tail_bytes[sp_i] <= 13 && tail_bytes[sp_i] != 11)) { sp_i += 1 }
+                tail_bytes = tail_bytes[sp_i..tail_bytes.len()].to_vec()
+                if opens(open_mark, tail_bytes) is .Some(ok) {
+                    if !ok { use_form = true }
+                    open_mark = ""
+                }
+            }
+            if std.bytes.ends_with(tail_bytes, close_mark) { use_form = true }
+            if tail_bytes.len() > 2 * close_mark.len() {
+                tail_bytes = tail_bytes[tail_bytes.len() - close_mark.len()..tail_bytes.len()].to_vec()
+            }
+        }
+        if use_form && form is .Some(f) && l.words is .Some(words) {
+            if words.after(f, spot, picked.to_u64()) is .Some(next_spot) { spot = next_spot }
+        }
+
+        if eng.ends(picked) {
+            end = .Done
+            break
+        }
+        tokens.push(picked)
+        pending.append_copy(eng.piece(picked))
+        let .Some(n_ok) = whole(pending) else {
+            l.amd = .Some(eng)
+            fail native.Failed { code: 1, message: "the model wrote bytes that aren't UTF-8" }
+        }
+        if n_ok > 0 {
+            let chunk = std.text.from_utf8_lossy(pending[0..n_ok])
+            pending = pending[n_ok..pending.len()].to_vec()
+            text.push(chunk)
+            if !on(chunk) {
+                end = .Stopped
+                break
+            }
+        }
+        if tokens.len() >= limit || total.to_u64() + tokens.len() >= l.context.to_u64() || repeats(tokens) {
+            end = .CutOff
+            break
+        }
+        if !on("") {
+            end = .Stopped
+            break
+        }
+        tail_len += 1
+        argmax = try { eng.step(picked, pos, tail_len)? } catch {
+            amdllm.GpuError { message } => {
+                l.amd = .Some(eng)
+                fail native.Failed { code: 1, message }
+            }
+        }
+        pos += 1
+    }
+
+    l.amd = .Some(eng)
+    let (reasoning, answer_text) = if after is .Some(own) { parted(own, text, opened(own.open, prompt), form is .Some(_)) } else { ("", text.clone()) }
+    Answer { text: answer_text, reasoning, end, prompt_tokens: total, output_tokens: tokens.len().to_i64() }
 }

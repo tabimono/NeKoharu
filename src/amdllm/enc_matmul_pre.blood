@@ -1,0 +1,47 @@
+/// Encoders for the quantized prefill matrix kernels.
+namespace amdllm
+
+/// Rows and output columns per threadgroup, and threads. Match `matmul_pre.metal`.
+priv const PRE_R: u32 = 32
+priv const PRE_O: u32 = 128
+priv const PRE_THREADS: u32 = 128
+
+@derive(Copy)
+pub struct MatmulPrePipes { priv q4_0: Pipe, priv q4_1: Pipe, priv q6_k: Pipe, priv q4_k: Pipe, priv q8_0: Pipe, priv f16: Pipe, priv bf16: Pipe }
+
+pub fn MatmulPrePipes.open(g: Gpu, s: Shape) -> MatmulPrePipes needs { native.Llama } fails { GpuError } {
+    let q4k = g.pipeline("mul_mm_pre_q4_K", s.consts())?
+    let q6k = g.pipeline("mul_mm_pre_q6_K", s.consts())?
+    MatmulPrePipes {
+        q4_0: q4k,
+        q4_1: q4k,
+        q6_k: q6k,
+        q4_k: q4k,
+        q8_0: q4k,
+        f16: q4k,
+        bf16: q4k,
+    }
+}
+
+/// y [n_rows, t.n_out] = x [n_rows, t.n_in] times the transpose of weight `t`, for 1 to 512 rows.
+pub fn MatmulPrePipes.enc(p: MatmulPrePipes, e: Enc, w: Buf, t: TensorRef, x: At, y: At, n_rows: u32) needs { native.Llama } fails { GpuError } {
+    let pipe = match t.ggml_type {
+        2 => p.q4_0
+        3 => p.q4_1
+        14 => p.q6_k
+        12 => p.q4_k
+        8 => p.q8_0
+        1 => p.f16
+        30 => p.bf16
+        _ => fail GpuError { message: "unsupported weight type ${t.ggml_type}" }
+    }
+    let block = if t.ggml_type == 14 || t.ggml_type == 12 { 256u32 } else { 32u32 }
+    if n_rows == 0 || n_rows > 512 { fail GpuError { message: "mul_mm_pre takes 1 to 512 rows, got $n_rows" } }
+    if t.n_in % block != 0 { fail GpuError { message: "unsupported weight shape ${t.n_in}x${t.n_out}" } }
+    e.pipe(pipe)?
+    e.buf(0, w, t.off)?
+    e.buf(1, x.buf, x.off)?
+    e.buf(2, y.buf, y.off)?
+    e.params(3, [t.n_in, t.n_out, n_rows, t.row_bytes])?
+    e.dispatch([(t.n_out + PRE_O - 1) / PRE_O, (n_rows + PRE_R - 1) / PRE_R, 1u32], [PRE_THREADS, 1u32, 1u32])?
+}

@@ -1,0 +1,224 @@
+/// Llama or Qwen3 model: config, compact norms/embed buffer, repacked 2D weight buffer, GGUF header, and every weight.
+namespace amdllm
+
+@derive(Copy)
+pub struct Config {
+    /// Rotate pairs (i, i + D/2), as Qwen files need, in place of (2i, 2i + 1).
+    pub split_rope: bool
+    pub layers: u32
+    pub n_embd: u32
+    pub n_ff: u32
+    pub heads: u32
+    pub kv_heads: u32
+    pub head_dim: u32
+    pub n_vocab: u32
+    pub bos: u32
+    pub eos: u32
+    pub rope_base: f32
+    pub norm_eps: f32
+    pub data_offset: u64
+}
+
+/// The weights of one transformer block.
+/// 2D weights have `off` inside `Model.repacked`; 1D norms have `off` inside `Model.buf`.
+/// An absent tensor has `n_in == 0`: `attn_q_norm` and `attn_k_norm` exist only in Qwen3.
+@derive(Copy)
+pub struct Layer {
+    pub attn_norm: TensorRef
+    pub attn_q_norm: TensorRef
+    pub attn_k_norm: TensorRef
+    pub attn_q: TensorRef
+    pub attn_k: TensorRef
+    pub attn_v: TensorRef
+    pub attn_output: TensorRef
+    pub ffn_norm: TensorRef
+    pub ffn_gate: TensorRef
+    pub ffn_up: TensorRef
+    pub ffn_down: TensorRef
+}
+
+/// `output` is repacked `token_embd` when the file has no `output.weight`. `rope_freqs` is absent (`n_in == 0`)
+/// in a model without RoPE scaling.
+pub struct Weights {
+    pub rope_freqs: TensorRef
+    pub token_embd: TensorRef
+    pub output_norm: TensorRef
+    pub output: TensorRef
+    pub layers: Vec<Layer>
+}
+
+/// What the header says, before any GPU state. `names[i]` and `refs[i]` follow file order.
+pub struct Meta {
+    pub config: Config
+    pub weights: Weights
+    pub names: Vec<str>
+    pub refs: Vec<TensorRef>
+}
+
+pub struct Model {
+    pub config: Config
+    /// Compact VRAM buffer holding 1D F32 norms + raw `token_embd` (for `embed_q6_K`).
+    pub buf: Buf
+    /// Coalesced wave32-repacked 2D Q4_K / Q6_K weights (for all matmuls).
+    pub repacked: Buf
+    pub file_len: u64
+    /// GGUF header bytes (`head_bytes` long), kept for the tokenizer.
+    pub head: Vec<u8>
+    pub head_bytes: u64
+    pub weights: Weights
+    pub names: Vec<str>
+    pub refs: Vec<TensorRef>
+}
+
+priv fn repack_bytes(t: TensorRef) -> u64 fails { GpuError } {
+    let tiles = (t.n_out.to_u64() / 32) * (t.n_in.to_u64() / 256)
+    if t.ggml_type == 12 { tiles * 5120 }
+    else if t.ggml_type == 14 { tiles * 9216 }
+    else { fail GpuError { message: "repack: unsupported 2D weight type ${t.ggml_type}" } }
+}
+
+priv fn align32(x: u64) -> u64 { ((x + 31) / 32) * 32 }
+
+priv fn enc_repack_one(e: Enc, p4: Pipe, p6: Pipe, raw: Buf, repacked: Buf, t: TensorRef, dst_off: u64) -> TensorRef needs { native.Llama } fails { GpuError } {
+    let pipe = if t.ggml_type == 12 { p4 } else { p6 }
+    e.pipe(pipe)?
+    e.buf(0, raw, t.off)?
+    e.buf(1, repacked, dst_off)?
+    e.params(2, [t.n_in, t.n_out, t.row_bytes, 0u32])?
+    e.dispatch([t.n_out / 32, t.n_in / 256, 1u32], [32u32, 1u32, 1u32])?
+    TensorRef { off: dst_off, ggml_type: t.ggml_type, n_in: t.n_in, n_out: t.n_out, row_bytes: t.row_bytes }
+}
+
+priv fn enc_copy_one(e: Enc, p_copy: Pipe, raw: Buf, small: Buf, t: TensorRef, byte_len: u64, dst_off: u64) -> TensorRef needs { native.Llama } fails { GpuError } {
+    if t.n_in == 0 { return t }
+    let n_u32 = ((byte_len + 3) / 4).to_u32()
+    e.pipe(p_copy)?
+    e.buf(0, raw, t.off)?
+    e.buf(1, small, dst_off)?
+    e.params(2, [n_u32])?
+    let gx_raw = (n_u32 + 255) / 256
+    let gx = if gx_raw > 65535u32 { 65535u32 } else { gx_raw }
+    e.dispatch([gx, 1u32, 1u32], [256u32, 1u32, 1u32])?
+    TensorRef { off: dst_off, ggml_type: t.ggml_type, n_in: t.n_in, n_out: t.n_out, row_bytes: t.row_bytes }
+}
+
+pub fn Model.open(g: Gpu, path: str) -> Model needs { native.Llama } fails { GpuError } {
+    let file_len: u64 = 0
+    let raw = g.map_file(path, mut file_len)?
+    let head = read_head(raw, file_len)?
+    let meta = parse_meta(head, file_len)?
+    let head_bytes = head.len()
+
+    // Compute total bytes for compact `small` buffer (1D norms + raw token_embd) and `repacked` 2D weights.
+    let small_len: u64 = 0
+    let repack_len: u64 = 0
+    let w = meta.weights
+
+    let emb_bytes = w.token_embd.n_out.to_u64() * w.token_embd.row_bytes.to_u64()
+    small_len += align32(emb_bytes)
+    small_len += align32(w.output_norm.n_in.to_u64() * 4)
+    if w.rope_freqs.n_in != 0 { small_len += align32(w.rope_freqs.n_in.to_u64() * 4) }
+    repack_len += repack_bytes(w.output)?
+
+    for ly in w.layers {
+        small_len += align32(ly.attn_norm.n_in.to_u64() * 4)
+        small_len += align32(ly.ffn_norm.n_in.to_u64() * 4)
+        if ly.attn_q_norm.n_in != 0 { small_len += align32(ly.attn_q_norm.n_in.to_u64() * 4) }
+        if ly.attn_k_norm.n_in != 0 { small_len += align32(ly.attn_k_norm.n_in.to_u64() * 4) }
+        repack_len += repack_bytes(ly.attn_q)?
+        repack_len += repack_bytes(ly.attn_k)?
+        repack_len += repack_bytes(ly.attn_v)?
+        repack_len += repack_bytes(ly.attn_output)?
+        repack_len += repack_bytes(ly.ffn_gate)?
+        repack_len += repack_bytes(ly.ffn_up)?
+        repack_len += repack_bytes(ly.ffn_down)?
+    }
+
+    let small = g.buffer(small_len)?
+    let repacked = g.buffer(repack_len)?
+    let p4 = g.pipeline("repack_q4_K", [])?
+    let p6 = g.pipeline("repack_q6_K", [])?
+    let p_copy = g.pipeline("copy_u32", [])?
+
+    let e = g.begin()?
+    let s_off: u64 = 0
+    let r_off: u64 = 0
+
+    let token_embd = enc_copy_one(e, p_copy, raw, small, w.token_embd, emb_bytes, s_off)?
+    s_off += align32(emb_bytes)
+    let output_norm = enc_copy_one(e, p_copy, raw, small, w.output_norm, w.output_norm.n_in.to_u64() * 4, s_off)?
+    s_off += align32(w.output_norm.n_in.to_u64() * 4)
+    let rope_freqs = enc_copy_one(e, p_copy, raw, small, w.rope_freqs, w.rope_freqs.n_in.to_u64() * 4, s_off)?
+    if w.rope_freqs.n_in != 0 { s_off += align32(w.rope_freqs.n_in.to_u64() * 4) }
+    let output = enc_repack_one(e, p4, p6, raw, repacked, w.output, r_off)?
+    r_off += repack_bytes(w.output)?
+
+    let new_layers: Vec<Layer> = []
+    for ly in w.layers {
+        let an = enc_copy_one(e, p_copy, raw, small, ly.attn_norm, ly.attn_norm.n_in.to_u64() * 4, s_off)?
+        s_off += align32(ly.attn_norm.n_in.to_u64() * 4)
+        let fn_ = enc_copy_one(e, p_copy, raw, small, ly.ffn_norm, ly.ffn_norm.n_in.to_u64() * 4, s_off)?
+        s_off += align32(ly.ffn_norm.n_in.to_u64() * 4)
+        let qn = enc_copy_one(e, p_copy, raw, small, ly.attn_q_norm, ly.attn_q_norm.n_in.to_u64() * 4, s_off)?
+        if ly.attn_q_norm.n_in != 0 { s_off += align32(ly.attn_q_norm.n_in.to_u64() * 4) }
+        let kn = enc_copy_one(e, p_copy, raw, small, ly.attn_k_norm, ly.attn_k_norm.n_in.to_u64() * 4, s_off)?
+        if ly.attn_k_norm.n_in != 0 { s_off += align32(ly.attn_k_norm.n_in.to_u64() * 4) }
+
+        let aq = enc_repack_one(e, p4, p6, raw, repacked, ly.attn_q, r_off)?
+        r_off += repack_bytes(ly.attn_q)?
+        let ak = enc_repack_one(e, p4, p6, raw, repacked, ly.attn_k, r_off)?
+        r_off += repack_bytes(ly.attn_k)?
+        let av = enc_repack_one(e, p4, p6, raw, repacked, ly.attn_v, r_off)?
+        r_off += repack_bytes(ly.attn_v)?
+        let ao = enc_repack_one(e, p4, p6, raw, repacked, ly.attn_output, r_off)?
+        r_off += repack_bytes(ly.attn_output)?
+        let fg = enc_repack_one(e, p4, p6, raw, repacked, ly.ffn_gate, r_off)?
+        r_off += repack_bytes(ly.ffn_gate)?
+        let fu = enc_repack_one(e, p4, p6, raw, repacked, ly.ffn_up, r_off)?
+        r_off += repack_bytes(ly.ffn_up)?
+        let fd = enc_repack_one(e, p4, p6, raw, repacked, ly.ffn_down, r_off)?
+        r_off += repack_bytes(ly.ffn_down)?
+
+        new_layers.push(Layer {
+            attn_norm: an, attn_q_norm: qn, attn_k_norm: kn,
+            attn_q: aq, attn_k: ak, attn_v: av, attn_output: ao,
+            ffn_norm: fn_, ffn_gate: fg, ffn_up: fu, ffn_down: fd,
+        })
+    }
+    e.submit()?
+    let _ = e.wait()?
+    // Free the 2.3 GiB raw GGUF buffer immediately so KV cache has plenty of VRAM.
+    raw.release()
+
+    Model {
+        config: meta.config,
+        buf: small,
+        repacked: repacked,
+        file_len: file_len,
+        head: head,
+        head_bytes: head_bytes,
+        weights: Weights { rope_freqs: rope_freqs, token_embd: token_embd, output_norm: output_norm, output: output, layers: new_layers },
+        names: meta.names,
+        refs: meta.refs,
+    }
+}
+
+/// The text `blood_cpp info` prints. Floats print as their `to_bits()` integers.
+pub fn Model.info_text(m: Model) -> str {
+    let c = m.config
+    let s: str = ""
+    s.push("layers ${c.layers}\nn_embd ${c.n_embd}\nn_ff ${c.n_ff}\nheads ${c.heads}\nkv_heads ${c.kv_heads}\n")
+    s.push("head_dim ${c.head_dim}\nn_vocab ${c.n_vocab}\nbos ${c.bos}\neos ${c.eos}\n")
+    s.push("rope_base_bits ${c.rope_base.to_bits()}\nnorm_eps_bits ${c.norm_eps.to_bits()}\ndata_offset ${c.data_offset}\n")
+    s.push("tensors ${m.refs.len()}\n")
+    for ty in [0u32, 2u32, 3u32, 14u32, 1u32, 8u32, 12u32, 30u32] {
+        let count: u64 = 0
+        for r in m.refs { if r.ggml_type == ty { count += 1 } }
+        if count > 0 { s.push("type $ty count $count\n") }
+    }
+    for i in 0u64..m.refs.len() {
+        let r = m.refs[i]
+        s.push("tensor ${m.names[i]} ${r.ggml_type} ${r.n_in} ${r.n_out} ${r.row_bytes} ${r.off}\n")
+    }
+    s
+}

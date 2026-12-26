@@ -1,0 +1,43 @@
+/// Encoders for the private-tail and prefill attention kernels in `attn_tail.metal`.
+namespace amdllm
+
+@derive(Copy)
+pub struct AttnTailPipes { priv tail: Pipe, priv prefill: Pipe }
+
+/// Threads per threadgroup: 4 simdgroups of 32. Matches `ATTN_TAIL_SG` in `attn_tail.metal`.
+priv const ATTN_TAIL_THREADS: u32 = 128
+
+pub fn AttnTailPipes.open(g: Gpu, s: Shape) -> AttnTailPipes needs { native.Llama } fails { GpuError } {
+    let r = s.heads / s.kv_heads
+    AttnTailPipes {
+        tail: g.pipeline("attn_tail_r${r}_d${s.head_dim}", s.consts())?,
+        prefill: g.pipeline("attn_prefill_r${r}_d${s.head_dim}", s.consts())?,
+    }
+}
+
+/// Writes part `a.n_prefix_parts` of part_o and part_ms: agent `b` attends to its first
+/// `tail_len[b]` tail tokens. k and v are bound at the layer, as in PLAN.md section 4.3.
+pub fn AttnTailPipes.enc_tail(p: AttnTailPipes, e: Enc, s: Shape, a: AttnParams, q: At, k: At, v: At, part_o: At, part_ms: At, tail_len: At) needs { native.Llama } fails { GpuError } {
+    e.pipe(p.tail)?
+    e.buf(0, q.buf, q.off)?
+    e.buf(1, k.buf, k.off)?
+    e.buf(2, v.buf, v.off)?
+    e.buf(3, part_o.buf, part_o.off)?
+    e.buf(4, part_ms.buf, part_ms.off)?
+    e.params(5, a.words())?
+    e.buf(6, tail_len.buf, tail_len.off)?
+    e.dispatch([s.kv_heads, s.rows, 1u32], [ATTN_TAIL_THREADS, 1u32, 1u32])?
+}
+
+/// out [n, H*D]: query row `i` of q [n, H, D] attends to shared positions 0 to `a.pos0 + i`.
+pub fn AttnTailPipes.enc_prefill(p: AttnTailPipes, e: Enc, s: Shape, a: AttnParams, q: At, k: At, v: At, out: At, n: u32) needs { native.Llama } fails { GpuError } {
+    if n == 0 { return }
+    e.pipe(p.prefill)?
+    e.buf(0, q.buf, q.off)?
+    e.buf(1, k.buf, k.off)?
+    e.buf(2, v.buf, v.off)?
+    e.buf(3, out.buf, out.off)?
+    let w = a.words()
+    e.params(4, [w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], n])?
+    e.dispatch([s.kv_heads, (n + 7) / 8, 1u32], [s.head_dim, 1u32, 1u32])?
+}

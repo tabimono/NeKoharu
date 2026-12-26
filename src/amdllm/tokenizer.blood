@@ -1,0 +1,498 @@
+/// Llama 3 and Qwen BPE tokenizer read from the GGUF header. A port of tests/ref_tokenizer.py.
+/// The token ID is the merge rank: in these vocabularies a lower ID is always an earlier merge.
+/// `check_merges` verifies that against the file's merge list when the tokenizer is built.
+namespace amdllm
+
+priv const HEAD_CHUNK: u64 = 16_777_216
+priv const NO_RANK: u32 = 4_294_967_295
+priv const TYPE_NORMAL: u32 = 1
+priv const TYPE_CONTROL: u32 = 3
+/// Such as `<think>` in Qwen3.
+priv const TYPE_USER_DEFINED: u32 = 4
+
+pub struct Tokenizer {
+    /// Raw bytes of each normal (type 1) token to its ID.
+    pub rank: Map<Vec<u8>, u32>
+    /// Raw bytes of every token, by ID.
+    pub vocab: Vec<Vec<u8>>
+    /// IDs of the control (type 3) and user-defined (type 4) tokens, matched in the text before splitting.
+    pub special: Vec<u32>
+    pub bos: u32
+    pub eos: u32
+    /// Whether a prompt starts with BOS.
+    pub add_bos: bool
+    /// Most digits in one pre-token: 3 for Llama 3, 1 for Qwen.
+    pub max_digits: u64
+    /// End-of-generation tokens: `eos` plus the turn and text end markers the vocabulary has.
+    pub eog: Vec<u32>
+}
+
+/// Special tokens that end a turn or the text, in the models we know.
+priv fn eog_names() -> Vec<str> {
+    ["<|eot_id|>", "<|eom_id|>", "<|end_of_text|>", "<|im_end|>", "<|endoftext|>", "<|fim_pad|>", "<|repo_name|>", "<|file_sep|>", "<end_of_turn>", "<eos>"]
+}
+
+/// Holds back an incomplete UTF-8 sequence at the end of one token until the next token completes it.
+pub struct Utf8Decoder {
+    pub pending: Vec<u8>
+}
+
+priv fn need_u32_kv(head: [u8], key: str) -> u32 fails { GpuError } {
+    let .Some(v) = gguf.get_u32(head, key) else { fail GpuError { message: "missing GGUF key $key" } }
+    v
+}
+
+/// `tokenizer.ggml.add_bos_token`, true when the key is absent.
+priv fn adds_bos(head: [u8]) -> bool { gguf.get_bool(head, "tokenizer.ggml.add_bos_token") ?? true }
+
+/// The BOS ID. A file that never adds BOS may leave the key out; `eos` then fills the unused value.
+pub fn bos_id(head: [u8], eos: u32) -> u32 fails { GpuError } {
+    if gguf.get_u32(head, "tokenizer.ggml.bos_token_id") is .Some(v) { return v }
+    if adds_bos(head) { fail GpuError { message: "missing GGUF key tokenizer.ggml.bos_token_id" } }
+    eos
+}
+
+priv fn read_u32_le(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+/// Length of the UTF-8 sequence that starts with byte `b`, or 0 for a byte that cannot start one.
+priv fn utf8_len(b: u8) -> u64 {
+    if b < 0x80 { return 1 }
+    if b >= 0xC2 && b < 0xE0 { return 2 }
+    if b >= 0xE0 && b < 0xF0 { return 3 }
+    if b >= 0xF0 && b < 0xF5 { return 4 }
+    0
+}
+
+/// Decodes the code point at `at` of already valid UTF-8 `b`.
+priv fn cp_at(b: [u8], at: u64, len: u64) -> u32 {
+    let c = b[at].to_u32()
+    if len == 1 { return c }
+    if len == 2 { return ((c & 0x1F) << 6) | (b[at + 1].to_u32() & 0x3F) }
+    if len == 3 { return ((c & 0x0F) << 12) | ((b[at + 1].to_u32() & 0x3F) << 6) | (b[at + 2].to_u32() & 0x3F) }
+    ((c & 0x07) << 18) | ((b[at + 1].to_u32() & 0x3F) << 12) | ((b[at + 2].to_u32() & 0x3F) << 6) | (b[at + 3].to_u32() & 0x3F)
+}
+
+/// The GPT-2 byte alphabet, reversed: code point `cp` of token text back to the raw byte, or 256 if none.
+priv fn gpt2_byte(cp: u32) -> u32 {
+    let plain = (cp >= 33 && cp < 127) || (cp >= 161 && cp < 173) || (cp >= 174 && cp < 256)
+    if plain { return cp }
+    if cp < 256 || cp >= 256 + 68 { return 256 }
+    // The bytes outside the plain set, in order, map to 256, 257, ...
+    let k: u32 = cp - 256
+    if k < 33 { return k }
+    if k < 33 + 34 { return 127 + (k - 33) }
+    173
+}
+
+priv fn read_head_fd(fd: std.os.Fd) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file_len = std.sys.Fs.stat_fd(fd)?.len
+    let n = if file_len < HEAD_CHUNK { file_len } else { HEAD_CHUNK }
+    while true {
+        let head = std.sys.Fs.read_exact_at(fd, 0, n)?
+        let info = gguf.inspect(head, file_len)
+        if info.status == gguf.Status.NeedMoreBytes && n < file_len {
+            n = if n * 2 < file_len { n * 2 } else { file_len }
+            continue
+        }
+        return head
+    }
+    []
+}
+
+/// Reads the GGUF header of the file at `path` without mapping the whole file or opening Metal.
+pub fn read_head_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { GpuError } {
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        let r = try read_head_fd(fd)
+        std.sys.Fs.close_quiet(move fd)
+        r?
+    } catch {
+        std.sys.IoError { .. } => fail GpuError { message: "cannot read $path" }
+    }
+}
+
+/// Loads the tokenizer from a model file, reading only its header.
+pub fn Tokenizer.from_file(path: str) -> Tokenizer needs { std.sys.Fs } fails { GpuError } {
+    let head = read_head_file(path)?
+    Tokenizer.from_head(head)?
+}
+
+/// Appends the raw bytes behind the GPT-2 token text `text`. With `skip_space`, drops the space
+/// between the two halves of a merge. Returns false for text outside the byte alphabet.
+priv fn push_raw(text: [u8], skip_space: bool, mut out: Vec<u8>) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let len = utf8_len(text[i])
+        if len == 0 || i + len > text.len() { return false }
+        let cp = cp_at(text, i, len)
+        i += len
+        if skip_space && cp == ' ' { continue }
+        let b = gpt2_byte(cp)
+        if b > 255 { return false }
+        out.push(b.to_u8())
+    }
+    true
+}
+
+/// Fails unless the merged tokens' IDs never go down through `tokenizer.ggml.merges`, since the
+/// encoder uses the ID as the rank. Equal IDs are fine: Llama 3 files list every split of a token,
+/// one after the other, and all of them merge to the same bytes.
+priv fn check_merges(head: [u8], rank: Map<Vec<u8>, u32>) fails { GpuError } {
+    let .Some(merges) = gguf.get_array_info(head, "tokenizer.ggml.merges") else {
+        fail GpuError { message: "missing GGUF key tokenizer.ggml.merges" }
+    }
+    let pos = merges.data_offset
+    let last: u32 = 0
+    let key: Vec<u8> = []
+    for k in 0u64..merges.count {
+        let .Some(sr) = gguf.read_str_span(head, pos, gguf.MAX_STR_LEN) else {
+            fail GpuError { message: "bad merge string $k" }
+        }
+        pos = sr.next
+        let .Some(text) = sr.span.slice(head) else { fail GpuError { message: "bad merge string $k" } }
+        key.clear()
+        if !push_raw(text, true, mut key) { fail GpuError { message: "merge $k is outside the GPT-2 byte alphabet" } }
+        let .Some(id) = rank.lookup(key) else { fail GpuError { message: "merge $k makes a token the vocabulary lacks" } }
+        if id < last { fail GpuError { message: "merge $k is out of token ID order ($id after $last), this vocabulary is not supported" } }
+        last = id
+    }
+}
+
+/// Builds the tokenizer from GGUF header bytes.
+pub fn Tokenizer.from_head(head: [u8]) -> Tokenizer fails { GpuError } {
+    let .Some(pre) = gguf.get_str(head, "tokenizer.ggml.pre") else {
+        fail GpuError { message: "missing GGUF key tokenizer.ggml.pre" }
+    }
+    let max_digits: u64 = match pre {
+        "llama-bpe" => 3
+        "qwen2" => 1
+        _ => fail GpuError { message: "unsupported pre-tokenizer $pre, want llama-bpe or qwen2" }
+    }
+    let .Some(toks) = gguf.get_array_info(head, "tokenizer.ggml.tokens") else {
+        fail GpuError { message: "missing GGUF key tokenizer.ggml.tokens" }
+    }
+    let .Some(types) = gguf.get_array_info(head, "tokenizer.ggml.token_type") else {
+        fail GpuError { message: "missing GGUF key tokenizer.ggml.token_type" }
+    }
+    if types.count != toks.count || types.data_offset + 4 * types.count > head.len() {
+        fail GpuError { message: "bad tokenizer.ggml.token_type array" }
+    }
+    let rank: Map<Vec<u8>, u32> = Map.new()
+    let vocab: Vec<Vec<u8>> = []
+    let special: Vec<u32> = []
+    let pos = toks.data_offset
+    for id in 0u64..toks.count {
+        let .Some(sr) = gguf.read_str_span(head, pos, gguf.MAX_STR_LEN) else {
+            fail GpuError { message: "bad token string $id" }
+        }
+        pos = sr.next
+        let .Some(text) = sr.span.slice(head) else { fail GpuError { message: "bad token string $id" } }
+        let kind = read_u32_le(head, types.data_offset + 4 * id)
+        let bytes: Vec<u8> = []
+        if kind == TYPE_NORMAL {
+            if !push_raw(text, false, mut bytes) { fail GpuError { message: "token $id is outside the GPT-2 byte alphabet" } }
+            rank.insert(bytes.clone(), id.to_u32())
+        } else {
+            for b in text { bytes.push(b) }
+            if (kind == TYPE_CONTROL || kind == TYPE_USER_DEFINED) && !bytes.is_empty() { special.push(id.to_u32()) }
+        }
+        vocab.push(move bytes)
+    }
+    // Every single byte must be a token, so BPE always ends on known pieces.
+    for b in 0u32..256 {
+        let one: Vec<u8> = [b.to_u8()]
+        if !rank.contains(one) { fail GpuError { message: "byte $b has no token" } }
+    }
+    check_merges(head, rank)?
+    let eos = need_u32_kv(head, "tokenizer.ggml.eos_token_id")?
+    let tok = Tokenizer {
+        rank: rank,
+        vocab: vocab,
+        special: special,
+        bos: bos_id(head, eos)?,
+        eos: eos,
+        add_bos: adds_bos(head),
+        max_digits: max_digits,
+        eog: [],
+    }
+    let nv = tok.vocab.len()
+    if tok.bos.to_u64() >= nv { fail GpuError { message: "BOS token ${tok.bos} is outside the vocabulary of $nv tokens" } }
+    if tok.eos.to_u64() >= nv { fail GpuError { message: "EOS token ${tok.eos} is outside the vocabulary of $nv tokens" } }
+    tok.eog.push(tok.eos)
+    for name in eog_names() {
+        if tok.special_id(name) is .Some(id) {
+            if !tok.eog.contains(id) { tok.eog.push(id) }
+        }
+    }
+    tok.eog.sort()
+    tok
+}
+
+/// Fails unless BOS, EOS, and every end-of-generation id fit the model's `n_vocab` logits and
+/// embedding rows. The tokenizer's own vocabulary can be larger than the model's.
+pub fn Tokenizer.check_model(tok: Tokenizer, n_vocab: u32) fails { GpuError } {
+    if tok.bos >= n_vocab { fail GpuError { message: "BOS token ${tok.bos} is outside the model's vocabulary of $n_vocab tokens" } }
+    if tok.eos >= n_vocab { fail GpuError { message: "EOS token ${tok.eos} is outside the model's vocabulary of $n_vocab tokens" } }
+    for id in tok.eog {
+        if id >= n_vocab { fail GpuError { message: "end-of-generation token $id is outside the model's vocabulary of $n_vocab tokens" } }
+    }
+}
+
+/// True for an end-of-generation token of this vocabulary.
+pub fn Tokenizer.is_eog(tok: Tokenizer, id: u32) -> bool { tok.eog.contains(id) }
+
+/// The ID of the control or user-defined token whose text is exactly `name`.
+pub fn Tokenizer.special_id(tok: Tokenizer, name: str) -> Option<u32> {
+    let want = std.bytes.of_str(name)
+    for id in tok.special {
+        let t = tok.vocab[id.to_u64()]
+        if t.len() != want.len() { continue }
+        let same = true
+        for k in 0u64..t.len() {
+            if t[k] != want[k] {
+                same = false
+                break
+            }
+        }
+        if same { return .Some(id) }
+    }
+    .None
+}
+
+/// The raw bytes of token `id` (empty for an unknown ID).
+pub fn Tokenizer.token_bytes(tok: Tokenizer, id: u32) -> Vec<u8> {
+    let i = id.to_u64()
+    if i >= tok.vocab.len() { return [] }
+    tok.vocab[i].clone()
+}
+
+/// The raw bytes of all `ids`, joined.
+pub fn Tokenizer.decode(tok: Tokenizer, ids: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for id in ids {
+        let i = id.to_u64()
+        if i < tok.vocab.len() { out.append_copy(tok.vocab[i]) }
+    }
+    out
+}
+
+priv fn rank_of(tok: Tokenizer, key: Vec<u8>) -> u32 {
+    tok.rank.lookup(key) ?? NO_RANK
+}
+
+/// BPE on one pre-token: merge the adjacent pair with the lowest ID until none merges.
+priv fn bpe(tok: Tokenizer, word: [u8], mut out: Vec<u32>) {
+    let key: Vec<u8> = []
+    for b in word { key.push(b) }
+    let whole = rank_of(tok, key)
+    if whole != NO_RANK {
+        out.push(whole)
+        return
+    }
+    // ends[k] is where part k stops; part k starts at ends[k - 1] (or 0).
+    let ends: Vec<u64> = []
+    for i in 1u64..=word.len() { ends.push(i) }
+    while ends.len() > 1 {
+        let best = NO_RANK
+        let at: u64 = 0
+        for k in 0u64..ends.len() - 1 {
+            let st = if k == 0 { 0u64 } else { ends[k - 1] }
+            key.clear()
+            for i in st..ends[k + 1] { key.push(word[i]) }
+            let r = rank_of(tok, key)
+            if r < best {
+                best = r
+                at = k
+            }
+        }
+        if best == NO_RANK { break }
+        let _ = try ends.remove(at)
+    }
+    for k in 0u64..ends.len() {
+        let st = if k == 0 { 0u64 } else { ends[k - 1] }
+        key.clear()
+        for i in st..ends[k] { key.push(word[i]) }
+        out.push(rank_of(tok, key))
+    }
+}
+
+priv fn is_space(c: u32) -> bool {
+    (c >= 9 && c < 14) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c < 0x200B)
+        || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000
+}
+
+priv fn is_other(c: u32) -> bool { !(is_unicode_letter(c) || is_unicode_number(c) || is_space(c)) }
+
+priv fn is_nl(c: u32) -> bool { c == 13 || c == 10 }
+
+priv fn lower_ascii(c: u32) -> u32 { if c >= 65 && c <= 90 { c + 32 } else { c } }
+
+/// Length of the contraction ('s 't 'm 'd 're 've 'll, any case) after the apostrophe at `i`, or 0.
+priv fn contraction(s: [u32], i: u64) -> u64 {
+    let n = s.len()
+    if i + 2 < n {
+        let a = lower_ascii(s[i + 1])
+        let b = lower_ascii(s[i + 2])
+        if (a == 'r' && b == 'e') || (a == 'v' && b == 'e') || (a == 'l' && b == 'l') { return 2 }
+    }
+    if i + 1 < n {
+        let a = lower_ascii(s[i + 1])
+        if a == 's' || a == 't' || a == 'm' || a == 'd' { return 1 }
+    }
+    0
+}
+
+/// End of the pre-token that starts at code point `i`: the llama-bpe rules, tried in order. The qwen2
+/// rules differ only in `max_digits`.
+priv fn split_end(s: [u32], i: u64, max_digits: u64) -> u64 {
+    let n = s.len()
+    let c = s[i]
+    if c == '\'' {
+        let size = contraction(s, i)
+        if size > 0 { return i + 1 + size }
+    }
+    let j = if !is_nl(c) && !is_unicode_letter(c) && !is_unicode_number(c) { i + 1 } else { i }
+    if j < n && is_unicode_letter(s[j]) {
+        while j < n && is_unicode_letter(s[j]) { j += 1 }
+        return j
+    }
+    if is_unicode_number(c) {
+        let k = i
+        while k < n && k - i < max_digits && is_unicode_number(s[k]) { k += 1 }
+        return k
+    }
+    j = if c == ' ' { i + 1 } else { i }
+    if j < n && is_other(s[j]) {
+        while j < n && is_other(s[j]) { j += 1 }
+        while j < n && is_nl(s[j]) { j += 1 }
+        return j
+    }
+    while j < n && is_space(s[j]) { j += 1 }
+    let k = j
+    while k > i {
+        if is_nl(s[k - 1]) { return k }
+        k -= 1
+    }
+    if j < n && j - i > 1 { j - 1 } else { j }
+}
+
+/// Splits plain text bytes `b[from..to]` (valid UTF-8, no special tokens) and BPE-encodes each piece.
+priv fn encode_plain(tok: Tokenizer, b: [u8], from: u64, to: u64, mut out: Vec<u32>) {
+    let cps: Vec<u32> = []
+    let offs: Vec<u64> = []
+    let i = from
+    while i < to {
+        let len = utf8_len(b[i])
+        cps.push(cp_at(b, i, len))
+        offs.push(i)
+        i += len
+    }
+    offs.push(to)
+    let s = cps.view_of()
+    let st: u64 = 0
+    while st < cps.len() {
+        let end = split_end(s, st, tok.max_digits)
+        bpe(tok, b[offs[st]..offs[end]], mut out)
+        st = end
+    }
+}
+
+/// Token IDs of `text`. With `add_bos`, BOS comes first, as llama-tokenize does.
+pub fn Tokenizer.encode(tok: Tokenizer, text: str, add_bos: bool) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if add_bos { out.push(tok.bos) }
+    let b = std.bytes.of_str(text)
+    let n = b.len()
+    let plain: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        // The longest special token that starts here wins.
+        let hit_len: u64 = 0
+        let hit_id: u32 = 0
+        for id in tok.special {
+            let t = tok.vocab[id.to_u64()]
+            let m = t.len()
+            if m > hit_len && i + m <= n {
+                let same = true
+                for k in 0u64..m {
+                    if b[i + k] != t[k] {
+                        same = false
+                        break
+                    }
+                }
+                if same {
+                    hit_len = m
+                    hit_id = id
+                }
+            }
+        }
+        if hit_len > 0 {
+            encode_plain(tok, b, plain, i, mut out)
+            out.push(hit_id)
+            i += hit_len
+            plain = i
+        } else {
+            i += utf8_len(b[i])
+        }
+    }
+    encode_plain(tok, b, plain, n, mut out)
+    out
+}
+
+/// Encodes text and never turns it into special tokens: `<|eot_id|>` in `text` stays plain characters.
+pub fn Tokenizer.encode_text(tok: Tokenizer, text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let b = std.bytes.of_str(text)
+    encode_plain(tok, b, 0, b.len(), mut out)
+    out
+}
+
+pub fn Utf8Decoder.new() -> Utf8Decoder { Utf8Decoder { pending: [] } }
+
+/// Adds the bytes of one token and returns the text that is now complete.
+/// An incomplete sequence at the end is held back; an invalid byte becomes U+FFFD.
+pub fn Utf8Decoder.push(mut d: Utf8Decoder, bytes: [u8]) -> str {
+    for b in bytes { d.pending.push(b) }
+    let p = std.mem.take(mut d.pending)
+    let out = std.bytes.Bytes.new()
+    let n = p.len()
+    let i: u64 = 0
+    while i < n {
+        let len = utf8_len(p[i])
+        if len == 0 {
+            out.push_str("\u{FFFD}")
+            i += 1
+            continue
+        }
+        if i + len > n {
+            // Hold back the tail only if what is there could still become a valid sequence.
+            let cont = true
+            for k in i + 1..n { if p[k] < 0x80 || p[k] > 0xBF { cont = false } }
+            if cont {
+                for k in i..n { d.pending.push(p[k]) }
+                break
+            }
+            out.push_str("\u{FFFD}")
+            i += 1
+            continue
+        }
+        if (try std.text.from_utf8_slice(p.view_of()[i..i + len])).is_ok() {
+            out.push_bytes(p.view_of()[i..i + len])
+            i += len
+        } else {
+            out.push_str("\u{FFFD}")
+            i += 1
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// Returns what is still held back, as U+FFFD for each byte; the stream has ended.
+pub fn Utf8Decoder.finish(mut d: Utf8Decoder) -> str {
+    let out: str = ""
+    for _b in d.pending { out.push("\u{FFFD}") }
+    d.pending.clear()
+    out
+}

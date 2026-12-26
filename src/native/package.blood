@@ -4,16 +4,16 @@ Package {
     caps: []
     deps: [Dep { name: "geom" }]
     ffi: Ffi {
-        symbols: ["kh_*"]
+        symbols: ["kh_*", "bc_*"]
         linux: Link {
-            c_sources: ["c/result.c", "c/db.c", "c/text.c", "c/data.c", "c/gpu.c", "c/torch.c", "c/net.c", "c/html.c", "c/llama.c", "c/diffusion.c", "c/pages.c", "c/encode.c", "c/pick.c", "c/keyring.c", "c/awake.c", "c/scheme.c", "c/pet.c", "c/float.c", "c/layer.c", "c/log.c"]
-            include_dirs: ["c"]
+            c_sources: ["c/result.c", "c/db.c", "c/text.c", "c/data.c", "c/gpu.c", "c/torch.c", "c/net.c", "c/html.c", "c/llama.c", "c/diffusion.c", "c/pages.c", "c/encode.c", "c/pick.c", "c/keyring.c", "c/awake.c", "c/scheme.c", "c/pet.c", "c/float.c", "c/layer.c", "c/log.c", "c/amd_vk/vulkan_bridge.c"]
+            include_dirs: ["c", "c/amd_vk"]
             c_flags: ["-std=c23", "-I/usr/local/include", "-I/usr/local/include/llama", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/local/include/pdfium", "-I/usr/include/dbus-1.0", "-I/usr/lib/x86_64-linux-gnu/dbus-1.0/include"]
-            libs: ["wgpu_native", "sqlite3", "fontconfig", "freetype", "harfbuzz", "icui18n", "icuuc", "curl", "crypto", "archive", "khjinja", "avif", "jxl", "jpeg", "webp", "lcms2", "png", "z", "pdfium", "dbus-1", "lexbor", "xcb", "xcb-randr", "xcb-shape", "wayland-client"]
+            libs: ["wgpu_native", "sqlite3", "fontconfig", "freetype", "harfbuzz", "icui18n", "icuuc", "curl", "crypto", "archive", "khjinja", "avif", "jxl", "jpeg", "webp", "lcms2", "png", "z", "pdfium", "dbus-1", "lexbor", "xcb", "xcb-randr", "xcb-shape", "wayland-client", "dl"]
             ld_flags: ["-L/usr/local/lib"]
         }
         windows: Link {
-            c_sources: ["c/result.c", "c/db.c", "c/text.c", "c/data.c", "c/gpu.c", "c/torch.c", "c/net.c", "c/html.c", "c/llama.c", "c/diffusion.c", "c/pages.c", "c/encode.c", "c/pet.c", "c/win/desktop.c", "c/win/float.c", "c/win/fonts.c", "c/log.c"]
+            c_sources: ["c/result.c", "c/db.c", "c/text.c", "c/data.c", "c/gpu.c", "c/torch.c", "c/net.c", "c/html.c", "c/llama.c", "c/diffusion.c", "c/pages.c", "c/encode.c", "c/pet.c", "c/win/desktop.c", "c/win/float.c", "c/win/fonts.c", "c/win/amd_vk_stub.c", "c/log.c"]
             include_dirs: ["c/win", "c"]
             c_flags: ["-std=c23", "-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_WARNINGS", "-DAVIF_DLL", "-DLEXBOR_STATIC"]
             libs: ["wgpu_native", "sqlite3", "fontconfig", "harfbuzz", "icuin", "icuuc", "libcurl", "libcrypto", "archive", "khjinja", "avif", "jxl", "jpeg", "libwebp", "lcms2", "libpng16", "zdll", "pdfium", "lexbor", "advapi32", "dwrite", "gdi32", "ole32", "shcore", "shell32", "user32", "uuid", "ws2_32"]

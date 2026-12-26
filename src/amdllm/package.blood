@@ -1,0 +1,9 @@
+/// Native Linux AMD Vulkan 1.3 LLM backend (llama_amd.blood), used by `llm` on AMD GPUs with automatic fallback to llama.cpp.
+Package {
+    name: "amdllm"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "native", allow_ffi: true }
+        Dep { name: "gguf", source: .Blood }
+    ]
+}
