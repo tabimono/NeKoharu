@@ -1,0 +1,14 @@
+/// GPUs the user rents: Modal's, which answers a request at a time as this machine's would, and Kaggle's, which takes a chapter at once and
+/// brings it back when it's done. Both run the edit models with the app's own code over stable-diffusion.cpp, `python/draw.py` around
+/// `native`'s `diffusion.c`. Their clients are Python's, so uv runs them.
+Package {
+    name: "cloud"
+    caps: [.Fs, .Clock, .Random, .Env, .Process]
+    deps: [
+        Dep { name: "inpaint", allow_ffi: true },
+        Dep { name: "native", allow_ffi: true },
+        Dep { name: "pix" },
+        Dep { name: "runtime", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env] },
+        Dep { name: "toml", source: .Blood },
+    ]
+}

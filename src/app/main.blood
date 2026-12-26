@@ -264,6 +264,7 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, 
             let k = fork { desk.serve(callers, { => ui.wake(window.load(.SeqCst)) }) }
             let m = fork { desk.serve(callers, { => ui.wake(window.load(.SeqCst)) }) }
             let a = fork { lanes.run(.Networks) }
+            let w = fork { lanes.run(.Clouds) }
             let b = fork { lanes.run(.Words) }
             let c = fork { lanes.run(.Files) }
             let d = fork { lanes.run(.Pages) }
@@ -289,6 +290,7 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, 
             let _ = std.tasks.Task.join(move q)
             let _ = std.tasks.Task.join(move u)
             let _ = std.tasks.Task.join(move a)
+            let _ = std.tasks.Task.join(move w)
             let _ = std.tasks.Task.join(move b)
             let _ = std.tasks.Task.join(move c)
             let _ = std.tasks.Task.join(move d)

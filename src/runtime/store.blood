@@ -97,6 +97,28 @@ pub fn Store.antigravity(mut s: Store, tell: Transfer -> bool) -> str needs { na
     remove_others(at)
     "$at/${antigravity_program()}"
 }
+/// uv, which runs a Python program with a Python and packages of its own, by its version: the clouds' clients are Python's.
+priv const UV: str = "0.14.0"
+/// The program of this release, downloaded first if the store doesn't have it.
+pub fn Store.uv(mut s: Store, tell: Transfer -> bool) -> str needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { native.Failed, std.sys.IoError } {
+    let program = if windows() { "uv.exe" } else { "uv" }
+    let at = "${s.root}/uv/$UV"
+    s.sent += 1
+    let id = s.sent
+    put(at, at, { folder => holds(folder, [program.clone()]) }, { staged => {
+        let name = if windows() { "uv-x86_64-pc-windows-msvc.zip" } else { "uv-x86_64-unknown-linux-gnu.tar.gz" }
+        let archive = "$staged/$name"
+        std.sys.Fs.make_dir_all(staged)?
+        fetch("https://github.com/astral-sh/uv/releases/download/$UV/$name", archive, id, tell)?
+        // Linux's has a folder around it.
+        unpack(archive, "$staged/out") { own => own == program }?
+        std.sys.Fs.rename(if windows() { "$staged/out/$program" } else { "$staged/out/uv-x86_64-unknown-linux-gnu/$program" }, "$staged/$program")?
+        std.sys.Fs.remove_tree("$staged/out")?
+        std.sys.Fs.remove(archive)?
+    } })?
+    remove_others(at)
+    "$at/$program"
+}
 /// The desktop pets, as https://github.com/koharu-rs/pets releases them: every pet, with its artists' credits and terms. No device
 /// needs them, so they're downloaded once a pet comes out.
 priv const PETS: str = "v45"

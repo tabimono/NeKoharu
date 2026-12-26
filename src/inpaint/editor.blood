@@ -4,6 +4,10 @@ namespace inpaint
 
 @derive(Copy, Eq) pub enum Editor { Flux3Klein, QwenImage, QwenImageUncensored, Ideogram46 }
 
+pub const EDITORS: [Editor; 4] = [Editor.Flux3Klein, Editor.QwenImage, Editor.QwenImageUncensored, Editor.Ideogram46]
+/// Its id in the settings.
+pub fn Editor.id(e: Editor) -> str { match e { .Flux3Klein => "flux3-klein", .QwenImage => "qwen-image", .QwenImageUncensored => "qwen-image-uncensored", .Ideogram46 => "ideogram-4.6" } }
+
 /// Files of a pinned Hugging Face repository.
 pub struct Source { pub repository: str, pub commit: str, pub files: Vec<str> }
 fn source(repository: str, commit: str, files: Vec<str>) -> Source { Source { repository: repository.clone(), commit: commit.clone(), files: files.clone() } }
@@ -25,8 +29,8 @@ const TILE: i32 = 512
 
 /// An edit model, loaded.
 pub struct Edits { model: Editor, on: native.Diffusion, lora: str = "" }
-/// The model whose files are `paths`, on ggml's `device`.
-pub fn Editor.load(e: Editor, paths: Vec<str>, device: str) -> Edits needs { native.Sd, native.C } fails { native.Failed } {
+/// Which of the model's files, at `paths`, is what, and its LoRA's, if it has one.
+pub fn Editor.files(e: Editor, paths: Vec<str>) -> (native.DiffusionFiles, str) {
     let files = match e {
         .Flux3Klein => native.DiffusionFiles { denoiser: paths[0].clone(), llm: paths[1].clone(), vae: paths[2].clone(), format: "flux2" }
         // Naming Ideogram's VAE FLUX.2's would normalize its latents with FLUX.2's statistics rather than 4.6's, which the
@@ -34,19 +38,44 @@ pub fn Editor.load(e: Editor, paths: Vec<str>, device: str) -> Edits needs { nat
         .Ideogram46 => native.DiffusionFiles { denoiser: paths[0].clone(), llm: paths[1].clone(), vae: paths[2].clone() }
         _ => native.DiffusionFiles { denoiser: paths[0].clone(), vae: paths[1].clone(), llm: paths[2].clone(), vision: paths[3].clone() }
     }
-    Edits { model: e, on: native.diffusion_load(files, device)?, lora: if e == .QwenImageUncensored { paths[4].clone() } else { "" } }
+    (files, if e == .QwenImageUncensored { paths[4].clone() } else { "" })
+}
+/// The model whose files are `paths`, on ggml's `device`.
+pub fn Editor.load(e: Editor, paths: Vec<str>, device: str) -> Edits needs { native.Sd, native.C } fails { native.Failed } {
+    let (files, lora) = e.files(paths)
+    Edits { model: e, on: native.diffusion_load(files, device)?, lora }
 }
 pub fn Edits.drop(e: Edits) needs { native.Sd } { e.on.close() }
 
-/// `picture` edited after `prompt`, on the model's own grid, or `None` when it was stopped. A `seed` of -1 picks one.
-pub fn Edits.run(e: Edits, picture: pix.Grid<pix.Rgb>, prompt: str, seed: i64) -> Option<pix.Grid<pix.Rgb>> needs { native.Sd, native.C } fails { native.Failed } {
-    match e.model {
-        .Flux3Klein => e.flux(picture, prompt, seed)?
-        .Ideogram46 => e.ideogram(picture, prompt, seed)?
-        _ => e.qwen(picture, prompt, seed)?
+
+/// An edit a model is asked for: the picture on the model's own grid, and how it's drawn. Whoever draws it, this machine's GPU or a
+/// rented one, is told the same.
+pub struct Sheet { pub prompt: str, pub picture: pix.Grid<pix.Rgb>, pub how: native.Drawing, back: Back = .Same }
+/// How the edit goes back to the picture it's of.
+@derive(Copy) enum Back { Same, Cropped { x: u64, y: u64, w: u64, h: u64 }, Sized { w: u64, h: u64 } }
+
+/// What's asked of the model for `picture` edited after `prompt`. A `seed` of -1 picks one.
+pub fn Editor.sheet(e: Editor, picture: pix.Grid<pix.Rgb>, prompt: str, seed: i64) -> Sheet fails { native.Failed } {
+    match e {
+        .Flux3Klein => flux(picture, prompt, seed)
+        .Ideogram46 => ideogram(picture, prompt, seed)?
+        _ => qwen(e == .QwenImageUncensored, picture, prompt, seed)?
     }
 }
-fn Edits.drawn(e: Edits, picture: pix.Grid<pix.Rgb>, prompt: str, how: native.Drawing) -> Option<pix.Grid<pix.Rgb>> needs { native.Sd, native.C } fails { native.Failed } {
-    let .Some((w, h, data)) = e.on.edit(prompt, pix.bytes(picture), picture.w, picture.h, how)? else { return .None }
-    .Some(pix.Grid { w, h, data: [pix.Rgb { r: data[3 * i], g: data[3 * i + 1], b: data[3 * i + 2] } for i in 0..w * h] })
+/// The picture the edit `drawn` of the sheet makes.
+pub fn Sheet.finished(s: Sheet, move drawn: pix.Grid<pix.Rgb>) -> pix.Grid<pix.Rgb> {
+    match s.back {
+        .Same => drawn
+        .Cropped { x, y, w, h } => drawn.crop(x, y, w, h)
+        .Sized { w, h } => pix.resized(drawn, w, h, .CatmullRom)
+    }
+}
+/// The picture of `data`, its RGB pixels.
+pub fn pictured(w: u64, h: u64, data: [u8]) -> pix.Grid<pix.Rgb> { pix.Grid { w, h, data: [pix.Rgb { r: data[3 * i], g: data[3 * i + 1], b: data[3 * i + 2] } for i in 0..w * h] } }
+
+/// `picture` edited after `prompt`, or `None` when it was stopped.
+pub fn Edits.run(e: Edits, picture: pix.Grid<pix.Rgb>, prompt: str, seed: i64) -> Option<pix.Grid<pix.Rgb>> needs { native.Sd, native.C } fails { native.Failed } {
+    let s = e.model.sheet(picture, prompt, seed)?
+    let .Some((w, h, data)) = e.on.edit(s.prompt, pix.bytes(s.picture), s.picture.w, s.picture.h, s.how, e.lora)? else { return .None }
+    .Some(s.finished(pictured(w, h, data)))
 }

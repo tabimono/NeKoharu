@@ -4,6 +4,7 @@ Package {
     caps: [.Fs, .Clock, .Random, .Net, .Env, .Process]
     deps: [
         Dep { name: "antigravity", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env, .Process] },
+        Dep { name: "cloud", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env, .Process] },
         Dep { name: "config", caps: [.Fs] },
         Dep { name: "hosted", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "native", allow_ffi: true },

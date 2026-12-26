@@ -321,16 +321,18 @@ priv fn State.page_menu(s: State, mut v: ui.View<Msg>, x: f32, y: f32, pages: Ve
     let p: view scene.Project = s.open[0].session.project
     let marked = [true for id in pages if p.chapters.contains(id)].len() == pages.len()
     let mark = s.words.t(if marked { "navigator.removeChapterStart" } else { "navigator.markChapterStart" })
+    let batch = s.words.t("navigator.cleanOnKaggle")
     let joined = p.neighbours(pages)
-    let wide = v.measure_text(mark, font(11.0)).max(if joined.len() > 1 { v.measure_text(s.words.t("navigator.mergeAsSpread"), font(11.0)) } else { 0.0 }) + 20.0
+    let wide = v.measure_text(mark, font(11.0)).max(v.measure_text(batch, font(11.0))).max(if joined.len() > 1 { v.measure_text(s.words.t("navigator.mergeAsSpread"), font(11.0)) } else { 0.0 }) + 20.0
     v.stack("page-menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, fade_enter: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .CloseActions)
         v.rect("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.on_click(.CloseActions)
         v.decorative()
-        v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y.min(v.vp().h - if joined.len() > 1 { 217.0 } else { 189.0 }) } }) { mut v =>
+        v.col("place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y.min(v.vp().h - if joined.len() > 1 { 245.0 } else { 217.0 }) } }) { mut v =>
             v.col("card", ui.Box { w: .Fixed { pt: wide.max(130.0) }, style: floating(mut v, t, 2.0) }) { mut v =>
                 for stage in pipeline.STAGES { entry(mut v, t, stage.name(), s.words.t("navigator.run.${stage.name()}"), t.fg, .RunOn { pages: pages.clone(), stage }) }
+                entry(mut v, t, "batch", batch, t.fg, .Batch(pages.clone()))
                 v.col("above-chapter", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => rule(mut v, t, "rule", false) }
                 entry(mut v, t, "chapter", mark, t.fg, .Chapter { pages: pages.clone(), starts: !marked })
                 if joined.len() > 1 { entry(mut v, t, "join", s.words.t("navigator.mergeAsSpread"), t.fg, .Join(joined.clone())) }

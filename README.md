@@ -9,7 +9,7 @@ This is a native rewrite of [koharu-rs/koharu](https://github.com/koharu-rs/koha
 Tsurugi finds the text on a page, reads it, removes it, translates it, and sets the translation in its place.
 
 > [!NOTE]
-> Tsurugi runs its vision models and LLMs **locally** on your machine. Pages and text leave it only through a hosted provider you choose.
+> Tsurugi runs its vision models and LLMs **locally** on your machine. Pages and text leave it only through a hosted provider or a cloud GPU you choose.
 
 ## Features
 
@@ -18,7 +18,7 @@ Tsurugi finds the text on a page, reads it, removes it, translates it, and sets 
 - Selective pipeline for detection, OCR, translation, and inpainting at page or project scope
 - Detection, segmentation, and OCR for panels, speech bubbles, text, and sound effects, reading Japanese, Chinese, Korean, and English manga text
 - Local GGUF inference and hosted providers for LLM translation, including ChatGPT, GitHub Copilot, and Grok sign-in
-- Generative inpainting for source-text removal and artwork reconstruction
+- Generative inpainting for source-text removal and artwork reconstruction, on your own GPU or on one rented in your [Modal](https://modal.com/) or [Kaggle](https://www.kaggle.com/) account
 - Proofreading for correcting OCR and translation output
 - GPU-based canvas with Photoshop-style tools, from Lasso and Magic Wand to Clone Stamp, and pen pressure, for cleanup, text placement, and page composition
 - Multilingual text shaping and layout with automatic fitting, font fallback, vertical CJK, ruby, and right-to-left text
@@ -100,6 +100,8 @@ Translation can use a local language model or a remote API.
 #### Cloud Providers (BYOK)
 
 Hosted LLM providers with an API key: [OpenAI](https://platform.openai.com/), [Anthropic](https://www.anthropic.com/api), [Google Gemini](https://ai.google.dev/), [xAI](https://docs.x.ai/developers), [DeepSeek](https://platform.deepseek.com/), [MiniMax](https://platform.minimax.io/), [Moonshot AI](https://platform.kimi.ai/), [Z.ai](https://docs.z.ai/), [Mistral AI](https://docs.mistral.ai/), [Xiaomi MiMo](https://platform.xiaomimimo.com/), [Cohere](https://docs.cohere.com/), [OpenRouter](https://openrouter.ai/), [OpenCode Zen](https://opencode.ai/zen), [OpenCode Go](https://opencode.ai/go), [Groq](https://console.groq.com/docs), [Together AI](https://docs.together.ai/), [Hugging Face](https://huggingface.co/docs/inference-providers), [Venice](https://docs.venice.ai/), and [Doubleword](https://docs.doubleword.ai/).
+
+With a sign-in to [Modal](https://modal.com/docs/guide/endpoints), its shared model endpoints too, which its free credits don't cover.
 
 Subscriptions with sign-in: ChatGPT, [GitHub Copilot](https://github.com/features/copilot), and Grok with a SuperGrok or X Premium plan.
 

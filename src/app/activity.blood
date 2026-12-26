@@ -91,6 +91,7 @@ fn State.told(mut s: State) needs { native.C, std.sys.Clock } {
     for run in s.runs.all {
         if run.standing is .Running && a.stage == "" {
             a.stage = s.words.t(if run.stage is .Some(stage) { "phase.${stage.name()}" } else { "activity.processing" })
+            if run.ground != .Here { a.stage = "${a.stage} · ${s.ground_name(run.ground)}" }
             a.page = s.named(if run.page is .Some(id) { [id] } else { [] })
             a.ran = run.completed.to_f32() / run.total.to_f32().max(1.0)
             a.ran_percent = native.number(locale, "percent scale/100 precision-integer", a.ran.to_f64())

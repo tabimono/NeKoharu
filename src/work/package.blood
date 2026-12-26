@@ -6,6 +6,7 @@ Package {
     deps: [
         Dep { name: "antigravity", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env, .Process] },
         Dep { name: "accounts", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Net, .Env, .Process] },
+        Dep { name: "cloud", allow_ffi: true, caps: [.Fs, .Clock, .Random, .Env, .Process] },
         Dep { name: "exports", allow_ffi: true, caps: [.Fs, .Clock, .Random] },
         Dep { name: "geom" },
         Dep { name: "hosted", allow_ffi: true, caps: [.Fs, .Clock, .Random] },

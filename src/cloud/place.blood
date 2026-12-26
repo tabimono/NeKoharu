@@ -1,0 +1,134 @@
+/// Running the clouds' clients.
+namespace cloud
+
+/// Where they're run from: the store, and what they're started with.
+@derive(Eq) pub struct Place { priv store: str, priv env: Vec<(str, str)> }
+pub fn Place.new(store: str) -> Place needs { std.sys.Env } { Place { store: store.clone(), env: std.sys.Env.vars() } }
+
+/// Why a cloud can't be used.
+@derive(Eq, Show) pub struct Refused { pub message: str }
+fn refused(message: str) -> Refused { Refused { message: message.clone() } }
+
+fn Place.set(p: Place, name: str) -> str {
+    for (own, value) in p.env { if own == name { return value.clone() } }
+    ""
+}
+
+/// What uv needs, downloaded first if it isn't here.
+fn Place.uv(p: Place, tell: runtime.Transfer -> bool) -> str needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let store = runtime.Store.at(p.store, 7_000_000)
+    try { store.uv(tell)? } catch {
+        native.Failed { message, .. } => fail refused(message)
+        std.sys.IoError { kind, .. } => fail refused("uv can't be put in the store: $kind")
+    }
+}
+
+/// A folder of its own, gone once `use` is through.
+fn Place.within<T>(p: Place, use: str -> T fails E) -> T needs { std.sys.Fs, std.sys.Random } fails { Refused, E } {
+    let own = p.set(if runtime.windows() { "TEMP" } else { "TMPDIR" })
+    let folder = "${if own == "" { "/tmp" } else { runtime.slashed(own) }}/tsurugi-${chance(12)}"
+    try { std.sys.Fs.create_dir_mode(folder, 0o700)? } catch { std.sys.IoError { kind, .. } => fail refused("$folder can't be made: $kind") }
+    defer { let _ = try std.sys.Fs.remove_tree(folder) }
+    use(folder)?
+}
+fn chance(n: u64) -> str needs { std.sys.Random } { std.enc.hex_str((try std.sys.Random.bytes(n)).ok() ?? []) }
+
+fn written(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Refused } { try { std.sys.Fs.write(path, bytes)? } catch { std.sys.IoError { kind, .. } => fail refused("$path can't be written: $kind") } }
+
+/// What runs the models there, in `folder`: the app's own code and what it's to fetch.
+fn Place.packed(p: Place, folder: str, names: Vec<str>) needs { native.C, std.sys.Fs } fails { Refused } {
+    for (name, bytes) in carried(names)? { written("$folder/$name", bytes)? }
+}
+fn carried(names: Vec<str>) -> Vec<(str, Vec<u8>)> needs { native.C } fails { Refused } {
+    let out: Vec<(str, Vec<u8>)> = [("plan.json", bytes_of(plan()))]
+    for name in ["draw.py", "diffusion.c", "stable-diffusion.h", "result.c", "result.h"] { out.push((name.clone(), file(name)?)) }
+    for name in names { out.push((name.clone(), file(name)?)) }
+    out
+}
+priv fn file(name: str) -> Vec<u8> needs { native.C } fails { Refused } { try { native.data("cloud/$name")? } catch { native.Failed { message, .. } => fail refused("$name: $message") } }
+
+/// The library and each model's files, as `draw.py` reads them.
+fn plan() -> str {
+    let models: Vec<str> = []
+    for e in inpaint.EDITORS {
+        let files: Vec<str> = []
+        for from in e.sources() { for name in from.files { files.push("{\"repository\":${std.json.encode(from.repository)},\"commit\":${std.json.encode(from.commit)},\"name\":${std.json.encode(name)}}") } }
+        // Which file is what, by its place among them.
+        let (own, lora) = e.files(["$i" for i in 0..files.len()])
+        let roles = ["\"$role\":$at" for (role, at) in [("denoiser", own.denoiser), ("llm", own.llm), ("vision", own.vision), ("vae", own.vae), ("lora", lora)] if at != ""]
+        models.push("${std.json.encode(e.id())}:{\"files\":[${std.text.join(files, ",")}],\"roles\":{${std.text.join(roles, ",")}},\"format\":${std.json.encode(own.format)}}")
+    }
+    "{\"library\":${std.json.encode(runtime.rented_library())},\"models\":{${std.text.join(models, ",")}}}"
+}
+
+fn bytes_of(text: str) -> Vec<u8> {
+    let all: [u8] = text
+    all.to_vec()
+}
+/// What `draw.py` is asked for a sheet: a line that says how, and the picture's pixels.
+fn asked(s: inpaint.Sheet) -> Vec<u8> {
+    let out = bytes_of("{\"prompt\":${std.json.encode(s.prompt)},\"width\":${s.picture.w},\"height\":${s.picture.h},\"steps\":${s.how.steps},\"shift\":${std.json.encode(s.how.shift ?? -1.0)},\"sigmas\":${std.json.encode(s.how.sigmas)},\"tile\":${s.how.tile},\"seed\":${s.how.seed}}\n")
+    out.push_bytes(pix.bytes(s.picture))
+    out
+}
+/// The picture an answer of `draw.py`'s makes of the sheet.
+fn answered(s: inpaint.Sheet, answer: Vec<u8>) -> pix.Grid<pix.Rgb> fails { Refused } {
+    if answer.len() < 8 { fail refused("the cloud answered with no picture") }
+    let (w, h) = (number(answer, 0), number(answer, 4))
+    if w == 0 || h == 0 || w > 16384 || h > 16384 || answer.len() != 8 + 3 * w * h { fail refused("the cloud answered with a picture it can't have made") }
+    s.finished(inpaint.pictured(w, h, answer[8..]))
+}
+priv fn number(b: Vec<u8>, at: u64) -> u64 { b[at].to_u64() + b[at + 1].to_u64() * 256 + b[at + 2].to_u64() * 65536 + b[at + 3].to_u64() * 16777216 }
+
+/// Runs the client `tool`, such as `modal==1.7.1`, to its end, with `more` in its environment, and gives what it printed; it fails
+/// with what it complained of.
+fn Place.run(p: Place, uv: str, with: Vec<str>, args: Vec<str>, more: Vec<(str, str)>, goes: () -> bool) -> str needs { std.sys.Process } fails { Refused } { p.heard(uv, with, args, more, goes, { _ => () })? }
+/// As `run`, and `hear` gets what it has said so far, again and again.
+fn Place.heard(p: Place, uv: str, with: Vec<str>, args: Vec<str>, more: Vec<(str, str)>, goes: () -> bool, hear: str -> ()) -> str needs { std.sys.Process } fails { Refused } {
+    let env: Vec<(str, str)> = [
+        ("UV_CACHE_DIR", "${p.store}/python/cache"), ("UV_PYTHON_INSTALL_DIR", "${p.store}/python/installs"), ("UV_TOOL_DIR", "${p.store}/python/tools"), ("UV_NO_CONFIG", "1"),
+        ("PYTHONUTF8", "1"), ("PYTHONUNBUFFERED", "1"), ("NO_COLOR", "1"), ("TERM", "dumb"), ("COLUMNS", "1000"),
+        // A client opens no browser: the app does.
+        ("BROWSER", "none %s"),
+    ]
+    for m in more { env.push(m.clone()) }
+    let own = [name.clone() for (name, _) in env]
+    // The user's own sign-ins to the clouds stay out of it.
+    for (name, value) in p.env { if !own.contains(name.clone()) && !name.starts_with("MODAL_") && !name.starts_with("KAGGLE_") && !name.starts_with("UV_") && name != "VIRTUAL_ENV" { env.push((name.clone(), value.clone())) } }
+    let c = std.sys.command(uv)
+    c.args = ["tool", "run"]
+    for w in with { c.args.push(w.clone()) }
+    for a in args { c.args.push(a.clone()) }
+    c.env = .Some(["$name=$value" for (name, value) in env])
+    // What uv runs ends along with it.
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, own_group: true, ..std.sys.SpawnOptions.piped() }) catch { e => fail refused("uv: ${e.kind}") }
+    let (out, err) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let end: Option<std.sys.Exit> = .None
+    while end is .None {
+        if !goes() {
+            child.abort()
+            fail refused(STOPPED)
+        }
+        let _ = try child.read_stdout_within(mut out, 20_000_000)
+        let _ = try child.read_stderr_within(mut err, 20_000_000)
+        hear(std.text.from_utf8_lossy(out.view_of()))
+        end = (try child.wait_within(20_000_000)).ok() ?? .Some(.Unknown)
+    }
+    while ((try child.read_stdout_within(mut out, 20_000_000)).ok() ?? 0) > 0 {}
+    while ((try child.read_stderr_within(mut err, 20_000_000)).ok() ?? 0) > 0 {}
+    child.abort()
+    let said = std.text.from_utf8_lossy(out.view_of())
+    if end != .Some(.Code { code: 0 }) { fail refused(complaint(std.text.from_utf8_lossy(err.view_of()), said)) }
+    said
+}
+/// What a run that was called off fails with.
+pub const STOPPED: str = "stopped"
+/// The end of what a client that failed said, without the frames it draws around it.
+priv fn complaint(err: str, out: str) -> str {
+    let lines: Vec<str> = []
+    for line in (if err.trim() == "" { out } else { err }).split("\n") {
+        let own = line.replace("│", "").replace("╭", "").replace("╰", "").replace("╮", "").replace("╯", "").replace("─", "").trim()
+        if own != "" { lines.push(own) }
+    }
+    std.text.join(lines[lines.len() - std.num.min(lines.len(), 6)..].to_vec(), " ")
+}

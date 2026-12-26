@@ -29,11 +29,11 @@ pub fn diffusion_load(files: DiffusionFiles, device: str) -> Diffusion needs { S
 pub fn Diffusion.close(d: Diffusion) needs { Sd } { Sd.close(d.handle) }
 
 /// How an edit is drawn; what's left out keeps the model's own.
-pub struct Drawing { pub steps: i32, pub shift: Option<f32> = .None, pub sigmas: Vec<f32> = [], pub lora: str = "", pub tile: i32, pub seed: i64 }
-/// An edit of `picture`, `w` × `h` RGB pixels, after `prompt`: its size and RGB pixels, or `None` when it was stopped.
-pub fn Diffusion.edit(d: Diffusion, prompt: str, picture: Vec<u8>, w: u64, h: u64, how: Drawing) -> Option<(u64, u64, Vec<u8>)> needs { Sd, C } fails { Failed } {
+pub struct Drawing { pub steps: i32, pub shift: Option<f32> = .None, pub sigmas: Vec<f32> = [], pub tile: i32, pub seed: i64 }
+/// An edit of `picture`, `w` × `h` RGB pixels, after `prompt`, with the LoRA whose file is `lora`, if any: its size and RGB pixels, or `None` when it was stopped.
+pub fn Diffusion.edit(d: Diffusion, prompt: str, picture: Vec<u8>, w: u64, h: u64, how: Drawing, lora: str) -> Option<(u64, u64, Vec<u8>)> needs { Sd, C } fails { Failed } {
     if prompt.contains("\0") { fail Failed { code: 1, message: "prompt contains an interior NUL byte" } }
-    let res = provide { std.mem.Arena } { Sd.edit(d.handle, c_text(prompt), picture, w.to_u32(), h.to_u32(), how.steps, how.shift ?? -1.0, how.sigmas, c_text(how.lora), how.tile, how.seed) }
+    let res = provide { std.mem.Arena } { Sd.edit(d.handle, c_text(prompt), picture, w.to_u32(), h.to_u32(), how.steps, how.shift ?? -1.0, how.sigmas, c_text(lora), how.tile, how.seed) }
     let r = taken(res)?
     if !r.more() { return .None }
     let (across, down) = (r.u32().to_u64(), r.u32().to_u64())

@@ -20,6 +20,9 @@ pub fn Inpainter.pass(i: Inpainter) -> i64 { if i == .Lama { inpaint.WHOLE.to_i6
 /// the result on seven page windows, and one sound effect less of seven over busy art.
 pub const CLEANING_PROMPT: str = "Remove all the text, including dialogue, sound effects, and handwritten notes.\nLeave speech bubbles empty and keep everything else exactly the same."
 
+/// Whose GPU an edit model runs on. LaMa always runs here.
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "kebab-case") pub enum Ground { Here, Modal, Kaggle }
+
 @derive(Eq, Default, std.Json)
 pub struct InpainterConfig {
     /// What cleans pages and the Remove brush's areas.
@@ -27,9 +30,15 @@ pub struct InpainterConfig {
     /// What Generative Fill's bar picks and keeps for the next fill, as Photoshop's Generative Fill keeps its own model; a
     /// fill brings the one its bar shows, in `model`'s place for its run. LaMa can't draw what a prompt asks.
     pub fill: Inpainter = .Flux3Klein
+    /// Where `model` runs, and where `fill` does. Kaggle, which takes its time, is only a run's own.
+    pub ground: Ground = .Here
+    pub fill_ground: Ground = .Here
     /// What the model is asked when a run brings no prompt of its own, as an area's can; LaMa, which takes none, ignores it.
     pub prompt: str = CLEANING_PROMPT
 }
+
+/// Where the model runs that cleans.
+pub fn InpainterConfig.on(c: InpainterConfig) -> Ground { if c.model == .Lama { .Here } else { c.ground } }
 
 /// Where a painted area's result goes.
 @derive(Copy, Eq) pub enum Onto {

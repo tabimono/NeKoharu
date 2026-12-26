@@ -1,0 +1,61 @@
+/// Edits drawn on a rented GPU: the pages are read and their fills made here, and only the windows an edit model redraws leave.
+namespace work
+
+/// Inpaints the job's pages, or its area, on the GPU its settings name.
+fn Lanes.rent(l: Lanes, job: Job, mut s: scene.Session, under: Vec<pipeline.Under>) needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { native.Failed, scene.Error, Stopped } {
+    let config = job.config.inpainter.clone()
+    let area = job.areas.len() > 0
+    if area && under.len() == 0 { return }
+    if area && job.areas[0].prompt != "" { config.prompt = job.areas[0].prompt.clone() }
+    let .Some(editor) = config.model.editor() else { return }
+    let works: Vec<(scene.Id, pipeline.Cleaning)> = []
+    for page in job.pages() {
+        if !l.goes(job.run) { fail Stopped {} }
+        if area { works.push((page, pipeline.filling(job.areas[0], under[0]))) } else if pipeline.cleaning(s, page, job.blocks)? is .Some(work) { works.push((page, work)) }
+    }
+    if works.len() == 0 { return }
+    l.tell(.Started(job.clone()))
+    try { if config.on() == .Kaggle { l.batched(job, config, editor, mut works)? } else { l.asked(job, config, editor, mut works)? } } catch {
+        Stopped {} => fail Stopped {}
+        native.Failed { code, message } => fail native.Failed { code, message: message.clone() }
+        accounts.Refused { message } => fail native.Failed { code: 1, message: "${config.model.name()}: $message" }
+        cloud.Refused { message } => fail native.Failed { code: 1, message: "${config.model.name()}: $message" }
+    }
+    for (page, work) in works {
+        let own = Job { page, ..job.clone() }
+        if area { l.hand_filled(.Clouds, own, mut s, under[0].shares, { now, shares => if now.project.page(page) is .Some(p) { work.fill_ops(now, p, config.model, config.prompt, shares)? } else { [] } })? } else {
+            l.hand(.Clouds, own, mut s, { now => if now.project.page(page) is .Some(p) { work.ops(p, config.model, config.prompt) } else { [] } })?
+        }
+    }
+}
+
+/// Has Modal draw a window after another, as this machine's GPU does: each shows what those before it made.
+priv fn Lanes.asked(l: Lanes, job: Job, config: pipeline.InpainterConfig, editor: inpaint.Editor, mut works: Vec<(scene.Id, pipeline.Cleaning)>) needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { native.Failed, accounts.Refused, cloud.Refused, Stopped } {
+    if ![w.1.needs_model() for w in works].contains(true) { return }
+    let .Some(modal) = l.accounts.modal({ t => l.moved(t, job.run) }, { => l.goes(job.run) })? else { fail cloud.Refused { message: "Modal isn't connected: sign in to it in the settings, under Providers" } }
+    let net = native.Net.open()
+    defer net.close()
+    for i in 0..works.len() {
+        for window in works[i].1.windows(config.model) {
+            let .Some((picture, _)) = works[i].1.shown(window) else { continue }
+            let drawn = modal.draw(net, editor, editor.sheet(picture, config.prompt, -1)?, { => l.goes(job.run) })? ?? fail Stopped {}
+            works[i].1.paste(window, config.model, drawn)
+        }
+    }
+}
+/// Has Kaggle draw every window of every page at once, each of the page as it was.
+priv fn Lanes.batched(l: Lanes, job: Job, config: pipeline.InpainterConfig, editor: inpaint.Editor, mut works: Vec<(scene.Id, pipeline.Cleaning)>) needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { native.Failed, accounts.Refused, cloud.Refused, Stopped } {
+    let sheets: Vec<inpaint.Sheet> = []
+    let places: Vec<(u64, pipeline.Window)> = []
+    for i in 0..works.len() {
+        for window in works[i].1.windows(config.model) {
+            let .Some((picture, _)) = works[i].1.shown(window) else { continue }
+            sheets.push(editor.sheet(picture, config.prompt, -1)?)
+            places.push((i, window.clone()))
+        }
+    }
+    if sheets.len() == 0 { return }
+    let .Some(key) = l.accounts.kaggle()? else { fail cloud.Refused { message: "Kaggle has no token: add one in the settings, under Providers" } }
+    let drawn = l.accounts.cloud.draw_all(key, editor, sheets, { t => l.moved(t, job.run) }, { => l.goes(job.run) })? ?? fail Stopped {}
+    for k in 0..drawn.len() { works[places[k].0].1.paste(places[k].1, config.model, drawn[k]) }
+}

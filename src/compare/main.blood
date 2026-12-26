@@ -75,6 +75,10 @@ pub fn main() needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Stdio, s
         edits_match(args[1], args[2], 7)
         return
     }
+    if args[0] == "rented" {
+        rented_match(args[1], args[2], args[3], args[4].split(","))
+        return
+    }
     if args[0] == "stages" {
         stages_match(args[1], args[2], args[3])
         return

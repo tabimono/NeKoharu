@@ -27,3 +27,40 @@ pub fn edits_match(dir: str, id: str, seed: i64) needs { native.Sd, native.Llama
         _ => std.sys.Stdio.eprintln("a file can't be read")
     }
 }
+
+/// The same windows drawn in the user's own cloud: `compare rented modal|kaggle DIR MODEL WINDOW,...`, signed in to by `MODAL_TOKEN_ID` and
+/// `MODAL_TOKEN_SECRET`, or `KAGGLE_API_TOKEN`. Modal's app stays there, and its proxy token is told, for both to be deleted.
+/// A drawing is written beside its window, `N.MODEL.CLOUD.rgb`.
+pub fn rented_match(on: str, dir: str, id: str, windows: Vec<str>) needs { native.Llama, native.C, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let model = std.json.decode<pipeline.Inpainter>("\"$id\"") ?? pipeline.Inpainter.Lama
+    let .Some(editor) = model.editor() else { return }
+    let place = cloud.Place.new(runtime.store_folder())
+    try {
+        let start = std.sys.Clock.now()
+        let sheets: Vec<inpaint.Sheet> = []
+        for i in windows { sheets.push(editor.sheet(shot("$dir/$i.window.rgb") ?? fail cloud.Refused { message: "there's no window $i" }, pipeline.CLEANING_PROMPT, 7)?) }
+        let drawn: Vec<pix.Grid<pix.Rgb>> = []
+        if on == "kaggle" { drawn = place.draw_all(std.sys.Env.var("KAGGLE_API_TOKEN") ?? "", editor, sheets, { _ => true }, { => true })? ?? [] } else {
+            let modal = place.connect(std.sys.Env.var("MODAL_TOKEN_ID") ?? "", std.sys.Env.var("MODAL_TOKEN_SECRET") ?? "", { _ => true }, { => true })?
+            std.sys.Stdio.eprintln("connected, ${(std.sys.Clock.now() - start) / 1000000} ms")
+            let net = native.Net.open()
+            defer net.close()
+            for s in sheets {
+                if modal.draw(net, editor, s, { => true })? is .Some(one) { drawn.push(one.clone()) }
+                std.sys.Stdio.eprintln("drawn, ${(std.sys.Clock.now() - start) / 1000000} ms")
+            }
+        }
+        for i in 0..drawn.len() {
+            let have: view pix.Grid<pix.Rgb> = drawn[i]
+            let out: Vec<u8> = []
+            for n in [have.w, have.h] { for k in 0..4u64 { out.push((n / (1u64 << (8 * k)) % 256).to_u8()) } }
+            out.push_bytes(pix.bytes(have))
+            std.sys.Fs.write("$dir/${windows[i]}.$id.$on.rgb", out)?
+            std.sys.Stdio.eprintln("${windows[i]}: ${have.w} x ${have.h}, ${if shot("$dir/${windows[i]}.$id.rgb") is .Some(want) { strayed(have, want) } else { "the reference drew none" }}, ${(std.sys.Clock.now() - start) / 1000000} ms")
+        }
+    } catch {
+        native.Failed { message, .. } => std.sys.Stdio.eprintln(message)
+        cloud.Refused { message } => std.sys.Stdio.eprintln(message)
+        _ => std.sys.Stdio.eprintln("a file can't be read")
+    }
+}

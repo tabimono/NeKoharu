@@ -15,7 +15,8 @@ fn State.fill_bar(s: State, mut v: ui.View<Msg>) {
     if o.canvas.area.len() == 0 || !(tool is .Marquee || tool is .Lasso || tool is .MagicWand) { return }
     let t = s.theme
     let model = s.pipeline.inpainter.fill
-    let (name, act) = (model.name(), s.words.t("fill.generate"))
+    let ground = s.pipeline.inpainter.fill_ground
+    let (name, act) = (if model is .Lama || ground == .Here { model.name() } else { "${model.name()} · ${s.ground_name(ground)}" }, s.words.t("fill.generate"))
     let wide = v.measure_text(name, font(11.0)) + 34.0 + (if model is .Lama { 0.0f32 } else { 244.0 }) + v.measure_text(act, medium(11.0)) + 42.0 + 28.0 + 8.0
     s.context_bar(mut v, "fill", o.canvas.area[0].bounds.geom(), wide, 28.0) { mut v =>
         v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 4.0 }) { mut v =>

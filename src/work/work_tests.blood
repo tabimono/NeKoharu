@@ -104,3 +104,18 @@ test "a box's detection makes the blocks its run goes on with, and none without 
     let .Some(clean) = r.next(.Networks) else { return assert false }
     assert clean.stage == .Inpaint && clean.blocks == .Some([old, new])
 }
+
+test "Kaggle cleans every page of a run at once, once all have their blocks" {
+    let p = chapter(3)
+    let r = Runs {}
+    let _ = r.start(p, .Project, [.Detect, .Inpaint], pipeline.PipelineConfig { inpainter: pipeline.InpainterConfig { model: .Flux3Klein, ground: .Kaggle } })?
+    for i in 0..3u64 {
+        assert taken(mut r, .Clouds) == "nothing"
+        assert taken(mut r, .Networks) == "$i detect"
+        end(mut r, p, i, .Detect, "", false)
+    }
+    let .Some(clean) = r.next(.Clouds) else { return assert false }
+    assert clean.stage == .Inpaint && clean.pages() == p.order
+    r.ended(clean, "", false)
+    assert r.all[0].standing == .Done
+}

@@ -1,0 +1,160 @@
+/// Modal: an app of the user's own workspace, `python/on_modal.py`, a container a model that starts when it's asked and ends by itself.
+/// Its proxy token lets this app alone in, and asks Modal's own language models too.
+namespace cloud
+
+priv const MODAL: str = "modal==1.7.1"
+/// What `on_modal.py` imports before it's in a container.
+priv const FASTAPI: str = "fastapi==0.168.5"
+priv const APP: str = "tsurugi"
+priv const WEIGHTS: str = "tsurugi-weights"
+/// The language models it's asked to serve, for it lists only those: they're shared, so they cost nothing until they're asked.
+priv const MODELS: [(str, str); 4] = [
+    ("tsurugi-deepseek-v4-1-flash", "deepseek-ai/DeepSeek-V4.1-Flash"), ("tsurugi-qwen4-35b-a3b", "Qwen/Qwen4-35B-A3B"),
+    ("tsurugi-glm-5-3-flash", "zai-org/GLM-5.3-Flash"), ("tsurugi-kimi-k3", "moonshotai/Kimi-K3"),
+]
+
+/// The user's connection to it, as it's kept among the secrets.
+@derive(Eq, std.Json) pub struct Modal {
+    /// Its API token, which deploys.
+    token_id: str
+    token_secret: str
+    /// The proxy token, which asks what's deployed.
+    proxy_id: str
+    proxy_secret: str
+    /// Where the edit models answer, and what they were deployed from.
+    url: str
+    made: str
+}
+/// What its language models take as a key.
+pub fn Modal.key(m: Modal) -> str { "${m.proxy_id}.${m.proxy_secret}" }
+
+/// The token `modal token new` writes, by its lines.
+priv fn token(text: str) -> Option<(str, str)> {
+    let .Ok(root) = try toml.parse(text) else { return .None }
+    let .Table { entries } = root else { return .None }
+    for e in entries { if e.value.get_str("token_id") is .Some(id) && e.value.get_str("token_secret") is .Some(secret) { return .Some((id.clone(), secret.clone())) } }
+    .None
+}
+fn stamp() -> str needs { native.C } fails { Refused } {
+    let all: Vec<u8> = []
+    for (name, bytes) in carried(["on_modal.py"])? {
+        all.push_bytes(name)
+        all.push_bytes(bytes)
+    }
+    std.enc.hex_str(std.crypto.sha256(all))
+}
+priv fn signed(id: str, secret: str, folder: str) -> Vec<(str, str)> { [("MODAL_TOKEN_ID", id.clone()), ("MODAL_TOKEN_SECRET", secret.clone()), ("MODAL_CONFIG_PATH", "$folder/modal.toml")] }
+
+/// The page `modal token new` says to go to, and the code it says to enter there.
+fn flow(text: str) -> Option<(str, str)> {
+    let (url, code) = ("", "")
+    for line in text.split("\n") {
+        let own = line.trim()
+        if own.starts_with("https://modal.com/") { url = own.clone() }
+        if own.starts_with("Enter this code: ") { code = own[17..].trim() }
+    }
+    if url == "" { .None } else { .Some((url, code)) }
+}
+
+/// Connects to Modal: the user signs in on the page `show` gets the address of, where a code is asked for, and the app is deployed. `None` when it was called off.
+pub fn Place.sign_in(p: Place, show: (str, str) -> (), tell: runtime.Transfer -> bool, goes: () -> bool) -> Option<Modal> needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Refused } {
+    let uv = p.uv(tell) catch { Refused { message } => { if goes() { fail refused(message) } else { return .None } } }
+    try {
+        let (id, secret) = p.within({ folder =>
+            let (before, shown) = ("", false)
+            let _ = p.heard(uv, [], [MODAL, "token", "new"], [("MODAL_CONFIG_PATH", "$folder/modal.toml")], goes, { text =>
+                // All it says before it waits comes at once, so what it says is through when nothing came since.
+                if !shown && text == before && flow(text) is .Some((url, code)) {
+                    show(url, code)
+                    shown = true
+                }
+                before = text.clone()
+            })?
+            let text = (try std.sys.Fs.read_text("$folder/modal.toml")).ok() ?? ""
+            token(text) ?? fail refused("Modal gave no token")
+        })?
+        .Some(p.connect(id, secret, tell, goes)?)
+    } catch { Refused { message } => if message == STOPPED { .None } else { fail refused(message) } }
+}
+/// Deploys the app with the token and lets a new proxy token in.
+pub fn Place.connect(p: Place, id: str, secret: str, tell: runtime.Transfer -> bool, goes: () -> bool) -> Modal needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Refused } {
+    let uv = p.uv(tell)?
+    let (url, environment) = p.deploy(uv, id, secret, goes)?
+    p.within({ folder =>
+        let made = p.run(uv, [], [MODAL, "workspace", "proxy-tokens", "create", "--name", "Tsurugi", "--json"], signed(id, secret, folder), goes)?
+        let v = std.json.decode<std.json.Value>(made) catch { _ => fail refused("Modal gave no proxy token") }
+        let m = Modal { token_id: id.clone(), token_secret: secret.clone(), proxy_id: said(v, "Modal-Key"), proxy_secret: said(v, "Modal-Secret"), url: url.clone(), made: stamp()? }
+        if m.proxy_id == "" || m.proxy_secret == "" { fail refused("Modal gave no proxy token") }
+        // A workspace that limits tokens to environments lets a new one into none; one that doesn't refuses this.
+        let _ = try p.run(uv, [], [MODAL, "workspace", "proxy-tokens", "allow", m.proxy_id.clone(), environment.clone()], signed(id, secret, folder), goes)
+        // One it has from an earlier sign-in, or can't serve, is passed over.
+        for (name, model) in MODELS { let _ = try p.run(uv, [], [MODAL, "endpoint", "create", "--shared", "--name", name.clone(), "--model", model.clone()], signed(id, secret, folder), goes) }
+        m
+    })?
+}
+priv fn said(v: std.json.Value, key: str) -> str { if (try v.get(key)).ok() is .Some(own) { own.as_str() ?? "" } else { "" } }
+
+/// Puts the app there, in place of an earlier one, and gives its address and its environment.
+priv fn Place.deploy(p: Place, uv: str, id: str, secret: str, goes: () -> bool) -> (str, str) needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Process } fails { Refused } {
+    p.within({ folder =>
+        p.packed(folder, ["on_modal.py"])?
+        placed(p.run(uv, ["--with", FASTAPI, "--from", MODAL], ["python", "$folder/on_modal.py"], signed(id, secret, folder), goes)?) ?? fail refused("Modal didn't say where the app is")
+    })?
+}
+/// What `on_modal.py` says once it put the app there: the address the models answer at, and the environment.
+fn placed(text: str) -> Option<(str, str)> {
+    let lines = text.trim().split("\n")
+    if lines.len() < 2 { return .None }
+    let (url, environment) = (lines[lines.len() - 2].trim(), lines[lines.len() - 1].trim())
+    if url.starts_with("https://") && environment != "" { .Some((url, environment)) } else { .None }
+}
+
+/// The connection with what this version of the app deploys, deployed anew if an earlier one did.
+pub fn Place.renewed(p: Place, m: Modal, tell: runtime.Transfer -> bool, goes: () -> bool) -> Modal needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Refused } {
+    let made = stamp()?
+    if m.made == made { return m.clone() }
+    let (url, _) = p.deploy(p.uv(tell)?, m.token_id, m.token_secret, goes)?
+    Modal { url, made, ..m.clone() }
+}
+
+/// Takes the app, its weights, its language models and its proxy token out of the workspace, as far as that can be done.
+pub fn Place.sign_out(p: Place, m: Modal, goes: () -> bool) needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Refused } {
+    let uv = p.uv({ _ => goes() })?
+    p.within({ folder =>
+        let env = signed(m.token_id, m.token_secret, folder)
+        let lines: Vec<str> = ["app stop --yes $APP", "volume delete --yes $WEIGHTS", "workspace proxy-tokens delete --yes ${m.proxy_id}"]
+        for (name, _) in MODELS { lines.push("endpoint stop --yes $name") }
+        for line in lines {
+            let all: Vec<str> = [MODAL]
+            for a in line.split(" ") { all.push(a.clone()) }
+            let _ = try p.run(uv, [], all, env, goes)
+        }
+    })?
+}
+
+/// The edit `s` asks for, drawn there; `None` when it was called off. The first after a while waits for a GPU and for the model to load.
+pub fn Modal.draw(m: Modal, net: native.Net, e: inpaint.Editor, s: inpaint.Sheet, goes: () -> bool) -> Option<pix.Grid<pix.Rgb>> needs { native.C } fails { Refused } {
+    let headers: Vec<(str, str)> = [("modal-key", m.proxy_id.clone()), ("modal-secret", m.proxy_secret.clone()), ("content-type", "application/octet-stream")]
+    let q = net.post("${m.url}?model=${e.id()}", headers, asked(s), 0)
+    loop {
+        while q.progress() == .Running {
+            if !goes() {
+                q.end()
+                return .None
+            }
+            net.wait(100)
+        }
+        let (status, to, body, error) = (q.status(), q.header("location") ?? "", q.take(), if q.progress() == .Broken { q.error() } else { "" })
+        q.end()
+        if error != "" { fail refused("Modal can't be reached: $error") }
+        // Every 150 seconds it answers where to go on waiting.
+        if status == 303 && to.starts_with("https://") && host(to) == host(m.url) {
+            q = net.get(to, headers, 0)
+            continue
+        }
+        if status == 200 { return .Some(answered(s, body)?) }
+        let text = std.text.from_utf8_lossy(body).trim()
+        fail refused(if status == 401 { "Modal didn't let Tsurugi in: sign in to it again in the settings" } else { "Modal answered $status: ${text[..std.num.min(text.len(), 400)]}" })
+    }
+}
+priv fn host(url: str) -> str { let parts = url.split("/"); if parts.len() > 2 { parts[2].split("?")[0].clone() } else { "" } }

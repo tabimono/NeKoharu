@@ -9,6 +9,8 @@ priv const SHIM: Release = Release { repository: "koharu-rs/torch", package: "ko
 priv const LLAMA: Release = Release { repository: "koharu-rs/llama", package: "llama", tag: "b13569" }
 /// Its header, `src/native/c/stable-diffusion.h`, comes with it.
 priv const DIFFUSION: Release = Release { repository: "koharu-rs/diffusion", package: "diffusion", tag: "master-1278-f5917dd.1" }
+/// stable-diffusion.cpp's archive for a rented GPU, NVIDIA's under Linux: the same release as this machine's.
+pub fn rented_library() -> str { "https://github.com/${DIFFUSION.repository}/releases/download/${DIFFUSION.tag}/x86_64-unknown-linux-gnu-cuda.tar.gz" }
 /// The GPU by its ggml name.
 pub const GPU: str = "Vulkan0"
 /// The code of the failure of there being none.

@@ -1,0 +1,89 @@
+/// Kaggle: a private run of `python/on_kaggle.py` over a private dataset of a chapter's sheets, both deleted once it's back. It may wait
+/// in Kaggle's queue, so it's for many pages at once and never for an area.
+namespace cloud
+
+priv const KAGGLE: str = "kaggle==2.2.6"
+/// How often it's asked how far it is, in seconds.
+priv const ASKING: u64 = 15
+/// What a run is given, as the user calls it: two T4s.
+priv const MACHINE: str = "NvidiaTeslaT4"
+
+/// The edits `sheets` ask of `e`, drawn there with the user's `key`, in their order; `None` when they were called off.
+pub fn Place.draw_all(p: Place, key: str, e: inpaint.Editor, sheets: Vec<inpaint.Sheet>, tell: runtime.Transfer -> bool, goes: () -> bool) -> Option<Vec<pix.Grid<pix.Rgb>>> needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Refused } {
+    let uv = p.uv(tell) catch { Refused { message } => { if goes() { fail refused(message) } else { return .None } } }
+    try { .Some(p.within({ folder => p.batch(uv, key, e, sheets, folder, goes)? })?) } catch { Refused { message } => if message == STOPPED { .None } else { fail refused(message) } }
+}
+priv fn Place.batch(p: Place, uv: str, key: str, e: inpaint.Editor, sheets: Vec<inpaint.Sheet>, folder: str, goes: () -> bool) -> Vec<pix.Grid<pix.Rgb>> needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Refused } {
+    let env = [("KAGGLE_API_TOKEN", key.clone()), ("KAGGLE_CONFIG_DIR", folder.clone())]
+    let user = named(p.kaggle(uv, ["config", "view"], env.to_vec(), goes)?) ?? fail refused("Kaggle doesn't know this token: make a new one in Kaggle's settings")
+    let name = "tsurugi-${chance(6)}"
+    let own = "$user/$name"
+    // A run and a dataset can't share a name.
+    let run = "$own-run"
+    let (data, code, out) = ("$folder/data", "$folder/code", "$folder/out")
+    for at in [data.clone(), code.clone(), out.clone()] { try { std.sys.Fs.make_dir_all(at)? } catch { std.sys.IoError { kind, .. } => fail refused("$at can't be made: $kind") } }
+    p.packed(data, [])?
+    written("$data/${e.id()}.model", bytes_of(e.id()))?
+    for i in 0..sheets.len() { written("$data/${place(i)}.sheet", std.compress.deflate.deflate_zlib(asked(sheets[i])))? }
+    written("$data/dataset-metadata.json", bytes_of("{\"title\":\"$name\",\"id\":\"$own\",\"licenses\":[{\"name\":\"other\"}]}"))?
+    written("$code/on_kaggle.py", file("on_kaggle.py")?)?
+    written("$code/kernel-metadata.json", bytes_of("{\"id\":\"$run\",\"title\":\"$name-run\",\"code_file\":\"on_kaggle.py\",\"language\":\"python\",\"kernel_type\":\"script\",\"is_private\":true,\"enable_gpu\":true,\"enable_internet\":true,\"machine_shape\":\"$MACHINE\",\"dataset_sources\":[\"$own\"],\"competition_sources\":[],\"kernel_sources\":[],\"model_sources\":[]}"))?
+    // Whatever comes of it, nothing of the user's pages stays there, not even when they called it off.
+    defer {
+        let _ = try p.kaggle(uv, ["kernels", "delete", "--yes", run.clone()], env.to_vec(), { => true })
+        let _ = try p.kaggle(uv, ["datasets", "delete", "--yes", own.clone()], env.to_vec(), { => true })
+    }
+    let _ = p.kaggle(uv, ["datasets", "create", "-q", "-p", data.clone()], env.to_vec(), goes)?
+    while !p.kaggle(uv, ["datasets", "status", own.clone()], env.to_vec(), goes)?.contains("ready") { rested(goes)? }
+    let _ = p.kaggle(uv, ["kernels", "push", "-p", code.clone()], env.to_vec(), goes)?
+    loop {
+        let told = p.kaggle(uv, ["kernels", "status", run.clone()], env.to_vec(), goes)?
+        if told.contains("COMPLETE") { break }
+        if told.contains("ERROR") || told.contains("CANCEL") {
+            let log = (try p.kaggle(uv, ["kernels", "logs", run.clone()], env.to_vec(), goes)).ok() ?? ""
+            fail refused("Kaggle's run failed: ${ending(log)}")
+        }
+        rested(goes)?
+    }
+    let _ = p.kaggle(uv, ["kernels", "output", "-q", run.clone(), "-p", out.clone()], env.to_vec(), goes)?
+    let drawn: Vec<pix.Grid<pix.Rgb>> = []
+    for i in 0..sheets.len() {
+        let came = try { std.sys.Fs.read("$out/${place(i)}.drawn")? } catch { std.sys.IoError { .. } => fail refused("Kaggle's run brought back ${drawn.len()} of ${sheets.len()} pictures") }
+        let whole = std.compress.deflate.inflate_zlib(came, std.compress.deflate.Options.default()) catch { _ => fail refused("Kaggle's run brought back a picture that can't be read") }
+        drawn.push(answered(sheets[i], whole)?)
+    }
+    drawn
+}
+priv fn Place.kaggle(p: Place, uv: str, args: Vec<str>, env: Vec<(str, str)>, goes: () -> bool) -> str needs { std.sys.Process } fails { Refused } {
+    let all: Vec<str> = [KAGGLE]
+    for a in args { all.push(a.clone()) }
+    p.run(uv, [], all, env, goes)?
+}
+/// Waits before it's asked again.
+priv fn rested(goes: () -> bool) needs { std.sys.Clock } fails { Refused } {
+    for _ in 0..ASKING * 10 {
+        if !goes() { fail refused(STOPPED) }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+/// A sheet's file, named to sort by its place.
+priv fn place(i: u64) -> str {
+    let n = "$i"
+    while n.len() < 5 { n = "0$n" }
+    n
+}
+/// The user's name, as `kaggle config view` tells it.
+fn named(text: str) -> Option<str> {
+    for line in text.split("\n") {
+        let own = line.trim()
+        if own.starts_with("- username: ") && own != "- username: None" { return .Some(own[12..].trim()) }
+    }
+    .None
+}
+/// The last of a run's log.
+priv fn ending(log: str) -> str {
+    let own = [c for c in log.trim().chars()]
+    let out = ""
+    for c in own[own.len() - std.num.min(own.len(), 400)..] { out.push_char(c) }
+    out
+}

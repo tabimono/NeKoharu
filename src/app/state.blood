@@ -64,6 +64,8 @@ enum Msg {
     Stage(pipeline.Stage)
     Run
     RunOn { pages: Vec<scene.Id>, stage: pipeline.Stage }
+    /// Cleans pages at Kaggle, all at once.
+    Batch(Vec<scene.Id>)
     Stop
     /// The menu of what to import, at a point of the window.
     ImportAt(Option<(f32, f32)>)
@@ -415,7 +417,7 @@ struct State {
     doomed_pages: Vec<scene.Id> = []
     runs: work.Runs = work.Runs {}
     /// The model lanes without a job.
-    idle: Vec<work.Lane> = [.Networks, .Words]
+    idle: Vec<work.Lane> = [.Networks, .Clouds, .Words]
     /// How many runs have ended, for the models to be unloaded once none came for a while.
     ends: u64 = 0
     /// One while a run or a download goes on.
@@ -600,6 +602,14 @@ priv fn State.take(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmd
         .RunOn { pages, stage } => {
             s.actions = .None
             s.start(lanes, .Pages(pages), [stage])?
+        }
+        .Batch(pages) => {
+            s.actions = .None
+            let config = s.pipeline.clone()
+            // LaMa needs no cloud: the fill's model cleans in its place, or the one that fills at first.
+            if config.inpainter.model is .Lama { config.inpainter.model = if config.inpainter.fill is .Lama { .Flux3Klein } else { config.inpainter.fill } }
+            config.inpainter.ground = .Kaggle
+            s.start_with(lanes, .Pages(pages), [.Inpaint], config)?
         }
         .Stop => s.stop(lanes)
         .Ask(text) => s.asked = text

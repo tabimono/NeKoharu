@@ -2,7 +2,7 @@
 namespace app
 
 /// What's picked in a list opened from a setting.
-@derive(Copy, Eq) enum Pick { Language, Around, Detector, Recognizer, Inpainter, Fill, Translator, Voice, Reasoning, Thinking, Target, Script, Font(scene.Kernel), Weight(scene.Kernel), Kernel, Family, Heft, Preset(Measure), Stand, Dots, Image, Pet, Command }
+@derive(Copy, Eq) enum Pick { Language, Around, Detector, Recognizer, Inpainter, Ground, FillGround, Fill, Translator, Voice, Reasoning, Thinking, Target, Script, Font(scene.Kernel), Weight(scene.Kernel), Kernel, Family, Heft, Preset(Measure), Stand, Dots, Image, Pet, Command }
 /// Whether its list is a bar's, which drops under what opens it.
 fn Pick.on_bar(p: Pick) -> bool { p is .Fill || p is .Kernel || p is .Heft || p is .Preset(_) || p is .Stand || p is .Dots || p is .Thinking }
 
@@ -21,6 +21,9 @@ priv const EDGE: f32 = 2.0
 
 const RECOGNIZERS: [pipeline.Recognizer; 4] = [pipeline.Recognizer.MangaOcrAr, pipeline.Recognizer.BaberuOcr, pipeline.Recognizer.HayaiOcr, pipeline.Recognizer.PaddleOcrVl]
 const INPAINTERS: [pipeline.Inpainter; 5] = [pipeline.Inpainter.Lama, pipeline.Inpainter.Flux3Klein, pipeline.Inpainter.QwenImage, pipeline.Inpainter.QwenImageUncensored, pipeline.Inpainter.Ideogram46]
+/// Where an edit model can be kept: Kaggle is only a run's own.
+const GROUNDS: [pipeline.Ground; 2] = [pipeline.Ground.Here, pipeline.Ground.Modal]
+fn State.ground_name(s: State, g: pipeline.Ground) -> str { match g { .Here => s.words.t("settings.pipeline.options.here"), .Modal => s.vendor_name("modal"), .Kaggle => s.vendor_name("kaggle") } }
 const REASONING: [llm.Reasoning; 7] = [llm.Reasoning.Off, llm.Reasoning.Minimal, llm.Reasoning.Low, llm.Reasoning.Medium, llm.Reasoning.High, llm.Reasoning.Xhigh, llm.Reasoning.Max]
 fn reasoning_key(r: Option<llm.Reasoning>) -> str { if r is .Some(own) { "reasoning.${if own is .Off { "off" } else { own.word() }}" } else { "inference.providerDefault" } }
 
@@ -87,6 +90,8 @@ priv fn State.rows_of(s: State, what: Pick) -> Vec<Row> needs { native.C } {
         .Recognizer => [Row { msg: .Some(.Pipeline(pipeline.PipelineConfig { recognizer: pipeline.RecognizerConfig { model: r }, ..p.clone() })), label: r.name(), picked: r == p.recognizer.model } for r in RECOGNIZERS]
         .Inpainter => [Row { msg: .Some(.Pipeline(pipeline.PipelineConfig { inpainter: pipeline.InpainterConfig { model: i, ..p.inpainter.clone() }, ..p.clone() })), label: i.name(), picked: i == p.inpainter.model } for i in INPAINTERS]
         .Fill => [Row { msg: .Some(.Pipeline(pipeline.PipelineConfig { inpainter: pipeline.InpainterConfig { fill: i, ..p.inpainter.clone() }, ..p.clone() })), label: i.name(), picked: i == p.inpainter.fill } for i in INPAINTERS]
+        .Ground => [Row { msg: .Some(.Pipeline(pipeline.PipelineConfig { inpainter: pipeline.InpainterConfig { ground: g, ..p.inpainter.clone() }, ..p.clone() })), label: s.ground_name(g), picked: g == p.inpainter.ground } for g in GROUNDS]
+        .FillGround => [Row { msg: .Some(.Pipeline(pipeline.PipelineConfig { inpainter: pipeline.InpainterConfig { fill_ground: g, ..p.inpainter.clone() }, ..p.clone() })), label: s.ground_name(g), picked: g == p.inpainter.fill_ground } for g in GROUNDS]
         .Translator | .Voice => s.models()
         .Thinking => {
             let all: Vec<Option<llm.Reasoning>> = [.None]

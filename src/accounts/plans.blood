@@ -90,6 +90,7 @@ fn Accounts.plan(a: Accounts, net: native.Net, vendor: str, goes: () -> bool) ->
             .Some(match vendor {
                 "chatgpt" => a.chatgpt(net, text, goes)?
                 "copilot" => a.copilot(net, text, goes)?
+                "modal" => Plan { key: record<cloud.Modal>(text)?.key() }
                 "grok" => a.grok(net, text, goes)?
                 _ => fail refused("$vendor takes an API key, not a sign-in")
             })
@@ -186,6 +187,7 @@ pub fn Accounts.sign_in(a: Accounts, net: native.Net, vendor: str, prompt: Promp
         return try { a.antigravity.sign_in(mut store, tell, goes)? } catch { antigravity.Refused { message } => fail refused(message) }
     }
     let had = match vendor {
+        "modal" => try { a.cloud.sign_in({ url, code => prompt(Prompt { url: url.clone(), code: code.clone() }) }, tell, goes)?.map({ move m => std.json.encode(m) }) } catch { cloud.Refused { message } => fail refused(message) }
         "chatgpt" => browsed(net, prompt, goes)?
         "copilot" => github(net, prompt, goes)?
         "grok" => xai(net, prompt, goes)?
@@ -196,9 +198,10 @@ pub fn Accounts.sign_in(a: Accounts, net: native.Net, vendor: str, prompt: Promp
     true
 }
 /// Signs out of `vendor`, which revokes the sign-in where it can be asked to; it's deleted whether or not that went through.
-pub fn Accounts.sign_out(a: Accounts, net: native.Net, vendor: str, goes: () -> bool) needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Refused } {
+pub fn Accounts.sign_out(a: Accounts, net: native.Net, vendor: str, goes: () -> bool) needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Refused } {
     if vendor == ANTIGRAVITY { return try { a.antigravity.sign_out(goes)? } catch { antigravity.Refused { message } => fail refused(message) } }
     if a.secret(vendor)? is .Some(text) {
+        if vendor == "modal" && (try record<cloud.Modal>(text)) is .Ok(m) { let _ = try a.cloud.sign_out(m, goes) }
         if vendor == "chatgpt" && (try record<ChatGpt>(text)) is .Ok(r) {
             for (token, hint) in [(r.refresh_token.clone(), "refresh_token"), (r.access_token.clone(), "access_token")] {
                 if token is .Some(own) { let _ = posted("$OPENAI/api/accounts/oauth/revoke", [("token", own.clone()), ("token_type_hint", hint.clone()), ("client_id", OPENAI_CLIENT)]).send(net, goes) }
@@ -211,6 +214,17 @@ pub fn Accounts.sign_out(a: Accounts, net: native.Net, vendor: str, goes: () -> 
     }
     a.keep(vendor, "")?
 }
+
+/// The user's GPUs at Modal, running what this version of the app deploys; `None` when they aren't connected.
+pub fn Accounts.modal(a: Accounts, tell: runtime.Transfer -> bool, goes: () -> bool) -> Option<cloud.Modal> needs { native.C, native.Llama, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Refused } {
+    let .Some(text) = a.secret("modal")? else { return .None }
+    let had = record<cloud.Modal>(text)?
+    let now = try { a.cloud.renewed(had, tell, goes)? } catch { cloud.Refused { message } => fail refused(message) }
+    if now != had { a.keep("modal", std.json.encode(now))? }
+    .Some(now)
+}
+/// The user's Kaggle token; `None` when they gave none.
+pub fn Accounts.kaggle(a: Accounts) -> Option<str> needs { native.C, std.sys.Fs, std.sys.Random } fails { Refused } { a.secret("kaggle")? }
 
 /// ChatGPT in the browser, which comes back here with a code; or with a device code when the ports it may come back to are
 /// taken.

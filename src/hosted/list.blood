@@ -101,6 +101,11 @@ priv fn Line.row_of(l: Line, c: Catalog, row: std.json.Value) -> Option<Model> f
         m.images = member(can, "vision") is .Some(.Bool { value }) && value
         m.tools = member(can, "trained_for_tool_use") is .Some(.Bool { value }) && value
     }
+    if vendor == "modal" {
+        m.limit = whole(row, "context_length")
+        m.images = items(row, "input_modalities").any({ kind => kind.as_str() == .Some("image") })
+        m.tools = items(row, "supported_features").any({ own => own.as_str() == .Some("tools") })
+    }
     if vendor == "openai-compatible" {
         for key in ["context_window", "context_length", "max_context_length"] { if m.limit is .None { m.limit = whole(row, key) } }
     }

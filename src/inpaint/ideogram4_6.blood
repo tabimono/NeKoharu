@@ -24,15 +24,14 @@ priv const MOST_ASPECT: u64 = 6
 
 /// The edit is drawn on the grid of its reference's tokens, under a megapixel rather than upstream's 16, as a window's tokens grow
 /// with its area and their attention with its square, then resized back to the picture's size.
-fn Edits.ideogram(e: Edits, picture: pix.Grid<pix.Rgb>, prompt: str, seed: i64) -> Option<pix.Grid<pix.Rgb>> needs { native.Sd, native.C } fails { native.Failed } {
+fn ideogram(picture: pix.Grid<pix.Rgb>, prompt: str, seed: i64) -> Sheet fails { native.Failed } {
     let scale = (MEGAPIXEL.to_f64() / (picture.w.to_f64() * picture.h.to_f64())).sqrt().min(1.0)
     let (w, h) = (snapped(picture.w, scale), snapped(picture.h, scale))
     let (short, long) = (std.num.min(w, h), std.num.max(w, h))
     if short < LEAST_IDEOGRAM_SIDE || long > MOST_ASPECT * short {
         fail native.Failed { code: 1, message: "the output image is ${w}x$h (width x height), outside the sizes the model supports: each side from 256 to 8192 pixels, at most 16777216 pixels in total and an aspect ratio of at most 6:1" }
     }
-    let .Some(edit) = e.drawn(pix.resized(picture, w, h, .CatmullRom), prompt, native.Drawing { steps: IDEOGRAM_STEPS, tile: TILE, seed })? else { return .None }
-    .Some(pix.resized(edit, picture.w, picture.h, .CatmullRom))
+    Sheet { prompt: prompt.clone(), picture: pix.resized(picture, w, h, .CatmullRom), how: native.Drawing { steps: IDEOGRAM_STEPS, tile: TILE, seed }, back: .Sized { w: picture.w, h: picture.h } }
 }
 /// `_snap_reference_size`: a scaled side floored to a multiple of 32, and at least 32.
 priv fn snapped(side: u64, scale: f64) -> u64 { std.num.max((side.to_f64() * scale).to_u64() / 32 * 32, 32) }

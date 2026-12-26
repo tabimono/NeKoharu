@@ -42,6 +42,7 @@ fn place(vendor: str, route: Route) -> (str, str) {
         "huggingface" => ("https://router.huggingface.co", "/v1"),
         "venice" => ("https://api.venice.ai/api/v1", ""),
         "doubleword" => ("https://api.doubleword.ai/v1", ""),
+        "modal" => ("https://inference.us-west.modal.direct/v1", ""),
         "chatgpt" => ("https://chatgpt.com/backend-api/codex", ""),
         "copilot" => ("https://api.githubcopilot.com", ""),
         "grok" => ("https://cli-chat-proxy.grok.com", "/v1"),

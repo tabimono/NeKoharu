@@ -29,6 +29,7 @@ fn State.commands(s: State) -> Vec<Row> needs { native.C } {
     if editing {
         out.push(Row { msg: .Some(if s.running() { .Stop } else { .Run }), label: s.words.t(if s.running() { "inference.stopProcessing" } else { "inference.runProcessing" }) })
         if s.open[0].page is .Some(id) && !s.running() { for stage in pipeline.STAGES { out.push(Row { msg: .Some(.RunOn { pages: [id], stage }), label: "${s.words.t("phase.${stage.name()}")} · ${s.words.with("navigator.pageNumber", "number", "${number(s.open[0].session.project, id)}")}" }) } }
+        if !s.running() { out.push(Row { msg: .Some(.Batch(s.open[0].chosen.clone())), label: "${s.words.t("navigator.cleanOnKaggle")} · ${s.words.with("navigator.selected", "count", "${s.open[0].chosen.len()}")}" }) }
     }
     for (menu, name) in MENUS { for own in s.entries(menu) { if own.3 && !(own.2 is .Palette) { out.push(Row { msg: .Some(.Act(own.2)), label: "${s.words.t(name)}: ${s.words.t(own.0)}", note: own.1.clone() }) } } }
     if editing {

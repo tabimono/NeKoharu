@@ -75,13 +75,14 @@ fn State.fill(mut s: State, lanes: work.Lanes) needs { native.C, std.sys.Clock, 
     let .Some(id) = s.open[0].page else { return }
     let config = s.pipeline.clone()
     config.inpainter.model = config.inpainter.fill
+    config.inpainter.ground = config.inpainter.fill_ground
     let area: view canvas.Area = s.open[0].canvas.area[0]
     let own = pipeline.Area.of(area.bounds, area.cropped(), if config.inpainter.fill is .Lama { "" } else { s.asked }, .New)
     s.start_with(lanes, .Area { page: id, area: own }, [.Inpaint], config)?
 }
 
 /// Whether a lane works, so it has to be heard.
-priv fn State.busies(s: State) -> bool { s.idle.len() < 2 || s.fetching || s.bringing.len() > 0 || s.asking > 0 || s.awaited > 0 || s.sending is .Some(_) || s.runs.current() is .Some(_) || s.chat.running is .Some(_) }
+priv fn State.busies(s: State) -> bool { s.idle.len() < 3 || s.fetching || s.bringing.len() > 0 || s.asking > 0 || s.awaited > 0 || s.sending is .Some(_) || s.runs.current() is .Some(_) || s.chat.running is .Some(_) }
 
 /// Tells the pet what the runs told, and the rest she's told.
 fn State.tell_pet(mut s: State, pet: work.Pets) {

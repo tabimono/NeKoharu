@@ -32,15 +32,15 @@ priv const QWEN_STEPS: u64 = 8
 
 /// The picture is drawn at its own size, at most a megapixel, on the grid of the VAE's 16× downscale by 2×2 patches. One resize
 /// feeds both the text encoder and the VAE.
-fn Edits.qwen(e: Edits, picture: pix.Grid<pix.Rgb>, prompt: str, seed: i64) -> Option<pix.Grid<pix.Rgb>> needs { native.Sd, native.C } fails { native.Failed } {
+fn qwen(uncensored: bool, picture: pix.Grid<pix.Rgb>, prompt: str, seed: i64) -> Sheet fails { native.Failed } {
     let side = (picture.w.to_f64() * picture.h.to_f64()).sqrt().min(1024.0).round()
     // `calculate_dimensions`, each side rounded as Python's `round` rounds.
     let ratio = picture.w.to_f64() / picture.h.to_f64()
     let across = (side * side * ratio).sqrt()
     let (w, h) = ((across / 32.0).round_ties_even().to_u64() * 32, (across / ratio / 32.0).round_ties_even().to_u64() * 32)
     if w == 0 || h == 0 { fail native.Failed { code: 1, message: "height and width must be at least 32" } }
-    let sigmas = if e.model == .QwenImageUncensored { shifted(w, h) } else { SIGMAS.to_vec() }
-    e.drawn(pix.resized(picture, w, h, .Lanczos3), prompt, native.Drawing { steps: QWEN_STEPS.to_i32(), sigmas, lora: e.lora.clone(), tile: TILE, seed })?
+    let sigmas = if uncensored { shifted(w, h) } else { SIGMAS.to_vec() }
+    Sheet { prompt: prompt.clone(), picture: pix.resized(picture, w, h, .Lanczos3), how: native.Drawing { steps: QWEN_STEPS.to_i32(), sigmas, tile: TILE, seed } }
 }
 /// The LoRA's schedule for a `w` × `h` output and the terminal zero: `np.linspace(1, 1 / STEPS, STEPS)` shifted by
 /// `calculate_shift` of the output's latent tokens, one per 16×16 pixels, in 2.1's scheduler. stable-diffusion.cpp's own 2.1

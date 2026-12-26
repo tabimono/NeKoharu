@@ -220,6 +220,28 @@ static const uint8_t locale_zh_TW[] = {
 #embed "../../../assets/locales/zh-TW.json"
 };
 
+/* What runs the edit models on a rented GPU: this package's own way to stable-diffusion.cpp, and the Python around it. */
+static const uint8_t cloud_draw[] = {
+#embed "../../cloud/python/draw.py"
+};
+static const uint8_t cloud_on_modal[] = {
+#embed "../../cloud/python/on_modal.py"
+};
+static const uint8_t cloud_on_kaggle[] = {
+#embed "../../cloud/python/on_kaggle.py"
+};
+static const uint8_t cloud_diffusion_c[] = {
+#embed "diffusion.c"
+};
+static const uint8_t cloud_stable_diffusion_h[] = {
+#embed "stable-diffusion.h"
+};
+static const uint8_t cloud_result_c[] = {
+#embed "result.c"
+};
+static const uint8_t cloud_result_h[] = {
+#embed "result.h"
+};
 static const uint8_t suwayomi[] = {
 #embed "../../../assets/suwayomi.jar"
 };
@@ -279,6 +301,13 @@ static const struct { const char *name; const uint8_t *data; size_t len; } files
   ENTRY("locales/ar", locale_ar),
   ENTRY("icon", icon),
   ENTRY("suwayomi", suwayomi),
+  ENTRY("cloud/draw.py", cloud_draw),
+  ENTRY("cloud/on_modal.py", cloud_on_modal),
+  ENTRY("cloud/on_kaggle.py", cloud_on_kaggle),
+  ENTRY("cloud/diffusion.c", cloud_diffusion_c),
+  ENTRY("cloud/stable-diffusion.h", cloud_stable_diffusion_h),
+  ENTRY("cloud/result.c", cloud_result_c),
+  ENTRY("cloud/result.h", cloud_result_h),
   ENTRY("fonts/IBMPlexMono-Regular", font_plain),
   ENTRY("fonts/IBMPlexMono-Medium", font_medium),
   ENTRY("fonts/IBMPlexMono-SemiBold", font_semibold),

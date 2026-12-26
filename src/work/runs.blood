@@ -31,7 +31,7 @@ pub struct Job {
     pub areas: Vec<pipeline.Area> = []
     /// The box it's limited to.
     pub within: Option<pipeline.Drawn> = .None
-    /// The pages after its own that a translation asks for along with it, and whether it's asked alone, as those got no answer
+    /// The pages after its own that a translation, or a clean-up at Kaggle, asks for along with it, and whether it's asked alone, as those got no answer
     /// together.
     along: Vec<scene.Id> = []
     alone: bool = false
@@ -57,6 +57,8 @@ pub struct Run {
     /// What's worked on now.
     pub stage: Option<pipeline.Stage> = .None
     pub page: Option<scene.Id> = .None
+    /// Whose GPU it's worked on.
+    pub ground: pipeline.Ground = .Here
     /// Why the last stage that failed did, and the pages stages failed on.
     pub error: str = ""
     pub failed: Vec<scene.Id> = []
@@ -160,17 +162,18 @@ priv fn Run.waits(r: Run, job: Job) -> bool {
     false
 }
 /// The jobs, by their places, that the translation at `at` asks for in one request, its own first: as many pages after it as the
-/// settings let, or none while one of them isn't read yet.
+/// settings let, or none while one of them isn't read yet. Kaggle cleans every page of a run at once, once all have their blocks.
 priv fn Run.together(r: Run, at: u64) -> Vec<u64> {
     let own: view Job = r.jobs[at]
-    let most = own.config.translator.pages.to_u64()
+    let batch = own.stage == .Inpaint && own.areas.len() == 0 && own.config.inpainter.on() == .Kaggle
+    let most = if batch { r.jobs.len() } else { own.config.translator.pages.to_u64() }
     let out = [at]
-    if own.stage != .Translate || own.blocks is .Some(_) || own.alone { return out }
+    if own.stage != .Translate && !batch || own.blocks is .Some(_) || own.alone { return out }
     for i in at + 1..r.jobs.len() {
         if out.len() >= most { break }
-        if r.jobs[i].stage != .Translate { continue }
+        if r.jobs[i].stage != own.stage { continue }
         if r.jobs[i].alone { break }
-        for j in r.jobs { if j.page == r.jobs[i].page && (j.stage == .Detect || j.stage == .Recognize) { return [] } }
+        for j in r.jobs { if j.page == r.jobs[i].page && (j.stage == .Detect || j.stage == .Recognize && !batch) { return [] } }
         out.push(i)
     }
     out
@@ -211,6 +214,7 @@ pub fn Runs.started(mut r: Runs, job: Job) {
     r.told.push((job.run, .Started { page: job.page, stage: job.stage }))
     r.all[at].stage = .Some(job.stage)
     r.all[at].page = .Some(job.page)
+    r.all[at].ground = if job.stage == .Inpaint { job.config.inpainter.on() } else { .Here }
 }
 /// Detection in the run's box made the blocks `made`, which are read and translated, and `inside` lie in it, which are cleaned.
 pub fn Runs.found(mut r: Runs, id: u64, made: Vec<scene.Id>, inside: Vec<scene.Id>) {

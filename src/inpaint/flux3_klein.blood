@@ -23,7 +23,7 @@ priv const MOST_SIDE: u64 = 4096
 
 /// The picture is fitted under a megapixel, not upstream's 4, and padded to the token grid with its reflection, and the edit is
 /// cropped back from it.
-fn Edits.flux(e: Edits, picture: pix.Grid<pix.Rgb>, prompt: str, seed: i64) -> Option<pix.Grid<pix.Rgb>> needs { native.Sd, native.C } fails { native.Failed } {
+fn flux(picture: pix.Grid<pix.Rgb>, prompt: str, seed: i64) -> Sheet {
     let fitted = flux_fitted(picture)
     let (w, h) = (canvas(fitted.w), canvas(fitted.h))
     let (left, top) = ((w - fitted.w) / 2, (h - fitted.h) / 2)
@@ -36,9 +36,7 @@ fn Edits.flux(e: Edits, picture: pix.Grid<pix.Rgb>, prompt: str, seed: i64) -> O
         let row = mirrored(y.to_i64() - top.to_i64(), fitted.h.to_i64(), symmetric)
         for x in columns { data.push(fitted.at(x, row)) }
     }
-    let how = native.Drawing { steps: FLUX_STEPS, shift: .Some(FLOW_SHIFT), tile: TILE, seed }
-    let .Some(edit) = e.drawn(pix.Grid { w, h, data }, prompt, how)? else { return .None }
-    .Some(edit.crop(left, top, fitted.w, fitted.h))
+    Sheet { prompt: prompt.clone(), picture: pix.Grid { w, h, data }, how: native.Drawing { steps: FLUX_STEPS, shift: .Some(FLOW_SHIFT), tile: TILE, seed }, back: .Cropped { x: left, y: top, w: fitted.w, h: fitted.h } }
 }
 /// `_get_canvas_height_width`: a side rounded up to the token grid, from 64 to 4096.
 priv fn canvas(side: u64) -> u64 { std.num.min(std.num.max((side + TOKEN - 1) / TOKEN * TOKEN, 64), MOST_SIDE) }

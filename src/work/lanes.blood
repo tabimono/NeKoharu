@@ -1,14 +1,14 @@
-/// The threads the models work on. libtorch's networks run on one, llama.cpp's models on another beside it, a third
+/// The threads the models work on. libtorch's networks run on one, the edit models on rented GPUs are waited for on another, llama.cpp's models on another beside it, a third
 /// fetches fonts for the window and starts the GPU, one reads page files, one writes exports, and two ask the providers what they have and
 /// sign in to them, so none of them waits for the others. A lane reads its page from a snapshot and
 /// makes the ops of what it found against that; if the page changed meanwhile, the window sends the project as it is now, and
 /// the ops are made again, so an edit made while a model works is never written over.
 namespace work
 
-@derive(Copy, Eq, Show) pub enum Lane { Networks, Words, Files, Pages, Providers, SignIn, Exports }
+@derive(Copy, Eq, Show) pub enum Lane { Networks, Clouds, Words, Files, Pages, Providers, SignIn, Exports }
 
 /// Where a job's model runs.
-pub fn Job.lane(job: Job) -> Lane { if job.stage == .Translate || job.stage == .Recognize && job.config.recognizer.model == .PaddleOcrVl { .Words } else { .Networks } }
+pub fn Job.lane(job: Job) -> Lane { if job.stage == .Translate || job.stage == .Recognize && job.config.recognizer.model == .PaddleOcrVl { .Words } else if job.stage == .Inpaint && job.config.inpainter.on() != .Here { .Clouds } else { .Networks } }
 
 /// What the window asks of a lane.
 pub enum Order {
@@ -100,6 +100,7 @@ pub struct Lanes {
     store: str
     accounts: accounts.Accounts
     networks: Way
+    clouds: Way
     words: Way
     files: Way
     pages: Way
@@ -131,8 +132,8 @@ priv fn Way.release(move w: Way) {
 }
 
 /// `home` is the folder of the settings.
-pub fn Lanes.new(store: str, home: str) -> Lanes needs { std.sys.Env, std.sys.Process } { Lanes { store: store.clone(), accounts: accounts.Accounts.new(home, store), networks: Way.new(), words: Way.new(), files: Way.new(), pages: Way.new(), providers: Way.new(), doors: Way.new(), exports: Way.new(), news: std.sync.Channel.unbounded<News>(), speech: std.sync.Channel.unbounded<Speech>(), hushed: std.sync.Atomic.new<u64>(0), signing: std.sync.Atomic.new<u64>(0), renewal: renewed_at(store), renewing: std.sync.Atomic.new<u64>(0), stopped: std.sync.Atomic.new<u64>(0) } }
-priv fn Lanes.way(l: Lanes, lane: Lane) -> view Way { match lane { .Networks => l.networks, .Words => l.words, .Files => l.files, .Pages => l.pages, .Providers => l.providers, .SignIn => l.doors, .Exports => l.exports } }
+pub fn Lanes.new(store: str, home: str) -> Lanes needs { std.sys.Env, std.sys.Process } { Lanes { store: store.clone(), accounts: accounts.Accounts.new(home, store), networks: Way.new(), clouds: Way.new(), words: Way.new(), files: Way.new(), pages: Way.new(), providers: Way.new(), doors: Way.new(), exports: Way.new(), news: std.sync.Channel.unbounded<News>(), speech: std.sync.Channel.unbounded<Speech>(), hushed: std.sync.Atomic.new<u64>(0), signing: std.sync.Atomic.new<u64>(0), renewal: renewed_at(store), renewing: std.sync.Atomic.new<u64>(0), stopped: std.sync.Atomic.new<u64>(0) } }
+priv fn Lanes.way(l: Lanes, lane: Lane) -> view Way { match lane { .Networks => l.networks, .Clouds => l.clouds, .Words => l.words, .Files => l.files, .Pages => l.pages, .Providers => l.providers, .SignIn => l.doors, .Exports => l.exports } }
 pub fn Lanes.order(l: Lanes, lane: Lane, move order: Order) { let _ = l.way(lane).orders.send(move order) }
 pub fn Lanes.answer(l: Lanes, lane: Lane, move answer: Answer) { let _ = l.way(lane).answers.send(move answer) }
 /// Whether the lanes told something since the window last heard them.
@@ -152,11 +153,12 @@ pub fn Lanes.close(l: Lanes) needs { native.Sd } {
     l.stop(std.u64.MAX)
     l.hush(std.u64.MAX)
     l.speech.close()
-    for lane in [Lane.Networks, Lane.Words, Lane.Files, Lane.Pages, Lane.Providers, Lane.SignIn, Lane.Exports] { l.way(lane).close() }
+    for lane in [Lane.Networks, Lane.Clouds, Lane.Words, Lane.Files, Lane.Pages, Lane.Providers, Lane.SignIn, Lane.Exports] { l.way(lane).close() }
 }
 pub fn Lanes.release(move l: Lanes) {
-    let Lanes { networks, words, files, pages, providers, doors, exports, news, speech, .. } = move l
+    let Lanes { networks, clouds, words, files, pages, providers, doors, exports, news, speech, .. } = move l
     networks.release()
+    clouds.release()
     words.release()
     files.release()
     pages.release()
@@ -200,7 +202,7 @@ fn Lanes.hand_filled(l: Lanes, lane: Lane, job: Job, mut s: scene.Session, first
 
 /// Runs `lane` until the lanes close.
 pub fn Lanes.run(l: Lanes, lane: Lane) needs { native.Torch, native.Sd, native.Llama, native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
-    let store = runtime.Store.at(l.store, match lane { .Networks => 1_000_000, .Words => 2_000_000, .Files => 3_000_000, .Pages => 4_000_000, .Exports => 5_500_000, _ => 5_000_000 })
+    let store = runtime.Store.at(l.store, match lane { .Networks => 1_000_000, .Clouds => 8_000_000, .Words => 2_000_000, .Files => 3_000_000, .Pages => 4_000_000, .Exports => 5_500_000, _ => 5_000_000 })
     let (networks, words) = (Networks {}, Words {})
     let fonts: Vec<page.Library> = []
     loop {
@@ -370,7 +372,7 @@ priv fn Lanes.worked(l: Lanes, lane: Lane, mut store: runtime.Store, mut network
         match job.stage {
             .Detect => networks.detect(l, mut store, job, mut s)?
             .Recognize => if lane == .Words { words.recognize(l, mut store, job, mut s)? } else { networks.recognize(l, mut store, job, mut s)? }
-            .Inpaint => networks.inpaint(l, mut store, job, mut s, under)?
+            .Inpaint => if lane == .Clouds { l.rent(job, mut s, under)? } else { networks.inpaint(l, mut store, job, mut s, under)? }
             .Translate => words.translate(l, mut store, job, mut s)?
         }
         return ("", false)

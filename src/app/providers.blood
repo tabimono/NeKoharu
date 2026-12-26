@@ -13,7 +13,7 @@ fn State.vendor_name(s: State, vendor: str) -> str {
         "openai" => "OpenAI", "anthropic" => "Anthropic", "gcp.gemini" => "Google Gemini", "xai" => "xAI", "deepseek" => "DeepSeek", "minimax" => "MiniMax", "moonshot" => "Moonshot AI",
         "zai" => "Z.ai", "mistral" => "Mistral AI", "xiaomimimo" => "Xiaomi MiMo", "cohere" => "Cohere", "openrouter" => "OpenRouter", "opencode" => "OpenCode Zen", "opencode-go" => "OpenCode Go",
         "groq" => "Groq", "together" => "Together AI", "huggingface" => "Hugging Face", "venice" => "Venice", "doubleword" => "Doubleword", "chatgpt" => "ChatGPT", "copilot" => "GitHub Copilot",
-        "grok" => "Grok", "antigravity" => "Google Antigravity", "ollama" => "Ollama", "lmstudio" => "LM Studio", "koharu" => "Tsurugi", "openai-compatible" => s.words.t("settings.providers.openaiCompatible"),
+        "grok" => "Grok", "antigravity" => "Google Antigravity", "ollama" => "Ollama", "lmstudio" => "LM Studio", "koharu" => "Tsurugi", "modal" => "Modal", "kaggle" => "Kaggle", "openai-compatible" => s.words.t("settings.providers.openaiCompatible"),
         _ => vendor.clone(),
     }
 }
@@ -135,10 +135,17 @@ fn State.told_of(mut s: State, lanes: work.Lanes, move news: work.News) {
 
 fn State.providers(s: State, mut v: ui.View<Msg>) {
     let right = widths(v.vp()).1
+    let clouds = accounts.CLOUDS.to_vec()
     s.section(mut v, "settings.providers.connections", "settings.providers.connectionsDescription") { mut v =>
-        for (vendor, on, i) in [(s.vendors[i].0.clone(), s.vendors[i].1, i) for i in 0..s.vendors.len()] {
-            s.setting(mut v, s.vendor_name(vendor), "", i == 0, true) { mut v => s.provider(mut v, vendor, on, right) }
-        }
+        let first = true
+        for (vendor, on) in s.vendors { if !clouds.contains(vendor.clone()) {
+            s.setting(mut v, s.vendor_name(vendor), "", first, true) { mut v => s.provider(mut v, vendor, on, right) }
+            first = false
+        } }
+    }
+    if s.vendors.len() == 0 { return }
+    s.section(mut v, "settings.providers.clouds", "settings.providers.cloudsDescription") { mut v =>
+        for (vendor, on) in s.vendors { if clouds.contains(vendor.clone()) { s.setting(mut v, s.vendor_name(vendor), "settings.providers.${vendor}Description", vendor == clouds[0], true) { mut v => s.provider(mut v, vendor, on, right) } } }
     }
 }
 priv fn State.provider(s: State, mut v: ui.View<Msg>, vendor: str, on: bool, right: f32) {
@@ -207,7 +214,7 @@ priv fn State.sign_in(s: State, mut v: ui.View<Msg>, vendor: str, on: bool) {
     let t = s.theme
     let name = s.vendor_name(vendor)
     v.col("plan", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-        v.text("name", s.words.t("settings.providers.subscription"), ink(mut v, t.muted, font(10.0)))
+        v.text("name", s.words.t(if accounts.CLOUDS.to_vec().contains(vendor.clone()) { "settings.providers.credential" } else { "settings.providers.subscription" }), ink(mut v, t.muted, font(10.0)))
         if s.signing is .Some((own, prompt)) && own == vendor { return s.waiting(mut v, vendor, prompt) }
         let label = s.words.t(if on { "settings.providers.signOut" } else { "settings.providers.signIn" })
         v.row("button", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: if on { s.warning(mut v) } else { s.outline(mut v) } }) { mut v =>

@@ -6,9 +6,11 @@ namespace accounts
     pub folder: str
     /// Where Antigravity's program is, and what a download of it is put in.
     pub antigravity: antigravity.Place
+    /// Where the clouds' clients are run from.
+    pub cloud: cloud.Place
     priv store: str
 }
-pub fn Accounts.new(folder: str, store: str) -> Accounts needs { std.sys.Env } { Accounts { folder: folder.clone(), antigravity: antigravity.Place.new(store), store: store.clone() } }
+pub fn Accounts.new(folder: str, store: str) -> Accounts needs { std.sys.Env } { Accounts { folder: folder.clone(), antigravity: antigravity.Place.new(store), cloud: cloud.Place.new(store), store: store.clone() } }
 
 /// Why a provider can't be reached.
 @derive(Eq, Show) pub struct Refused { pub message: str }
@@ -20,7 +22,7 @@ pub const SECTION: str = "providers"
 
 /// How the user connects a provider.
 @derive(Copy, Eq) pub enum Means { Key, Plan, Server }
-pub fn means(vendor: str) -> Means { match vendor { "chatgpt" | "copilot" | "grok" | "antigravity" => .Plan, "ollama" | "lmstudio" | "openai-compatible" => .Server, _ => Means.Key } }
+pub fn means(vendor: str) -> Means { match vendor { "chatgpt" | "copilot" | "grok" | "antigravity" | "modal" => .Plan, "ollama" | "lmstudio" | "openai-compatible" => .Server, _ => Means.Key } }
 
 /// A server's address as it's kept; `None` when `text` isn't one.
 pub fn address(text: str) -> Option<str> {
@@ -40,6 +42,8 @@ pub fn Accounts.keep(a: Accounts, vendor: str, value: str) needs { native.C, std
 }
 /// Whether `vendor` has its key or its sign-in.
 pub fn Accounts.connected(a: Accounts, vendor: str, goes: () -> bool) -> bool needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Process } fails { Refused } { if vendor == ANTIGRAVITY { a.antigravity.connected(goes) } else { a.secret(vendor)? is .Some(_) } }
+/// The clouds whose GPUs the user can rent, where Kaggle has no language models and so isn't among `hosted`'s providers.
+pub const CLOUDS: [str; 2] = ["modal", "kaggle"]
 /// The provider whose program keeps its sign-in itself.
 pub const ANTIGRAVITY: str = "antigravity"
 
@@ -85,10 +89,10 @@ pub fn Accounts.connect(a: Accounts, net: native.Net, c: hosted.Catalog, referen
     if vendor == "openai-compatible" && l.base == "" { fail Refused { message: "the OpenAI-compatible server has no base URL" } }
     l
 }
-/// The tokens a request to `l`'s model can hold, which an OpenAI-compatible server says in its list, if anywhere. One whose
+/// The tokens a request to `l`'s model can hold, which Modal and an OpenAI-compatible server say in their lists, if anywhere. One whose
 /// list fails can still answer.
 pub fn limit(l: hosted.Line, net: native.Net, c: hosted.Catalog, goes: () -> bool) -> Option<i64> needs { native.C, std.sys.Clock, std.sys.Random } {
-    if l.model.limit is .None && l.model.vendor == "openai-compatible" {
+    if l.model.limit is .None && (l.model.vendor == "openai-compatible" || l.model.vendor == "modal") {
         let listed: Option<Vec<hosted.Model>> = try l.models(c, { q => q.send(net, goes) })
         for m in listed ?? [] { if m.id == l.model.id { return m.limit } }
     }

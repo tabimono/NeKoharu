@@ -5,7 +5,10 @@ fn Lanes.settled(l: Lanes, done: Result<(), accounts.Refused>, waited: bool) { l
 
 fn Lanes.connections(l: Lanes) needs { native.C, std.sys.Fs, std.sys.Random, std.sys.Process } {
     let (all, reason): (Vec<(str, bool)>, str) = ([], "")
-    for vendor in hosted.VENDORS {
+    let vendors = hosted.VENDORS.to_vec()
+    // The clouds that have no language models.
+    for vendor in accounts.CLOUDS { if !vendors.contains(vendor.clone()) { vendors.push(vendor.clone()) } }
+    for vendor in vendors {
         let on = try { l.accounts.connected(vendor, { => l.open() })? } catch { accounts.Refused { message } => {
             reason = message.clone()
             break

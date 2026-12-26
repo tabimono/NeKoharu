@@ -385,6 +385,9 @@ priv fn State.stages(s: State, mut v: ui.View<Msg>) {
     s.stage(mut v, .Recognize, .Recognizer, p.recognizer.model.name()) { mut _v => () }
     s.stage(mut v, .Inpaint, .Inpainter, p.inpainter.model.name()) { mut v =>
         s.setting(mut v, "settings.pipeline.options.prompt", "settings.pipeline.options.promptDescription", false, true) { mut v => s.area_box(mut v, .Prompt, s.words.t("settings.pipeline.options.prompt"), right) }
+        // LaMa always runs here.
+        if !(p.inpainter.model is .Lama) { s.setting(mut v, "settings.pipeline.options.ground", "settings.pipeline.options.groundDescription", false, false) { mut v => s.choice_box(mut v, .Ground, s.words.t("settings.pipeline.options.ground"), s.ground_name(p.inpainter.ground), "") } }
+        if !(p.inpainter.fill is .Lama) { s.setting(mut v, "settings.pipeline.options.fillGround", "settings.pipeline.options.fillGroundDescription", false, false) { mut v => s.choice_box(mut v, .FillGround, s.words.t("settings.pipeline.options.fillGround"), s.ground_name(p.inpainter.fill_ground), "") } }
     }
     s.stage(mut v, .Translate, .Translator, s.model_name(p.translator.model)) { mut v =>
         s.setting(mut v, "settings.pipeline.translator.vision", "settings.pipeline.translator.visionDescription", false, false) { mut v =>

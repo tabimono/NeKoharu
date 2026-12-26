@@ -6,9 +6,9 @@ pub fn known(vendor: str) -> bool {
     for own in VENDORS { if own == vendor { return true } }
     false
 }
-pub const VENDORS: [str; 26] = [
+pub const VENDORS: [str; 27] = [
     "openai", "anthropic", "gcp.gemini", "xai", "deepseek", "minimax", "moonshot", "zai", "mistral", "xiaomimimo", "cohere", "openrouter", "opencode",
-    "opencode-go", "groq", "together", "huggingface", "venice", "doubleword", "chatgpt", "copilot", "grok", "antigravity", "ollama", "lmstudio", "openai-compatible"
+    "opencode-go", "groq", "together", "huggingface", "venice", "doubleword", "modal", "chatgpt", "copilot", "grok", "antigravity", "ollama", "lmstudio", "openai-compatible"
 ]
 
 /// The format a model is asked in: OpenAI's Chat Completions and Responses, Anthropic's Messages, or Gemini's own.
