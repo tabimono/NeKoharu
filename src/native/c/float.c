@@ -1,9 +1,9 @@
-/* A pet's window on X11, which it is under Wayland too: one with an alpha channel that the compositor blends, and an input shape cut
-   to the picture, so a click hits what shows and nothing else.
+/* A pet's window on X11, and under Wayland where `layer.c` finds no layers: one with an alpha channel that the compositor blends, and
+   an input shape cut to the picture, so a click hits what shows and nothing else.
 
    The window is a dock, which window managers keep over other windows but under a full-screen one, on every workspace, and out of
    the taskbar, never focus, and leave where it puts itself. */
-#include "result.h"
+#include "layer.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +13,7 @@
 
 enum { DEPTH = 32, LEFT = 1 };
 typedef struct {
+  layer *layer; /* What she's on instead of a window, and then nothing else here is. */
   xcb_connection_t *x;
   xcb_window_t root, window;
   xcb_gcontext_t context; /* Fills with clear pixels. */
@@ -34,7 +35,8 @@ static xcb_atom_t atom(xcb_connection_t *x, const char *name) {
 void kh_float_close(int64_t handle) {
   floating *f = (floating *)(intptr_t)handle;
   /* The server destroys what the connection made. */
-  xcb_disconnect(f->x);
+  if (f->layer) layer_close(f->layer);
+  else xcb_disconnect(f->x);
   free(f);
 }
 static int64_t failed(kh_result *r, floating *f, const char *why) {
@@ -46,6 +48,10 @@ int64_t kh_float_open(void) {
   kh_result *r = kh_result_new();
   floating *f = calloc(1, sizeof *f);
   if (!f) abort();
+  if ((f->layer = layer_open())) {
+    kh_put_i64(r, (int64_t)(intptr_t)f);
+    return kh_done(r);
+  }
   int number = 0;
   f->x = xcb_connect(nullptr, &number);
   if (xcb_connection_has_error(f->x)) return failed(r, f, "no X server answers");
@@ -74,7 +80,7 @@ int64_t kh_float_open(void) {
   xcb_void_cookie_t made = xcb_create_window_checked(f->x, DEPTH, f->window, f->root, 0, 0, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, visual, XCB_CW_BACK_PIXEL | XCB_CW_BORDER_PIXEL | XCB_CW_BIT_GRAVITY | XCB_CW_EVENT_MASK | XCB_CW_COLORMAP, own);
   xcb_generic_error_t *e = xcb_request_check(f->x, made);
   if (e) return free(e), failed(r, f, "the X server made no window");
-  xcb_change_property(f->x, XCB_PROP_MODE_REPLACE, f->window, atom(f->x, "_NET_WM_NAME"), atom(f->x, "UTF8_STRING"), 8, 10, "Tsurugi pet");
+  xcb_change_property(f->x, XCB_PROP_MODE_REPLACE, f->window, atom(f->x, "_NET_WM_NAME"), atom(f->x, "UTF8_STRING"), 8, 11, "Tsurugi pet");
   xcb_atom_t dock = atom(f->x, "_NET_WM_WINDOW_TYPE_DOCK");
   xcb_change_property(f->x, XCB_PROP_MODE_REPLACE, f->window, atom(f->x, "_NET_WM_WINDOW_TYPE"), XCB_ATOM_ATOM, 32, 1, &dock);
   const uint32_t every = UINT32_MAX, hints[9] = {1 /* whether it takes the keyboard: no */}, place[18] = {1 /* where it puts itself */};
@@ -92,6 +98,7 @@ int64_t kh_float_open(void) {
    holds the pointer for the window from a press to its release, so that comes here from wherever it carried her. */
 int64_t kh_float_input(int64_t handle) {
   floating *f = (floating *)(intptr_t)handle;
+  if (f->layer) return layer_input(f->layer);
   kh_result *r = kh_result_new();
   xcb_query_pointer_reply_t *at = xcb_query_pointer_reply(f->x, xcb_query_pointer(f->x, f->root), nullptr);
   kh_put_u8(r, at != nullptr);
@@ -111,6 +118,7 @@ static xcb_get_property_reply_t *property(floating *f, xcb_atom_t name, xcb_atom
 /* The screens, the main one first: each one's work area as x, y, width and height, and its pixels to a logical one. */
 int64_t kh_float_screens(int64_t handle) {
   floating *f = (floating *)(intptr_t)handle;
+  if (f->layer) return layer_screens(f->layer);
   kh_result *r = kh_result_new();
   float scale = 1;
   xcb_get_property_reply_t *text = property(f, XCB_ATOM_RESOURCE_MANAGER, XCB_ATOM_STRING, 65536);
@@ -173,6 +181,7 @@ static size_t shape(const uint8_t *pixels, uint16_t w, uint16_t h, xcb_rectangle
 void kh_float_show(int64_t handle, int32_t x, int32_t y, uint32_t w, uint32_t h, int32_t cx, int32_t cy, uint32_t cw, uint32_t ch, const uint8_t *pixels, size_t n) {
   floating *f = (floating *)(intptr_t)handle;
   if (n < (size_t)cw * ch * 4) return;
+  if (f->layer) return layer_show(f->layer, x, y, cx, cy, cw, ch, pixels);
   bool sized = !f->canvas || f->w != w || f->h != h;
   if (sized) {
     if (f->canvas) xcb_free_pixmap(f->x, f->canvas);
