@@ -75,13 +75,20 @@
     "unknown": "ネイティブアプリケーションが不明なエラーを返しました。"
   },
   "export": {
+    "approve": "承認して送信",
+    "approveAnyway": "このまま送信",
+    "approved": "チャプターはSuwayomiの「Translated」カテゴリにあります。",
+    "approving": "Suwayomiに送信中",
     "export": "書き出す",
     "imageFormat": "画像形式",
+    "notApproved": "チャプターを送信できませんでした",
     "quality": "画質",
     "replace": "置き換える",
     "replaceDescription": "{{folder}} には、この形式のファイルがすでにあります。書き出したファイルは同じ名前のファイルを置き換え、元に戻せません。",
     "replaceTitle": "同じ名前のファイルを置き換えますか？",
-    "title": "{{format}}で書き出す"
+    "title": "{{format}}で書き出す",
+    "untranslatedDescription": "未翻訳のテキストがある、またはテキストが見つからないページ：{{count}}",
+    "untranslatedTitle": "未完成のチャプターを送信しますか？"
   },
   "feedback": {
     "cancel": "キャンセル",
@@ -165,6 +172,7 @@
     "searchPlaceholder": "シリーズを検索、またはアドレスを貼り付け",
     "searching": "検索中…",
     "seeAll": "すべて表示",
+    "serverFailed": "Suwayomiを読み込めません：{{error}}",
     "title": "ギャラリー",
     "yourSeries": "あなたのシリーズ"
   },
@@ -539,6 +547,16 @@
       "accounts": "アカウント",
       "description": "サイトにログインすると、購入した話など、アカウントで読めるものを読めます。",
       "noSignIn": "アカウント不要",
+      "server": {
+        "address": "サーバーのアドレス",
+        "addressDescription": "ライブラリを開くときのリンクです。最初の翻訳を送信するとき、チャプターを保存するTsurugiの小さな拡張機能もサーバーに追加されます。",
+        "connected": "接続済み",
+        "description": "自分のライブラリをギャラリーで読み、完成した翻訳を送り返します。",
+        "locked": "サーバーには正しいユーザー名とパスワードが必要です。",
+        "password": "パスワード",
+        "title": "Suwayomi",
+        "user": "ユーザー名"
+      },
       "signIn": "ログイン",
       "signOut": "サインアウト",
       "signOutLabel": "{{site}}からサインアウト",

@@ -228,6 +228,8 @@ struct State {
     /// The export under way; the one whose options are asked for, and what those were last; and the folder whose files it would
     /// replace.
     sending: Option<Sending> = .None
+    /// How many pages an approved chapter has without a translation, while that's asked about.
+    approving: Option<u64> = .None
     /// The files the last export an agent asked for wrote, or why it failed, until it's told.
     sent: Option<(Vec<str>, str)> = .None
     send_as: Option<(bool, Outward)> = .None
@@ -389,6 +391,9 @@ struct State {
     /// The providers' servers, and as the file has them.
     servers: Map<str, accounts.Endpoint> = Map.new()
     served: Map<str, accounts.Endpoint> = Map.new()
+    /// The user's own Suwayomi server, and as the file has it.
+    home: Server = Server {}
+    homed: Server = Server {}
     typed: Option<Typed> = .None
     /// The provider signed in to, and what it asks of the user.
     signing: Option<(str, Option<accounts.Prompt>)> = .None

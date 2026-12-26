@@ -18,6 +18,7 @@ run() {
   podman run --rm --init -e BLOOD_CPU=x86-64-v2 "${gpu[@]}" "${fonts[@]}" --network host --shm-size 1g -v "$home:/root/.blood" -v "$cache:/root/.cache" -v "$PWD:/work" -w /work \
     -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e 'GIT_CONFIG_VALUE_0=*' "$image" "$@"
 }
+if [ ! -f assets/suwayomi.jar ] || [ -n "$(find ci/suwayomi -newer assets/suwayomi.jar -type f -print -quit)" ]; then scripts/suwayomi >&2; fi
 if [ -f package.lock ] && ! cmp -s package.lock "$store/fetched.lock"; then
   run "/root/.blood/toolchains/v$version/blood" pkg fetch >&2
   cp package.lock "$store/fetched.lock"

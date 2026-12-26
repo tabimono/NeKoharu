@@ -136,7 +136,7 @@ fn State.activity_card(s: State, mut v: ui.View<Msg>) {
                 rule(mut v, t, "above-export", false)
                 v.row("export", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, pad: ui.Insets.all(12.0) }) { mut v =>
                     icon(mut v, "icon", .LoaderCircle, 14.0, t.primary)
-                    v.text_box("label", s.words.t(if own.selected { "menu.exportSelected" } else { "menu.export" }), .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.fg, medium(11.0)))
+                    v.text_box("label", s.words.t(if own.origin is .Some(_) { "export.approving" } else if own.selected { "menu.exportSelected" } else { "menu.export" }), .Fill, .Fixed { pt: 15.0 }, ink(mut v, t.fg, medium(11.0)))
                 }
             }
             for (why, where, what) in a.failures { s.failed(mut v, why, where, what) }

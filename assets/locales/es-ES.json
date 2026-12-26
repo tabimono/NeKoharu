@@ -75,13 +75,20 @@
     "unknown": "La aplicación nativa devolvió un error desconocido."
   },
   "export": {
+    "approve": "Aprobar y enviar",
+    "approveAnyway": "Enviar de todos modos",
+    "approved": "El capítulo está en Suwayomi, en la categoría «Translated».",
+    "approving": "Enviando a Suwayomi",
     "export": "Exportar",
     "imageFormat": "Formato de imagen",
+    "notApproved": "No se pudo enviar el capítulo",
     "quality": "Calidad",
     "replace": "Reemplazar",
     "replaceDescription": "{{folder}} ya contiene archivos de este tipo. Los archivos exportados reemplazan a los que tengan el mismo nombre, y no se puede deshacer.",
     "replaceTitle": "¿Reemplazar los archivos con el mismo nombre?",
-    "title": "Exportar {{format}}"
+    "title": "Exportar {{format}}",
+    "untranslatedDescription": "Páginas con texto sin traducir o sin texto detectado: {{count}}.",
+    "untranslatedTitle": "¿Enviar un capítulo sin terminar?"
   },
   "feedback": {
     "cancel": "Cancelar",
@@ -165,6 +172,7 @@
     "searchPlaceholder": "Busca una serie o pega una dirección",
     "searching": "Buscando…",
     "seeAll": "Ver todo",
+    "serverFailed": "No se puede leer Suwayomi: {{error}}",
     "title": "Galería",
     "yourSeries": "Tus series"
   },
@@ -539,6 +547,16 @@
       "accounts": "Cuentas",
       "description": "Inicia sesión en un sitio para leer lo que permite tu cuenta, como los capítulos que compraste.",
       "noSignIn": "No necesita cuenta",
+      "server": {
+        "address": "Dirección del servidor",
+        "addressDescription": "El enlace con el que abres tu biblioteca. Al enviar la primera traducción se añade al servidor una pequeña extensión de Tsurugi que guarda allí los capítulos.",
+        "connected": "Conectado",
+        "description": "Lee tu propia biblioteca en la galería y devuélvele las traducciones terminadas.",
+        "locked": "El servidor necesita el usuario y la contraseña correctos.",
+        "password": "Contraseña",
+        "title": "Suwayomi",
+        "user": "Usuario"
+      },
       "signIn": "Iniciar sesión",
       "signOut": "Cerrar sesión",
       "signOutLabel": "Cerrar sesión en {{site}}",

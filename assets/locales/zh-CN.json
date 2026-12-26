@@ -75,13 +75,20 @@
     "unknown": "原生应用返回了未知错误。"
   },
   "export": {
+    "approve": "批准并发送",
+    "approveAnyway": "仍然发送",
+    "approved": "章节已在 Suwayomi 的“Translated”分类中。",
+    "approving": "正在发送到 Suwayomi",
     "export": "导出",
     "imageFormat": "图片格式",
+    "notApproved": "无法发送章节",
     "quality": "质量",
     "replace": "替换",
     "replaceDescription": "{{folder}} 中已有此格式的文件。导出的文件会替换同名文件，且无法撤销。",
     "replaceTitle": "替换同名文件？",
-    "title": "导出为 {{format}}"
+    "title": "导出为 {{format}}",
+    "untranslatedDescription": "有未翻译文字或未找到文字的页面：{{count}}",
+    "untranslatedTitle": "发送未完成的章节？"
   },
   "feedback": {
     "cancel": "取消",
@@ -165,6 +172,7 @@
     "searchPlaceholder": "搜索系列，或粘贴地址",
     "searching": "正在搜索…",
     "seeAll": "查看全部",
+    "serverFailed": "无法读取 Suwayomi：{{error}}",
     "title": "图库",
     "yourSeries": "你的系列"
   },
@@ -539,6 +547,16 @@
       "accounts": "账号",
       "description": "登录网站后，可以阅读账号能看的内容，例如已购买的章节。",
       "noSignIn": "无需账号",
+      "server": {
+        "address": "服务器地址",
+        "addressDescription": "您打开书库所用的链接。首次发送翻译时，还会向服务器添加一个小型 Tsurugi 扩展，用于存放章节。",
+        "connected": "已连接",
+        "description": "在图库中阅读您自己的书库，并把完成的翻译发送回去。",
+        "locked": "服务器需要正确的用户名和密码。",
+        "password": "密码",
+        "title": "Suwayomi",
+        "user": "用户名"
+      },
       "signIn": "登录",
       "signOut": "退出登录",
       "signOutLabel": "退出 {{site}} 登录",

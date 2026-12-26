@@ -146,6 +146,11 @@ fn State.hear(mut s: State, lanes: work.Lanes, mut c: ui.Cmds<Msg>) needs { nati
             .Found { pages, reason } => s.found(move pages, reason, mut c)?
             .Placed { to, held, reason } => s.sent_to(lanes, to, held, reason)?
             .Exported { names, reason } => {
+                // An approved chapter goes on to the server.
+                if s.sending is .Some(own) && own.origin is .Some(origin) && reason == "" {
+                    s.browse.wants.push(.Publish { file: s.outbox(), origin: origin.clone(), tag: s.pipeline.translator.target.upper() })
+                    return
+                }
                 // An agent's is told to it.
                 if s.sending is .Some(own) && own.asked { s.sent = .Some((names, reason)) } else if reason != "" { s.fail(reason) }
                 s.sending = .None
@@ -242,6 +247,10 @@ fn State.store(mut s: State, lanes: work.Lanes) needs { std.sys.Fs } {
         if s.settings.len() > 0 { try { s.settings[0].update(accounts.SECTION, Map.new<str, accounts.Endpoint>(), s.served, s.servers)? } catch { config.Bad { message } => return s.fail(message) } }
         s.served = s.servers.clone()
         s.relist(lanes)
+    }
+    if s.home != s.homed {
+        if s.settings.len() > 0 { try { s.settings[0].update("suwayomi", Server {}, s.homed, s.home)? } catch { config.Bad { message } => return s.fail(message) } }
+        s.homed = s.home.clone()
     }
     if s.styles != s.styled {
         if s.settings.len() > 0 { try { s.settings[0].update(page.RENDERER, page.RendererConfig {}, s.styled, s.styles)? } catch { config.Bad { message } => return s.fail(message) } }

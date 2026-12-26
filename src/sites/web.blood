@@ -25,11 +25,22 @@ fn cookies(jar: Vec<Cookie>, u: std.url.Url, now: i64) -> str {
 }
 
 /// One thread's way to the sites.
-pub struct Web { priv net: native.Net, priv jar: Vec<Cookie> }
-pub fn Web.open(jar: Vec<Cookie>) -> Web needs { native.C } { Web { net: native.Net.open(), jar: jar.clone() } }
+pub struct Web { priv net: native.Net, priv jar: Vec<Cookie>, home: Home, pass: std.sync.Mutex<Pass> }
+pub fn Web.open(jar: Vec<Cookie>) -> Web needs { native.C } { Web { net: native.Net.open(), jar: jar.clone(), home: Home {}, pass: std.sync.Mutex.new<Pass>(Pass {}) } }
 /// Other cookies from now on.
 pub fn Web.carry(mut w: Web, jar: Vec<Cookie>) { w.jar = jar.clone() }
-pub fn Web.close(w: Web) needs { native.C } { w.net.close() }
+/// The user's own server from now on.
+pub fn Web.settle(mut w: Web, home: Home) {
+    w.home = home.clone()
+    w.pass.with { mut p => p = Pass {} }
+}
+/// The address of it.
+pub fn Web.house(w: Web) -> str { w.home.url.clone() }
+pub fn Web.close(move w: Web) needs { native.C } {
+    let Web { net, pass, .. } = move w
+    let _ = std.sync.Mutex.into_inner(move pass)
+    net.close()
+}
 
 struct Answer { status: u32, url: str, body: Vec<u8> }
 fn Answer.text(a: Answer) -> str { std.text.from_utf8_lossy(a.body) }
@@ -100,6 +111,29 @@ pub fn bare(text: str) -> str {
     }
     if inked { to = text.len() }
     if from is .Some(at) { text[at..to].clone() } else { "" }
+}
+
+/// As much of `text` as fits `most` bytes in whole characters.
+pub fn cut(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let end = most
+    while !text.is_char_boundary(end) { end -= 1 }
+    text[..end].clone()
+}
+/// As https://docs.rs/sanitize-filename/0.6.0 makes a name for Windows.
+pub fn file_name(text: str) -> str {
+    let out = ""
+    // `"*/:<>?\|`
+    let refused: Vec<u32> = [0x22, 0x2a, 0x2f, 0x3a, 0x3c, 0x3e, 0x3f, 0x5c, 0x7c]
+    for c in text.chars() {
+        let code: u32 = c
+        if code >= 0x20 && !(code >= 0x80 && code < 0xa0) && !refused.contains(code) { out.push_char(c) }
+    }
+    if out.trim_matches(".") == "" { return "" }
+    let stem = out.split(".")[0].lower()
+    if stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" || stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem.byte(3) >= '0' && stem.byte(3) <= '9' { return "" }
+    while out.ends_with(".") || out.ends_with(" ") { out = out[..out.len() - 1].clone() }
+    cut(out, 255)
 }
 
 /// The weekday it is in Japan and Korea.

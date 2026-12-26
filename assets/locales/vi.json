@@ -75,13 +75,20 @@
     "unknown": "Ứng dụng gặp lỗi chưa xác định."
   },
   "export": {
+    "approve": "Duyệt và gửi",
+    "approveAnyway": "Vẫn gửi",
+    "approved": "Chương đã có trong Suwayomi, ở danh mục “Translated”.",
+    "approving": "Đang gửi đến Suwayomi",
     "export": "Xuất",
     "imageFormat": "Định dạng ảnh",
+    "notApproved": "Không gửi được chương",
     "quality": "Chất lượng",
     "replace": "Thay thế",
     "replaceDescription": "{{folder}} đã có tệp thuộc loại này. Các tệp được xuất sẽ thay thế mọi tệp trùng tên và không thể hoàn tác.",
     "replaceTitle": "Thay thế các tệp trùng tên?",
-    "title": "Xuất {{format}}"
+    "title": "Xuất {{format}}",
+    "untranslatedDescription": "Số trang có chữ chưa dịch hoặc không tìm thấy chữ: {{count}}.",
+    "untranslatedTitle": "Gửi chương chưa hoàn tất?"
   },
   "feedback": {
     "cancel": "Hủy",
@@ -165,6 +172,7 @@
     "searchPlaceholder": "Tìm tên truyện hoặc dán đường dẫn",
     "searching": "Đang tìm…",
     "seeAll": "Xem tất cả",
+    "serverFailed": "Không đọc được Suwayomi: {{error}}",
     "title": "Thư viện truyện",
     "yourSeries": "Truyện của bạn"
   },
@@ -539,6 +547,16 @@
       "accounts": "Tài khoản",
       "description": "Đăng nhập để đọc truyện bằng tài khoản của bạn, kể cả những chương bạn đã mua.",
       "noSignIn": "Không cần tài khoản",
+      "server": {
+        "address": "Địa chỉ máy chủ",
+        "addressDescription": "Liên kết bạn dùng để mở thư viện. Lần đầu gửi bản dịch, một tiện ích nhỏ của Tsurugi cũng được thêm vào máy chủ để đặt các chương ở đó.",
+        "connected": "Đã kết nối",
+        "description": "Đọc thư viện của bạn trong bộ sưu tập và gửi bản dịch hoàn tất trở lại đó.",
+        "locked": "Máy chủ cần đúng tên người dùng và mật khẩu.",
+        "password": "Mật khẩu",
+        "title": "Suwayomi",
+        "user": "Tên người dùng"
+      },
       "signIn": "Đăng nhập",
       "signOut": "Đăng xuất",
       "signOutLabel": "Đăng xuất khỏi {{site}}",

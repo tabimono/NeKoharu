@@ -75,13 +75,20 @@
     "unknown": "原生应用返转来一个弗晓得个错误。"
   },
   "export": {
+    "approve": "批准搭仔发送",
+    "approveAnyway": "还是发送",
+    "approved": "章节已经勒 Suwayomi 个“Translated”分类里向。",
+    "approving": "正勒发送到 Suwayomi",
     "export": "导出",
     "imageFormat": "图片格式",
+    "notApproved": "章节发送勿脱",
     "quality": "质量",
     "replace": "替换",
     "replaceDescription": "{{folder}} 里向已经有箇种格式个文件。导出个文件会替换同名个文件，替换以后呒办法撤销。",
     "replaceTitle": "要替换同名文件？",
-    "title": "导出为 {{format}}"
+    "title": "导出为 {{format}}",
+    "untranslatedDescription": "有呒没翻译个文字或者寻勿着文字个页面：{{count}}",
+    "untranslatedTitle": "发送呒没做好个章节？"
   },
   "feedback": {
     "cancel": "取消",
@@ -165,6 +172,7 @@
     "searchPlaceholder": "搜系列，或者贴进地址",
     "searching": "勒搜…",
     "seeAll": "统统看",
+    "serverFailed": "读勿出 Suwayomi：{{error}}",
     "title": "图库",
     "yourSeries": "侬个系列"
   },
@@ -539,6 +547,16 @@
       "accounts": "账号",
       "description": "登录网站，就好读侬账号读得着个内容，譬如买过个章节。",
       "noSignIn": "用勿着账号",
+      "server": {
+        "address": "服务器地址",
+        "addressDescription": "侬打开书库用个链接。头一趟发送翻译个辰光，还会得拨服务器加一只小个 Tsurugi 扩展，用来摆章节。",
+        "connected": "已经连牢",
+        "description": "勒图库里向看侬自家个书库，拿做好个翻译发送转去。",
+        "locked": "服务器要正确个用户名搭仔密码。",
+        "password": "密码",
+        "title": "Suwayomi",
+        "user": "用户名"
+      },
       "signIn": "登录",
       "signOut": "退出登录",
       "signOutLabel": "退出 {{site}} 个登录",

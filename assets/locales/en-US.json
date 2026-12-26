@@ -75,13 +75,20 @@
     "unknown": "The native application returned an unknown error."
   },
   "export": {
+    "approve": "Approve and send",
+    "approveAnyway": "Send anyway",
+    "approved": "The chapter is in Suwayomi, in the “Translated” category.",
+    "approving": "Sending to Suwayomi",
     "export": "Export",
     "imageFormat": "Image format",
+    "notApproved": "The chapter couldn't be sent",
     "quality": "Quality",
     "replace": "Replace",
     "replaceDescription": "{{folder}} already holds files of this type. Exported files replace any with the same names, and that can’t be undone.",
     "replaceTitle": "Replace files with the same names?",
-    "title": "Export {{format}}"
+    "title": "Export {{format}}",
+    "untranslatedDescription": "Pages with untranslated text, or with no text found: {{count}}.",
+    "untranslatedTitle": "Send an unfinished chapter?"
   },
   "feedback": {
     "cancel": "Cancel",
@@ -165,6 +172,7 @@
     "searchPlaceholder": "Search series, or paste an address",
     "searching": "Searching…",
     "seeAll": "See all",
+    "serverFailed": "Suwayomi can't be read: {{error}}",
     "title": "Gallery",
     "yourSeries": "Your series"
   },
@@ -539,6 +547,16 @@
       "accounts": "Accounts",
       "description": "Sign in to a site to read what your account can, such as chapters you bought.",
       "noSignIn": "No account needed",
+      "server": {
+        "address": "Server address",
+        "addressDescription": "The link you open your library with. The first translation you send also adds a small Tsurugi extension to the server, which puts the chapters there.",
+        "connected": "Connected",
+        "description": "Read your own library in the gallery, and send finished translations back to it.",
+        "locked": "The server needs the right user name and password.",
+        "password": "Password",
+        "title": "Suwayomi",
+        "user": "User name"
+      },
       "signIn": "Sign in",
       "signOut": "Sign out",
       "signOutLabel": "Sign out of {{site}}",

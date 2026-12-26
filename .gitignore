@@ -8,3 +8,6 @@ tmp/
 # Blood
 /.blood/
 /out/
+
+# Made by scripts/suwayomi
+/assets/suwayomi.jar

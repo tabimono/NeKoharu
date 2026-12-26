@@ -37,7 +37,10 @@ fn State.on_settings(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.C
             if tab is .None { s.store(lanes) }
             if s.settings_at is .None && tab is .Some(_) { s.relist(lanes) }
             if tab is .Some(.Providers) { s.request(lanes, .Providers, .Providers) }
-            if tab is .Some(.Gallery) { s.ask_accounts() }
+            if tab is .Some(.Gallery) {
+                s.ask_accounts()
+                if s.browse.reached != .Here { s.ask_server(.None) }
+            }
             if tab is .Some(.Hardware) { s.await_of(lanes, .Hardware, 1) }
             if tab is .Some(.Typesetting) && s.fonts.len() == 0 && !s.listing {
                 s.listing = true

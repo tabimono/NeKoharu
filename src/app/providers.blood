@@ -3,8 +3,8 @@ namespace app
 
 const COMPATIBLE: str = "openai-compatible"
 
-/// A provider's field being typed into, and what it holds.
-@derive(Copy, Eq) enum Slot { Key, Address }
+/// A provider's field being typed into, or one of the user's own server, and what it holds.
+@derive(Copy, Eq) enum Slot { Key, Address, Server, User, Password }
 struct Typed { slot: Slot, vendor: str, text: str }
 
 /// A provider's name, as its maker writes it.
@@ -51,7 +51,7 @@ fn undotted(held: str, shown: str, caret: u64) -> str {
 }
 
 /// Takes what's typed into a provider's field, once the user is through with it.
-fn State.commit(mut s: State, lanes: work.Lanes, mut c: ui.Cmds<Msg>) {
+fn State.commit(mut s: State, lanes: work.Lanes, mut c: ui.Cmds<Msg>) needs { std.sys.Clock } {
     let .Some(typed) = s.typed else { return }
     match typed.slot {
         .Key => {
@@ -65,10 +65,28 @@ fn State.commit(mut s: State, lanes: work.Lanes, mut c: ui.Cmds<Msg>) {
             s.typed = .None
             s.edited(mut c)
         }
+        .Server => {
+            let url = sites.home(typed.text)
+            if typed.text.trim() != "" && url is .None { return }
+            s.move_server(if url is .Some(own) { Server { url: own, user: s.home.user.clone() } } else { Server {} })
+            s.typed = .None
+            s.edited(mut c)
+            s.ask_server(.None)
+        }
+        .User => {
+            s.move_server(Server { url: s.home.url.clone(), user: typed.text.trim() })
+            s.typed = .None
+            s.edited(mut c)
+            s.ask_server(.None)
+        }
+        .Password => {
+            if typed.text != "" { s.ask_server(.Some(typed.text.clone())) }
+            s.typed = .None
+        }
     }
 }
 
-fn State.on_providers(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmds<Msg>) needs { native.C } {
+fn State.on_providers(mut s: State, lanes: work.Lanes, move msg: Msg, mut c: ui.Cmds<Msg>) needs { native.C, std.sys.Clock } {
     match move msg {
         .Type(typed) => s.typed = .Some(typed)
         .Commit => s.commit(lanes, mut c)
@@ -174,6 +192,14 @@ priv fn State.address_field(s: State, mut v: ui.View<Msg>, vendor: str) {
         v.field("value", "", text, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style }) { move text => .Type(Typed { slot: .Address, vendor: vendor.clone(), text }) }
         v.on_key(.Enter, ui.Mods {}, .Commit)
     }
+}
+
+/// A field of the user's own server, taken once it's left.
+fn State.server_field(s: State, mut v: ui.View<Msg>, slot: Slot, hint: str, kept: str) {
+    let text = s.typed_in(slot, "") ?? kept
+    let style = s.slot_style(mut v, text == "", slot == .Server && text.trim() != "" && sites.home(text) is .None)
+    v.field_at("value", hint, if slot == .Password { dots(text) } else { text.clone() }, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style }) { move shown, caret => .Type(Typed { slot, vendor: "", text: if slot == .Password { undotted(text, shown, caret) } else { shown } }) }
+    v.on_key(.Enter, ui.Mods {}, .Commit)
 }
 
 /// A provider's plan: a button that signs in, or out, and what a sign-in waits on.

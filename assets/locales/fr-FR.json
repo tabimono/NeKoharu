@@ -75,13 +75,20 @@
     "unknown": "L’application native a renvoyé une erreur inconnue."
   },
   "export": {
+    "approve": "Approuver et envoyer",
+    "approveAnyway": "Envoyer quand même",
+    "approved": "Le chapitre est dans Suwayomi, dans la catégorie « Translated ».",
+    "approving": "Envoi vers Suwayomi",
     "export": "Exporter",
     "imageFormat": "Format d’image",
+    "notApproved": "Le chapitre n’a pas pu être envoyé",
     "quality": "Qualité",
     "replace": "Remplacer",
     "replaceDescription": "{{folder}} contient déjà des fichiers de ce type. Les fichiers exportés remplacent ceux qui portent le même nom, de façon irréversible.",
     "replaceTitle": "Remplacer les fichiers portant le même nom ?",
-    "title": "Exporter en {{format}}"
+    "title": "Exporter en {{format}}",
+    "untranslatedDescription": "Pages avec du texte non traduit ou sans texte détecté : {{count}}.",
+    "untranslatedTitle": "Envoyer un chapitre inachevé ?"
   },
   "feedback": {
     "cancel": "Annuler",
@@ -165,6 +172,7 @@
     "searchPlaceholder": "Recherchez une série ou collez une adresse",
     "searching": "Recherche…",
     "seeAll": "Tout voir",
+    "serverFailed": "Impossible de lire Suwayomi : {{error}}",
     "title": "Galerie",
     "yourSeries": "Vos séries"
   },
@@ -539,6 +547,16 @@
       "accounts": "Comptes",
       "description": "Connectez-vous à un site pour lire ce que votre compte permet, comme les chapitres achetés.",
       "noSignIn": "Aucun compte requis",
+      "server": {
+        "address": "Adresse du serveur",
+        "addressDescription": "Le lien avec lequel vous ouvrez votre bibliothèque. Le premier envoi d’une traduction ajoute aussi au serveur une petite extension Tsurugi qui y range les chapitres.",
+        "connected": "Connecté",
+        "description": "Lisez votre propre bibliothèque dans la galerie et renvoyez-y les traductions terminées.",
+        "locked": "Le serveur demande le bon nom d’utilisateur et le bon mot de passe.",
+        "password": "Mot de passe",
+        "title": "Suwayomi",
+        "user": "Nom d’utilisateur"
+      },
       "signIn": "Se connecter",
       "signOut": "Se déconnecter",
       "signOutLabel": "Se déconnecter de {{site}}",

@@ -21,8 +21,13 @@ enum GalleryMsg {
     Sign { site: sites.Site, inward: bool }
 }
 
-/// How a chapter's pages turn, as its site said when it was read into its project.
-@derive(Copy, Eq, std.Json) struct Turns { way: Option<sites.Way> = .None, first: Option<sites.Side> = .None }
+/// How a chapter's pages turn, as its site said when it was read into its project, and where its translation can go back to.
+@derive(Eq, std.Json) struct Turns { way: Option<sites.Way> = .None, first: Option<sites.Side> = .None, origin: Option<sites.Origin> = .None }
+
+/// The user's own Suwayomi server, as the settings have it; its password is in the vault.
+@derive(Eq, std.Json) struct Server { url: str = "", user: str = "" }
+/// What came of asking it for its categories.
+@derive(Eq) enum Reached { Never, Asked, Here, Locked, Not(str) }
 
 /// A site's list as far as it's loaded.
 struct List {
@@ -81,6 +86,11 @@ struct Browse {
     unload: bool = false
     sheets: Option<(Vec<sites.Sheet>, bool)> = .None
     wants: Vec<work.Want> = []
+    /// Whether the user's own server is another than the threads know, what it answered, when it was asked, and its categories.
+    moved: bool = false
+    reached: Reached = .Never
+    asked: u64 = 0
+    categories: Vec<(u32, str)> = []
 }
 
 /// How long a site's answers are kept before it's asked again, in nanoseconds.
@@ -112,8 +122,15 @@ fn State.in_gallery(s: State) -> bool { s.chosen.gallery && s.open.len() == 0 }
 /// The lists the gallery's rows are of.
 priv fn State.listed_now(s: State) -> Vec<(sites.Site, Option<sites.Catalog>)> {
     let out: Vec<(sites.Site, Option<sites.Catalog>)> = []
+    // The user's own library is before what everyone has.
+    if s.browse.query == "" { for (id, _) in s.browse.categories { out.push((.Suwayomi, .Some(.Category(id)))) } } else if s.home.url != "" { out.push((.Suwayomi, .None)) }
     for site in sites.SITES { if s.browse.query != "" { out.push((site, .None)) } else { for c in site.catalogs() { out.push((site, .Some(c))) } } }
     out
+}
+/// What a site calls its list.
+fn State.catalog_name(s: State, c: sites.Catalog) -> str {
+    if c is .Category(id) { for (own, name) in s.browse.categories { if own == id { return name.clone() } } }
+    s.words.t("gallery.${c.name()}")
 }
 /// Whether any of them is still on its way.
 fn State.searching(s: State) -> bool {
@@ -133,6 +150,12 @@ fn State.browsing(mut s: State) needs { std.sys.Clock } {
     s.browse.laid = .None
     s.reveals.push(Reveal { id: shelves_id(), top: 0.0, bottom: 0.0, room: 0.0 })
     if key == "" || s.browse.opened is .Some(_) { return }
+    if s.browse.asked == 0 || now - s.browse.asked > FRESH { s.ask_server(.None) }
+    s.want_lists()
+}
+/// Asks for the lists that show and aren't here, or are old.
+priv fn State.want_lists(mut s: State) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
     let wanted: Vec<(sites.Site, Option<sites.Catalog>)> = if s.browse.full is .Some((site, catalog)) { [(site, catalog)] } else { s.listed_now() }
     for (site, catalog) in wanted {
         let own = list_key(site, catalog, s.browse.query)
@@ -145,6 +168,29 @@ fn State.browsing(mut s: State) needs { std.sys.Clock } {
         let _ = s.browse.lists.replace(own, move list)
         s.want_list(site, catalog, .None)
     }
+}
+/// Asks the user's own server for its categories, with a password for it when they typed one.
+fn State.ask_server(mut s: State, password: Option<str>) needs { std.sys.Clock } {
+    if s.home.url == "" { return }
+    s.browse.asked = std.sys.Clock.now()
+    if s.browse.reached != .Here { s.browse.reached = .Asked }
+    s.browse.wants.push(.Home(password.clone()))
+}
+/// Takes another server, or another user of it, for the user's own.
+fn State.move_server(mut s: State, own: Server) {
+    if own == s.home { return }
+    s.home = own.clone()
+    s.browse.moved = true
+    s.browse.reached = .Never
+    s.browse.categories = []
+    s.forget_server()
+}
+/// Has the server's lists asked for again.
+fn State.forget_server(mut s: State) {
+    for key in s.browse.lists.keys() { if key.starts_with("${sites.Site.Suwayomi.id()}/") { let _ = s.browse.lists.remove(key) } }
+    s.browse.asked = 0
+    s.browse.showing = ""
+    s.browse.changes += 1
 }
 /// Leaves what was looked at, but what the sites told.
 fn State.leave_gallery(mut s: State) {
@@ -222,6 +268,7 @@ fn State.ask_accounts(mut s: State) {
 
 /// Passes on what the gallery's threads are asked.
 fn State.ask_gallery(mut s: State, g: work.Gallery) {
+    if std.mem.replace(mut s.browse.moved, false) { g.settle(s.home.url, s.home.user) }
     if std.mem.replace(mut s.browse.unload, false) { g.stop() }
     if std.mem.replace(mut s.browse.sheets, .None) is .Some((sheets, strip)) {
         let turn = g.load(sheets, strip)
@@ -286,7 +333,7 @@ priv fn State.browsed(mut s: State, lanes: work.Lanes, move news: work.Shown, mu
             let .Some(own) = move reading else { return s.fail(reason) }
             let path = s.library.path(own.name)
             let session = if own.sheets is .None { scene.Session.open(path, s.styles.meta())? } else { scene.Session.create(path, s.styles.meta())? }
-            let _ = s.chosen.readings.replace(own.name.clone(), Turns { way: own.way, first: own.first })
+            let _ = s.chosen.readings.replace(own.name.clone(), Turns { way: own.way, first: own.first, origin: own.origin.clone() })
             s.show(lanes, own.name, move session, mut c)
             if own.sheets is .Some(sheets) {
                 s.browse.loading = .Some(Loading { total: sheets.len() })
@@ -301,6 +348,24 @@ priv fn State.browsed(mut s: State, lanes: work.Lanes, move news: work.Shown, mu
         .Account { site, who, reason } => {
             let _ = s.browse.accounts.replace(site.id(), if who is .Some(name) { .Known(name ?? "") } else { .Nobody })
             if reason != "" { s.fail(reason) }
+        }
+        .Home { url, categories, reason } => {
+            // Another server may have been given meanwhile.
+            if url != s.home.url { return }
+            if move categories is .Some(own) {
+                s.browse.reached = .Here
+                s.browse.categories = move own
+            } else {
+                s.browse.reached = if reason == sites.LOCKED { .Locked } else { .Not(reason.clone()) }
+                if s.in_gallery() && s.settings_at is .None { s.fail(s.words.with("gallery.serverFailed", "error", if reason == sites.LOCKED { s.words.t("settings.gallery.server.locked") } else { reason })) }
+            }
+            s.browse.changes += 1
+            if s.browse.showing.starts_with("home ") { s.want_lists() }
+        }
+        .Published(reason) => {
+            s.sending = .None
+            s.forget_server()
+            if reason == "" { s.say(s.words.t("export.approved"), mut c) } else { s.fail("${s.words.t("export.notApproved")}: $reason") }
         }
         .Signed { site, reason } => {
             s.browse.signing.retain { x => x != site }
@@ -367,7 +432,7 @@ fn State.lay_gallery(mut s: State, host: u64, top: f32) needs { ui.WindowHost, n
                 let key = list_key(site, catalog, s.browse.query)
                 let (series, more): (Vec<sites.SeriesLink>, bool) = if s.browse.lists.get_view(key) is .Some(own) { (own.series[..own.first].to_vec(), own.goes_on) } else { ([], false) }
                 if series.len() == 0 { continue }
-                y = s.add_shelf(host, y, Shelf { key, title: site.name(), detail: if catalog is .Some(c) { s.words.t("gallery.${c.name()}") } else { "" }, all: if more { .Some((site, catalog)) } else { .None }, top: 0.0, tall: 0.0, series })
+                y = s.add_shelf(host, y, Shelf { key, title: site.name(), detail: if catalog is .Some(c) { s.catalog_name(c) } else { "" }, all: if more { .Some((site, catalog)) } else { .None }, top: 0.0, tall: 0.0, series })
             }
         }
     }

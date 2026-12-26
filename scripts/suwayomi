@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# assets/suwayomi.jar, the extension Tsurugi gives a Suwayomi server to send chapters to, out of ci/suwayomi, whose `stubs` are
+# what it needs of Suwayomi's classes. scripts/blood makes it before a build when it's missing or older than its source.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+podman run --rm -v "$PWD:/work" -w /work docker.io/library/eclipse-temurin@sha256:66219c4020fdaa5f12fcd3e5c20c9e377fe9b581dec383cfb1436d89f572935c sh -ec '
+  mkdir /tmp/stubs /tmp/own
+  javac --release 17 -d /tmp/stubs $(find ci/suwayomi/stubs -name "*.java")
+  javac --release 17 -cp /tmp/stubs -d /tmp/own ci/suwayomi/Inbox.java
+  cp ci/suwayomi/AndroidManifest.xml /tmp/own
+  jar --create --no-manifest --date=1980-01-01T00:00:02Z --file /tmp/own.jar -C /tmp/own .
+  mv /tmp/own.jar assets/suwayomi.jar'

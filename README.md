@@ -14,7 +14,7 @@ Tsurugi finds the text on a page, reads it, removes it, translates it, and sets 
 ## Features
 
 - Projects from PNG, JPEG, WebP, AVIF, and JPEG XL images, archives, and PDFs, with long webtoon strips cut into pages and embedded ICC profiles, such as Adobe RGB, converted to sRGB
-- Gallery for finding series on built-in manga sites and opening a chapter as a project
+- Gallery for finding series on built-in manga sites and opening a chapter as a project; a [Suwayomi](https://github.com/Suwayomi/Suwayomi-Server) library shows there too, and takes finished translations back
 - Selective pipeline for detection, OCR, translation, and inpainting at page or project scope
 - Detection, segmentation, and OCR for panels, speech bubbles, text, and sound effects, reading Japanese, Chinese, Korean, and English manga text
 - Local GGUF inference and hosted providers for LLM translation, including ChatGPT, GitHub Copilot, and Grok sign-in

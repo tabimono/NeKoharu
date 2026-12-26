@@ -75,13 +75,20 @@
     "unknown": "Yerel uygulama bilinmeyen bir hata döndürdü."
   },
   "export": {
+    "approve": "Onayla ve gönder",
+    "approveAnyway": "Yine de gönder",
+    "approved": "Bölüm Suwayomi’de, “Translated” kategorisinde.",
+    "approving": "Suwayomi’ye gönderiliyor",
     "export": "Dışa Aktar",
     "imageFormat": "Görüntü biçimi",
+    "notApproved": "Bölüm gönderilemedi",
     "quality": "Kalite",
     "replace": "Değiştir",
     "replaceDescription": "{{folder}} içinde bu türde dosyalar zaten var. Dışa aktarılan dosyalar aynı adlı dosyaların yerini alır ve bu geri alınamaz.",
     "replaceTitle": "Aynı adlı dosyalar değiştirilsin mi?",
-    "title": "{{format}} Olarak Dışa Aktar"
+    "title": "{{format}} Olarak Dışa Aktar",
+    "untranslatedDescription": "Çevrilmemiş metni olan veya metin bulunmayan sayfalar: {{count}}.",
+    "untranslatedTitle": "Bitmemiş bölüm gönderilsin mi?"
   },
   "feedback": {
     "cancel": "İptal",
@@ -165,6 +172,7 @@
     "searchPlaceholder": "Seri arayın veya bir adres yapıştırın",
     "searching": "Aranıyor…",
     "seeAll": "Tümünü gör",
+    "serverFailed": "Suwayomi okunamıyor: {{error}}",
     "title": "Galeri",
     "yourSeries": "Serileriniz"
   },
@@ -539,6 +547,16 @@
       "accounts": "Hesaplar",
       "description": "Hesabınızın erişebildiklerini, örneğin satın aldığınız bölümleri okumak için bir siteye giriş yapın.",
       "noSignIn": "Hesap gerekmez",
+      "server": {
+        "address": "Sunucu adresi",
+        "addressDescription": "Kütüphanenizi açtığınız bağlantı. İlk çeviri gönderildiğinde sunucuya, bölümleri oraya yerleştiren küçük bir Tsurugi eklentisi de eklenir.",
+        "connected": "Bağlandı",
+        "description": "Kendi kütüphanenizi galeride okuyun ve biten çevirileri ona geri gönderin.",
+        "locked": "Sunucu doğru kullanıcı adını ve parolayı istiyor.",
+        "password": "Parola",
+        "title": "Suwayomi",
+        "user": "Kullanıcı adı"
+      },
       "signIn": "Giriş yap",
       "signOut": "Oturumu kapat",
       "signOutLabel": "{{site}} oturumunu kapat",

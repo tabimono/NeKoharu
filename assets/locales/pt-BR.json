@@ -75,13 +75,20 @@
     "unknown": "O aplicativo nativo retornou um erro desconhecido."
   },
   "export": {
+    "approve": "Aprovar e enviar",
+    "approveAnyway": "Enviar mesmo assim",
+    "approved": "O capítulo está no Suwayomi, na categoria “Translated”.",
+    "approving": "Enviando ao Suwayomi",
     "export": "Exportar",
     "imageFormat": "Formato de imagem",
+    "notApproved": "Não foi possível enviar o capítulo",
     "quality": "Qualidade",
     "replace": "Substituir",
     "replaceDescription": "{{folder}} já contém arquivos deste tipo. Os arquivos exportados substituem os que tiverem o mesmo nome, e isso não pode ser desfeito.",
     "replaceTitle": "Substituir os arquivos com o mesmo nome?",
-    "title": "Exportar {{format}}"
+    "title": "Exportar {{format}}",
+    "untranslatedDescription": "Páginas com texto não traduzido ou sem texto encontrado: {{count}}.",
+    "untranslatedTitle": "Enviar um capítulo inacabado?"
   },
   "feedback": {
     "cancel": "Cancelar",
@@ -165,6 +172,7 @@
     "searchPlaceholder": "Pesquise uma série ou cole um endereço",
     "searching": "Pesquisando…",
     "seeAll": "Ver tudo",
+    "serverFailed": "Não foi possível ler o Suwayomi: {{error}}",
     "title": "Galeria",
     "yourSeries": "Suas séries"
   },
@@ -539,6 +547,16 @@
       "accounts": "Contas",
       "description": "Entre em um site para ler o que sua conta permite, como capítulos que você comprou.",
       "noSignIn": "Não precisa de conta",
+      "server": {
+        "address": "Endereço do servidor",
+        "addressDescription": "O link com que você abre sua biblioteca. O primeiro envio de uma tradução também adiciona ao servidor uma pequena extensão do Tsurugi, que guarda os capítulos lá.",
+        "connected": "Conectado",
+        "description": "Leia sua própria biblioteca na galeria e envie de volta as traduções prontas.",
+        "locked": "O servidor precisa do usuário e da senha corretos.",
+        "password": "Senha",
+        "title": "Suwayomi",
+        "user": "Usuário"
+      },
       "signIn": "Entrar",
       "signOut": "Sair",
       "signOutLabel": "Sair de {{site}}",

@@ -1,5 +1,6 @@
 /// What the sites the gallery reads answer, as text that a program over the reference's extensions writes the same: `out/compare
-/// sites DIR`, each site into a file of its own. The sites change by the hour, so both run at once.
+/// sites DIR`, each site into a file of its own. `out/compare sites home URL USER PASSWORD SERIES CBZ` reads the Suwayomi server at
+/// URL, and gives it CBZ as the translation of the first chapter of the series its search for SERIES finds. The sites change by the hour, so both run at once.
 namespace compare
 
 fn sites_dumped(dir: str) needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
@@ -20,7 +21,7 @@ priv fn dumped(dir: str, w: sites.Web, s: sites.Site, text: str) -> str needs { 
         if l.next is .Some(_) { out.push(listed("search 2", try s.search(w, text, l.next))) }
     }
     for c in s.catalogs() {
-        let name = match c { .Popular => "Popular", .Latest => "Latest", .Library => "Library", .Ongoing => "Ongoing" }
+        let name = match c { .Popular => "Popular", .Latest => "Latest", .Library => "Library", .Ongoing => "Ongoing", .Category(_) => "Category" }
         let own: Result<sites.Listing, sites.Missed> = try s.catalog(w, c, .None)
         out.push(listed(name, own))
         if own is .Ok(l) {
@@ -93,4 +94,32 @@ fn kindle_told() needs { native.C, std.sys.Clock, std.sys.Stdio } {
         } catch { sites.Missed { message } => std.sys.Stdio.eprintln(message) }
     }
     w.close()
+}
+
+/// What a Suwayomi server tells, and how many pages of the chapter it's given it has before and after.
+fn home_told(home: sites.Home, title: str, cbz: str) needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let w = sites.Web.open([])
+    defer w.close()
+    w.settle(home)
+    try {
+        for (id, name) in w.categories()? { std.sys.Stdio.eprintln("$id $name: ${std.text.join([s.title.clone() for s in sites.Site.Suwayomi.catalog(w, .Category(id), .None)?.series], ", ")}") }
+        for given in [false, true] {
+            for s in sites.Site.Suwayomi.search(w, title, .None)?.series {
+                let own = (w.site(s.url) ?? .Suwayomi).series(w, s.url)?
+                std.sys.Stdio.eprintln("${s.url} ${own.title}, a cover of ${if own.cover is .Some(at) { sites.Site.Suwayomi.cover(w, at)?.len() } else { 0 }} bytes")
+                for c in own.chapters {
+                    let chapter = sites.Site.Suwayomi.chapter(w, c.url)?
+                    let pages = chapter.pages(w)?
+                    std.sys.Stdio.eprintln("  ${c.title}: ${c.url}, ${if chapter.way is .Some(way) { std.json.encode(way) } else { "either way" }}, ${pages.len()} pages, ${std.text.join(["${w.page(p)?.len()}" for p in pages], " ")} bytes")
+                }
+            }
+            if given || cbz == "" { return }
+            let first = sites.Site.Suwayomi.search(w, title, .None)?.series[0].url.clone()
+            let chapter = sites.Site.Suwayomi.chapter(w, sites.Site.Suwayomi.series(w, first)?.chapters[0].url)?
+            if chapter.origin is .Some(origin) { w.publish(origin, "RU", std.sys.Fs.read(cbz)?)? }
+        }
+    } catch {
+        sites.Missed { message } => std.sys.Stdio.eprintln(message)
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("$cbz: $kind")
+    }
 }

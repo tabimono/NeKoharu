@@ -31,6 +31,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) needs { native.C } {
             if s.picking is .Some(p) { s.picker(mut v, p) }
         }
         if s.replacing is .Some(folder) { s.ask(mut v, s.words.t("export.replaceTitle"), s.words.with("export.replaceDescription", "folder", folder), s.words.t("export.replace"), false, .Send(.Replace(false)), .Send(.Replace(true))) }
+        if s.approving is .Some(n) { s.ask(mut v, s.words.t("export.untranslatedTitle"), s.words.with("export.untranslatedDescription", "count", "$n"), s.words.t("export.approveAnyway"), false, .Send(.Approved(false)), .Send(.Approved(true))) }
         if s.browse.removing is .Some(own) { s.ask(mut v, s.words.t("gallery.removeTitle"), s.words.with("gallery.removeDescription", "title", own.title), s.words.t("gallery.removeAction"), true, .Gallery(.Drop(.None)), .Gallery(.Dropped)) }
         if s.doomed is .Some(name) { s.ask(mut v, s.words.t("start.deleteTitle"), s.words.with("start.deleteDescription", "name", name), s.words.t("start.deleteAction"), true, .Doom(.None), .Delete) }
         if !s.maximized { edges(mut v) }
@@ -230,6 +231,8 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, 
                 state.saved = state.pipeline.clone()
                 state.servers = file.section<Map<str, accounts.Endpoint>>(accounts.SECTION, Map.new()) { _ => true }
                 state.served = state.servers.clone()
+                state.home = file.section<Server>("suwayomi", Server {}) { x => x.url == "" || sites.home(x.url) == .Some(x.url.clone()) }
+                state.homed = state.home.clone()
                 state.styles = file.section<page.RendererConfig>(page.RENDERER, page.RendererConfig {}) { _ => true }
                 state.styled = state.styles.clone()
                 state.speaks = file.section<AgentConfig>("agent", AgentConfig {}) { _ => true }
@@ -245,6 +248,7 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, 
         let desk = agent.Desk.new()
         let talker = Talker.new()
         let gallery = work.Gallery.new(home, state.chosen.signed)
+        gallery.settle(state.home.url, state.home.user)
         let pet = work.Pets.new()
         let door = Doorstep { files: std.sync.Channel.unbounded<Vec<str>>() }
         state.tells.push(.Keep(state.pet.clone()))

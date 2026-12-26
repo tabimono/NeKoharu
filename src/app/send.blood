@@ -8,8 +8,8 @@ fn Outward.name(o: Outward) -> str { match o { .Png => "PNG", .Jpeg => "JPEG", .
 priv fn Outward.coding(o: Outward) -> Option<native.Coding> { match o { .Png => .Some(.Png), .Jpeg => .Some(.Jpeg), .Webp => .Some(.Webp), .Avif => .Some(.Avif), .Jxl => .Some(.Jxl), _ => .None } }
 
 /// Which pages an export is of, every one without `pages`, and as what; `selected` says whose menu it came from.
-/// An agent `asked` for it, or the menu did.
-struct Sending { selected: bool, pages: Option<Vec<scene.Id>>, format: exports.Format, asked: bool = false }
+/// An agent `asked` for it, or the menu did. An approved chapter goes to its `origin`, not to a file the user picks.
+struct Sending { selected: bool, pages: Option<Vec<scene.Id>>, format: exports.Format, asked: bool = false, origin: Option<sites.Origin> = .None }
 
 enum SendMsg {
     /// A format is picked in a menu, the chosen pages' or that of all.
@@ -20,6 +20,9 @@ enum SendMsg {
     Go(bool)
     /// Whether to replace the files the picked folder has.
     Replace(bool)
+    /// The chapter's translation is done, and whether to send it with pages that have none.
+    Approve
+    Approved(bool)
 }
 
 fn State.on_send(mut s: State, lanes: work.Lanes, move msg: SendMsg) needs { native.C, std.sys.Clock, std.sys.Random } fails { scene.Error } {
@@ -43,7 +46,32 @@ fn State.on_send(mut s: State, lanes: work.Lanes, move msg: SendMsg) needs { nat
             let to = std.mem.replace(mut s.replacing, .None)
             if on && to is .Some(folder) { s.written_to(lanes, folder)? } else { s.sending = .None }
         }
+        .Approve => {
+            if s.open.len() == 0 || s.sending is .Some(_) { return }
+            s.finish()?
+            let bare: u64 = 0
+            for id in s.open[0].session.project.order { if s.open[0].session.project.page(id) is .Some(on) {
+                let (done, all) = translated(on.layers)
+                if done < all || all == 0 { bare += 1 }
+            } }
+            if bare > 0 { s.approving = .Some(bare) } else { s.approve(lanes)? }
+        }
+        .Approved(on) => {
+            s.approving = .None
+            if on { s.approve(lanes)? }
+        }
     }
+}
+
+/// Where the open project's translation can go back to.
+fn State.origin(s: State) -> Option<sites.Origin> { if s.home.url != "" && s.chosen.readings.get_cloned(s.open[0].name) is .Some(own) { own.origin.clone() } else { .None } }
+/// The file an approved chapter is in on its way.
+fn State.outbox(s: State) -> str { "${s.store}/approved.cbz" }
+priv fn State.approve(mut s: State, lanes: work.Lanes) needs { native.C, std.sys.Clock, std.sys.Random } fails { scene.Error } {
+    if s.open.len() == 0 || s.sending is .Some(_) { return }
+    s.failure = ""
+    s.sending = .Some(Sending { selected: false, pages: .None, format: .Cbz(exports.Picture { coding: .Jpeg, quality: 90 }), origin: s.origin() })
+    s.written_to(lanes, s.outbox())?
 }
 
 /// Has the user pick where the pages go.

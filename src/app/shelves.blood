@@ -153,7 +153,7 @@ priv fn State.full_list(s: State, mut v: ui.View<Msg>, site: sites.Site, catalog
     v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets { left: GUTTER, right: GUTTER, top: 16.0, bottom: 8.0 } }) { mut v =>
         s.back(mut v)
         v.text("title", site.name(), ink(mut v, t.fg, semibold(13.0)))
-        v.text_box("detail", if catalog is .Some(c) { s.words.t("gallery.${c.name()}") } else { b.query.clone() }, .Fill, .Fixed { pt: 13.0 }, ink(mut v, t.muted, font(10.0)))
+        v.text_box("detail", if catalog is .Some(c) { s.catalog_name(c) } else { b.query.clone() }, .Fill, .Fixed { pt: 13.0 }, ink(mut v, t.muted, font(10.0)))
     }
     v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 16.0, pad: ui.Insets { left: GUTTER, right: GUTTER, bottom: 16.0 } }) { mut v =>
         let width = grid_of(start_width(v.vp())).1
@@ -205,9 +205,39 @@ priv fn State.series_view(s: State, mut v: ui.View<Msg>, url: str, own: sites.Se
     }
 }
 
+/// The settings of the user's own server: its address, and who they are to it once it asks.
+fn State.own_server(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let reached: view Reached = s.browse.reached
+    s.section(mut v, "settings.gallery.server.title", "settings.gallery.server.description") { mut v =>
+        s.setting(mut v, "settings.gallery.server.address", "settings.gallery.server.addressDescription", true, true) { mut v =>
+            v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                s.server_field(mut v, .Server, "http://192.168.0.2:4567", s.home.url)
+                v.row("reached", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                    match reached {
+                        .Never => {}
+                        .Asked => icon(mut v, "busy", .LoaderCircle, 14.0, t.muted)
+                        .Here => {
+                            icon(mut v, "icon", .CircleCheck, 14.0, t.primary)
+                            v.text("text", s.words.t("settings.gallery.server.connected"), ink(mut v, t.muted, font(10.0)))
+                        }
+                        .Locked => v.text_box("text", s.words.t("settings.gallery.server.locked"), .Fill, .Hug, ink(mut v, t.danger, font(10.0)))
+                        .Not(why) => v.text_box("text", why, .Fill, .Hug, ink(mut v, t.danger, font(10.0)))
+                    }
+                }
+            }
+        }
+        if reached is .Locked || s.home.user != "" {
+            s.setting(mut v, "settings.gallery.server.user", "", false, false) { mut v => s.server_field(mut v, .User, "", s.home.user) }
+            s.setting(mut v, "settings.gallery.server.password", "", false, false) { mut v => s.server_field(mut v, .Password, if reached is .Here { "••••••" } else { "" }, "") }
+        }
+    }
+}
+
 /// The settings' page of the sites' accounts.
 fn State.site_accounts(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
+    s.own_server(mut v)
     s.section(mut v, "settings.gallery.accounts", "") { mut v =>
         for i in 0..sites.SITES.len() {
             let site = sites.SITES[i]

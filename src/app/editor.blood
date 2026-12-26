@@ -70,13 +70,17 @@ fn editor(s: State, mut v: ui.View<Msg>) needs { native.C } {
 fn State.title_bar(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
     v.stack("bar", ui.Box { w: .Fill, h: .Fixed { pt: s.room.top }, style: v.style(ui.Style { bg: .Some(t.title) }) }) { mut v =>
-        v.row("name", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+        // The button that sends a chapter leaves the name less room than its middle place needs.
+        let approves = s.settings_at is .None && s.open.len() > 0 && s.origin() is .Some(_)
+        let (from, to): (f32, f32) = if approves { (LOGO + s.wide(mut v, ["menu.file", "menu.edit", "menu.view", "menu.help"], 11.0, 12.0) + 8.0, 8.0 + 3.0 * WINDOW_BUTTON + s.wide(mut v, ["reader.read", "reader.edit", "export.approve"], 10.0, 34.0) + 24.0) } else { (0.0, 0.0) }
+        v.row("name", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0, pad: ui.Insets { left: from, right: to } }) { mut v =>
             if s.open.len() == 0 { return v.text("project", "Tsurugi", ink(mut v, t.muted, font(11.0))) }
             let o: view Project = s.open[0]
+            let page = if s.settings_at is .None && o.page is .Some(id) { "/ ${s.words.with("navigator.pageNumber", "number", "${number(o.session.project, id)}")}" } else { "" }
+            let (room, name) = (v.vp().w - from - to, v.measure_text(o.name, medium(11.0)))
+            if approves && name > room { return v.text_box("project", o.name, .Fill, .Fixed { pt: 14.0 }, ink(mut v, t.fg, medium(11.0))) }
             v.text("project", o.name, ink(mut v, t.fg, medium(11.0)))
-            if s.settings_at is .None && o.page is .Some(id) {
-                v.text("page", "/ ${s.words.with("navigator.pageNumber", "number", "${number(o.session.project, id)}")}", ink(mut v, t.muted, font(11.0)))
-            }
+            if page != "" && !(approves && name + 6.0 + v.measure_text(page, font(11.0)) > room) { v.text("page", page, ink(mut v, t.muted, font(11.0))) }
         }
         v.row("menus", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
             v.col("logo", ui.Box { w: .Fixed { pt: LOGO }, h: .Fill, align: .Center, justify: .Center }) { mut v => s.logo(mut v, 16.0) }
@@ -88,7 +92,16 @@ fn State.title_bar(s: State, mut v: ui.View<Msg>) {
         }
         v.row("window", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => s.window_buttons(mut v) }
         if s.settings_at is .None && s.open.len() > 0 {
-            v.row("modes", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { right: 8.0 + 3.0 * WINDOW_BUTTON } }) { mut v =>
+            v.row("modes", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, gap: 8.0, pad: ui.Insets { right: 8.0 + 3.0 * WINDOW_BUTTON } }) { mut v =>
+                if approves {
+                    let still = s.sending is .Some(_) || s.open[0].session.project.order.len() == 0 || s.browse.loading is .Some(_)
+                    v.row("approve", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { border_w: 1.0, border: .Some(t.primary), hover_bg: if still { .None } else { .Some(t.hover()) }, opacity: if still { 0.5 } else { 1.0 } }) }) { mut v =>
+                        if !still { v.on_click(.Send(.Approve)) }
+                        v.describe(if still { ui.DISABLED } else { 0 }, s.words.t("export.approve"))
+                        icon(mut v, "icon", .Check, 12.0, t.fg)
+                        v.text("label", s.words.t("export.approve"), ink(mut v, t.fg, medium(10.0)))
+                    }
+                }
                 v.row("mode", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(t.canvas), border_w: 1.0, border: .Some(t.input) }) }) { mut v =>
                     for (key, i, read) in [("reader.read", Icon.BookOpen, true), ("reader.edit", Icon.PenLine, false)] {
                         let picked = read == s.reading.on
@@ -107,6 +120,13 @@ fn State.title_bar(s: State, mut v: ui.View<Msg>) {
         v.col("line", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => rule(mut v, t, "rule", false) }
     }
     v.on_input { move e => if e.kind is .Down { button: .Left, clicks, .. } { .Send(.Framing(if clicks == 2 { .Maximize } else { .Move })) } else { .Pass } }
+}
+
+/// How wide these labels are together, each with this much around it.
+priv fn State.wide(s: State, mut v: ui.View<Msg>, keys: Vec<str>, size: f32, around: f32) -> f32 {
+    let all: f32 = 0.0
+    for key in keys { all += v.measure_text(s.words.t(key), medium(size)) + around }
+    all
 }
 
 const MENUS: [(Menu, str); 4] = [(.File, "menu.file"), (.Edit, "menu.edit"), (.View, "menu.view"), (.Help, "menu.help")]
@@ -328,7 +348,7 @@ fn entry(mut v: ui.View<Msg>, t: Theme, key: str, label: str, color: ui.Color, m
 }
 
 /// How many of the blocks in `layers` have a translation, and how many there are.
-priv fn translated(layers: Vec<scene.Layer>) -> (u64, u64) {
+fn translated(layers: Vec<scene.Layer>) -> (u64, u64) {
     let (done, all): (u64, u64) = (0, 0)
     for layer in layers {
         if layer.content is .Block(b) {

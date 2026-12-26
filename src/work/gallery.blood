@@ -13,6 +13,10 @@ pub enum Want {
     Read { url: str, library: str }
     SignIn(sites.Site)
     SignOut(sites.Site)
+    /// The categories of the user's own server, with a password for it when they typed one.
+    Home(Option<str>)
+    /// Gives a translated chapter, a CBZ, to it.
+    Publish { file: str, origin: sites.Origin, tag: str }
 }
 /// What it tells the window.
 pub enum Shown {
@@ -29,10 +33,13 @@ pub enum Shown {
     Loading { turn: u64, loaded: u64, total: u64, reason: str }
     /// The sign-in's window is closed, or the site is signed out of.
     Signed { site: sites.Site, reason: str }
+    /// None of a server that can't be read, and why.
+    Home { url: str, categories: Option<Vec<(u32, str)>>, reason: str }
+    Published(str)
 }
 /// A chapter to read: its project's name, how its pages turn, and the pages, none when the project is there already. Once a
 /// chapter has one, its pages belong to the user.
-pub struct Reading { pub name: str, pub way: Option<sites.Way>, pub first: Option<sites.Side>, pub sheets: Option<Vec<sites.Sheet>> }
+pub struct Reading { pub name: str, pub way: Option<sites.Way>, pub first: Option<sites.Side>, pub sheets: Option<Vec<sites.Sheet>>, pub origin: Option<sites.Origin> }
 
 pub const COVER_W: u64 = 240
 pub const COVER_H: u64 = 320
@@ -63,23 +70,26 @@ pub struct Gallery {
     priv jars: std.sync.Atomic<u64>
     /// Whether the user ever signed in to a site here, so others never wait on the credential store.
     priv signed: std.sync.Atomic<bool>
+    /// The user's own server, whose password is read once it's needed.
+    priv home: std.sync.Mutex<Home>
     /// How many sign-ins' windows are open, which close with ours.
     pub signing: std.sync.Atomic<u32>
     priv around: Around
 }
+priv struct Home { own: sites.Home, known: bool = false }
 /// `folder` is the settings'.
 pub fn Gallery.new(folder: str, signed: bool) -> Gallery needs { std.sys.Env } {
     Gallery {
         vault: secrets.Vault { folder: folder.clone() }, asks: std.sync.Channel.unbounded<Want>(), opens: std.sync.Channel.unbounded<Want>(), signs: std.sync.Channel.unbounded<Want>()
         fetches: std.sync.Channel.unbounded<Fetch>(), loads: std.sync.Channel.unbounded<Load>(), came: std.sync.Channel.unbounded<(u64, u64, Result<Vec<u8>, str>)>(), news: std.sync.Channel.unbounded<Shown>()
-        turn: std.sync.Atomic.new<u64>(0), jar: std.sync.Mutex.new<Option<Vec<sites.Cookie>>>(.None), jars: std.sync.Atomic.new<u64>(1), signed: std.sync.Atomic.new<bool>(signed), signing: std.sync.Atomic.new<u32>(0), around: Around.here()
+        turn: std.sync.Atomic.new<u64>(0), jar: std.sync.Mutex.new<Option<Vec<sites.Cookie>>>(.None), jars: std.sync.Atomic.new<u64>(1), signed: std.sync.Atomic.new<bool>(signed), signing: std.sync.Atomic.new<u32>(0), home: std.sync.Mutex.new<Home>(Home { own: sites.Home {} }), around: Around.here()
     }
 }
 pub fn Gallery.want(g: Gallery, move w: Want) {
     let to: view std.sync.Channel<Want> = match w {
-        .List { .. } | .Account(_) => g.asks
+        .List { .. } | .Account(_) | .Home(_) => g.asks
         .Series(_) | .Read { .. } => g.opens
-        .SignIn(_) | .SignOut(_) => g.signs
+        .SignIn(_) | .SignOut(_) | .Publish { .. } => g.signs
         .Cover { series, url } => {
             let _ = g.fetches.send(.Cover { series: series.clone(), url: url.clone() })
             return
@@ -109,7 +119,8 @@ pub fn Gallery.close(g: Gallery) {
     g.came.close()
 }
 pub fn Gallery.release(move g: Gallery) {
-    let Gallery { asks, opens, signs, fetches, loads, came, news, jar, .. } = move g
+    let Gallery { asks, opens, signs, fetches, loads, came, news, jar, home, .. } = move g
+    let _ = std.sync.Mutex.into_inner(move home)
     let _ = std.sync.Mutex.into_inner(move jar)
     std.sync.Channel.release<Want>(move asks)
     std.sync.Channel.release<Want>(move opens)
@@ -142,6 +153,22 @@ fn Gallery.keep(g: Gallery, jar: Vec<sites.Cookie>) needs { native.C, std.sys.Fs
     let _ = g.jars.fetch_add(1, .SeqCst)
 }
 
+/// The user's own server from now on, without a password read for it yet.
+pub fn Gallery.settle(g: Gallery, url: str, user: str) {
+    g.home.with { mut h => h = Home { own: sites.Home { url: url.clone(), user: user.clone() } } }
+    let _ = g.jars.fetch_add(1, .SeqCst)
+}
+/// It with its password, which only a server that asks for one has.
+priv fn Gallery.house(g: Gallery) -> sites.Home needs { native.C, std.sys.Fs, std.sys.Random } fails { secrets.Refused } {
+    let own = g.home.with { mut h => h.clone() }
+    if own.own.user == "" || own.known { return own.own }
+    own.own.password = g.vault.get(password_of(own.own.url))? ?? ""
+    g.home.with { mut h => if h.own.url == own.own.url && h.own.user == own.own.user { h = Home { own: own.own.clone(), known: true } } }
+    own.own
+}
+/// What the vault calls the password of the server at `url`, which no other gets.
+priv fn password_of(url: str) -> str { "suwayomi $url" }
+
 /// Does what `hand` does until the gallery closes, and wakes the window for what it tells.
 pub fn Gallery.run(g: Gallery, hand: Hand, wake: () -> ()) needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
     if hand is .Places { return g.place(wake) }
@@ -155,9 +182,14 @@ pub fn Gallery.run(g: Gallery, hand: Hand, wake: () -> ()) needs { native.C, std
         if jars != carried {
             w.carry(g.cookies())
             carried = jars
+            // Without its password it's asked for again before the next request.
+            w.settle(g.house() catch { _ => {
+                carried = 0
+                g.home.with { mut h => h.own.clone() }
+            } })
         }
         if move want is .Some(own) {
-            let news = g.answer(w, own)
+            let news = g.answer(mut w, own)
             let _ = g.news.send(move news)
             wake()
         }
@@ -184,7 +216,7 @@ pub fn Gallery.run(g: Gallery, hand: Hand, wake: () -> ()) needs { native.C, std
 
 /// A cover's middle, as high to its width as the gallery shows it.
 priv fn covered(w: sites.Web, series: str, url: str) -> Vec<u8> needs { native.C, std.sys.Clock } fails { sites.Missed, scene.Error } {
-    let site = sites.of(series) ?? fail nobody(series)
+    let site = w.site(series) ?? fail nobody(series)
     let (width, height, data) = page.decoded(site.cover(w, url)?)?
     let (wide, high) = (width.to_u64(), height.to_u64())
     let (cw, ch) = if wide * COVER_H > high * COVER_W { (std.num.max(high * COVER_W / COVER_H, 1), high) } else { (wide, std.num.max(wide * COVER_H / COVER_W, 1)) }
@@ -196,14 +228,14 @@ priv fn covered(w: sites.Web, series: str, url: str) -> Vec<u8> needs { native.C
 priv fn nobody(url: str) -> sites.Missed { sites.Missed { message: "no extension reads ${host(url)}" } }
 priv fn host(url: str) -> str { if (try std.url.parse(url)) is .Ok(u) { u.host.clone() } else { "" } }
 
-priv fn Gallery.answer(g: Gallery, w: sites.Web, want: Want) -> Shown needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+priv fn Gallery.answer(g: Gallery, mut w: sites.Web, want: Want) -> Shown needs { native.C, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
     match want {
         .List { key, site, catalog, query, next } => {
             let page: Option<sites.Listing> = try { if catalog is .Some(c) { site.catalog(w, c, next)? } else { site.search(w, query, next)? } }.ok()
             .Listed { key: key.clone(), first: next is .None, page }
         }
         .Account(site) => try { .Account { site, who: site.account(w)?, reason: "" } } catch { sites.Missed { message } => .Account { site, who: .None, reason: message.clone() } }
-        .Series(url) => try { .Opened { url: url.clone(), series: .Some((sites.of(url) ?? fail nobody(url)).series(w, url)?), reason: "" } } catch { sites.Missed { message } => .Opened { url: url.clone(), series: .None, reason: message.clone() } }
+        .Series(url) => try { .Opened { url: url.clone(), series: .Some((w.site(url) ?? fail nobody(url)).series(w, url)?), reason: "" } } catch { sites.Missed { message } => .Opened { url: url.clone(), series: .None, reason: message.clone() } }
         .Read { url, library } => try { .Read { reading: .Some(read(w, url, library)?), reason: "" } } catch { sites.Missed { message } => .Read { reading: .None, reason: message.clone() } }
         .SignIn(site) => .Signed { site, reason: g.signs_in(site) }
         .SignOut(site) => try {
@@ -213,6 +245,28 @@ priv fn Gallery.answer(g: Gallery, w: sites.Web, want: Want) -> Shown needs { na
             }
             .Signed { site, reason: "" }
         } catch { secrets.Refused { message } => .Signed { site, reason: message.clone() } }
+        .Home(password) => try {
+            if password is .Some(own) {
+                g.vault.set(password_of(g.home.with { mut h => h.own.url.clone() }), own)?
+                g.home.with { mut h => h.known = false }
+                let _ = g.jars.fetch_add(1, .SeqCst)
+            }
+            w.settle(g.house()?)
+            .Home { url: w.house(), categories: .Some(w.categories()?), reason: "" }
+        } catch {
+            sites.Missed { message } => .Home { url: w.house(), categories: .None, reason: message.clone() }
+            secrets.Refused { message } => .Home { url: w.house(), categories: .None, reason: message.clone() }
+        }
+        .Publish { file, origin, tag } => {
+            defer { let _ = try std.sys.Fs.remove(file) }
+            try {
+                w.publish(origin, tag, std.sys.Fs.read(file)?)?
+                .Published("")
+            } catch {
+                sites.Missed { message } => .Published(message.clone())
+                std.sys.IoError { kind, .. } => .Published("$file: $kind")
+            }
+        }
         .Cover { url, .. } => .Cover { url: url.clone(), pixels: .None }
     }
 }
@@ -233,11 +287,11 @@ priv fn Gallery.signs_in(g: Gallery, site: sites.Site) -> str needs { native.C, 
     }
 }
 priv fn read(w: sites.Web, url: str, library: str) -> Reading needs { native.C, std.sys.Fs, std.sys.Clock } fails { sites.Missed } {
-    let site = sites.of(url) ?? fail nobody(url)
+    let site = w.site(url) ?? fail nobody(url)
     let chapter = site.chapter(w, url)?
     let name = project_name(chapter.series, chapter.title, host(url))
     let held = std.sys.Fs.exists("$library/$name.khr") ?? true
-    Reading { name, way: chapter.way, first: chapter.first, sheets: if held { .None } else { .Some(chapter.pages(w)?) } }
+    Reading { name, way: chapter.way, first: chapter.first, sheets: if held { .None } else { .Some(chapter.pages(w)?) }, origin: chapter.origin.clone() }
 }
 
 /// The most bytes of a series and title a project's name keeps, so its path stays under Windows' 260 characters.
@@ -246,33 +300,10 @@ priv const TITLE: u64 = 150
 /// The project "‹series› ‹title› – ‹site›", made a file name on every system. The series is cut before the title, which tells
 /// its chapters apart.
 fn project_name(series: Option<str>, title: str, site: str) -> str {
-    let own = cut(title, TITLE)
-    let whole = sites.bare(if series is .Some(s) { "${cut(s, TITLE - own.len())} $own" } else { own })
-    file_name(if whole == "" { site.clone() } else { "$whole – $site" })
+    let own = sites.cut(title, TITLE)
+    let whole = sites.bare(if series is .Some(s) { "${sites.cut(s, TITLE - own.len())} $own" } else { own })
+    sites.file_name(if whole == "" { site.clone() } else { "$whole – $site" })
 }
-/// As much of `text` as fits `most` bytes in whole characters.
-priv fn cut(text: str, most: u64) -> str {
-    if text.len() <= most { return text.clone() }
-    let end = most
-    while !text.is_char_boundary(end) { end -= 1 }
-    text[..end].clone()
-}
-/// As https://docs.rs/sanitize-filename/0.6.0 makes a name for Windows.
-priv fn file_name(text: str) -> str {
-    let out = ""
-    // `"*/:<>?\|`
-    let refused: Vec<u32> = [0x22, 0x2a, 0x2f, 0x3a, 0x3c, 0x3e, 0x3f, 0x5c, 0x7c]
-    for c in text.chars() {
-        let code: u32 = c
-        if code >= 0x20 && !(code >= 0x80 && code < 0xa0) && !refused.contains(code) { out.push_char(c) }
-    }
-    if out.trim_matches(".") == "" { return "" }
-    let stem = out.split(".")[0].lower()
-    if stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" || stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem.byte(3) >= '0' && stem.byte(3) <= '9' { return "" }
-    while out.ends_with(".") || out.ends_with(" ") { out = out[..out.len() - 1].clone() }
-    cut(out, 255)
-}
-
 /// Gives a load's pages to the window in reading order, a few images asked for ahead.
 priv fn Gallery.place(g: Gallery, wake: () -> ()) needs { native.C } {
     loop {

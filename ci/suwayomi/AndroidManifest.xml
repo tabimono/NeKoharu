@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- `versionCode` is INBOX of src/sites/suwayomi.blood, and the last part of `versionName`; before it is the version of Tachiyomi's extension library. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.tabimono.tsurugi" android:versionCode="1" android:versionName="1.6.1">
+  <uses-feature android:name="tachiyomi.extension"/>
+  <application android:label="Tachiyomi: Tsurugi">
+    <meta-data android:name="tachiyomi.extension.class" android:value=".Inbox"/>
+  </application>
+</manifest>

@@ -70,7 +70,8 @@ fn Web.pixiv_chapter(w: Web, url: str) -> Chapter needs { native.C, std.sys.Cloc
     if !path.starts_with("/viewer/stories/") { fail missed("$url isn't an episode") }
     // The public viewer has the salt. The browser's cookies here can lead back to the same address; the request for the
     // episode below still carries them, for what the account may read.
-    let plain = Web { net: w.net, jar: [] }
+    let plain = Web.open([])
+    defer plain.close()
     let own = native.Html.open(plain.text(url)?)
     defer own.close()
     let .Some(script) = own.first("script#__NEXT_DATA__") else { fail missed("the episode's page has no data") }

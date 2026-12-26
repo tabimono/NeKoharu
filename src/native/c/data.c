@@ -220,6 +220,10 @@ static const uint8_t locale_zh_TW[] = {
 #embed "../../../assets/locales/zh-TW.json"
 };
 
+static const uint8_t suwayomi[] = {
+#embed "../../../assets/suwayomi.jar"
+};
+
 #define ENTRY(name, data) {name, data, sizeof data}
 static const struct { const char *name; const uint8_t *data; size_t len; } files[] = {
   ENTRY("hyphens/af", hyphens_af),
@@ -274,6 +278,7 @@ static const struct { const char *name; const uint8_t *data; size_t len; } files
   ENTRY("hosted/models", hosted_models),
   ENTRY("locales/ar", locale_ar),
   ENTRY("icon", icon),
+  ENTRY("suwayomi", suwayomi),
   ENTRY("fonts/IBMPlexMono-Regular", font_plain),
   ENTRY("fonts/IBMPlexMono-Medium", font_medium),
   ENTRY("fonts/IBMPlexMono-SemiBold", font_semibold),

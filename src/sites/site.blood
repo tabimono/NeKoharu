@@ -1,12 +1,14 @@
 /// The sites, in the order the gallery lists them, and what each answers.
 namespace sites
 
-@derive(Copy, Eq, std.Hash) pub enum Site { Kindle, PixivComic, ComicWalker, ShonenJumpPlus, TonariNoYoungJump, ComicDays, SundayWebry, ComicAction, ZenonPlus, Magcomi, KurageBunch, ComicGardo, ComicEarthStar, ComicTrail, Webtoons, NaverWebtoon }
+@derive(Copy, Eq, std.Hash) pub enum Site { Suwayomi, Kindle, PixivComic, ComicWalker, ShonenJumpPlus, TonariNoYoungJump, ComicDays, SundayWebry, ComicAction, ZenonPlus, Magcomi, KurageBunch, ComicGardo, ComicEarthStar, ComicTrail, Webtoons, NaverWebtoon }
+/// Every one but the user's own server, which is only there once they give its address.
 pub const SITES: [Site; 16] = [Site.Kindle, Site.PixivComic, Site.ComicWalker, Site.ShonenJumpPlus, Site.TonariNoYoungJump, Site.ComicDays, Site.SundayWebry, Site.ComicAction, Site.ZenonPlus, Site.Magcomi, Site.KurageBunch, Site.ComicGardo, Site.ComicEarthStar, Site.ComicTrail, Site.Webtoons, Site.NaverWebtoon]
 
 /// A list a site has besides its search: its library is the books of the signed-in account, and ongoing the series still running.
-@derive(Copy, Eq, std.Hash) pub enum Catalog { Popular, Latest, Library, Ongoing }
-pub fn Catalog.name(c: Catalog) -> str { match c { .Popular => "popular", .Latest => "latest", .Library => "library", .Ongoing => "ongoing" } }
+/// A Suwayomi server has categories, by their numbers, which the user names.
+@derive(Copy, Eq, std.Hash) pub enum Catalog { Popular, Latest, Library, Ongoing, Category(u32) }
+pub fn Catalog.name(c: Catalog) -> str { match c { .Popular => "popular", .Latest => "latest", .Library => "library", .Ongoing => "ongoing", .Category(id) => "category-$id" } }
 
 /// A series as a list shows it.
 @derive(Eq, std.Json) pub struct SeriesLink { pub title: str, pub url: str, pub cover: Option<str> = .None }
@@ -33,13 +35,17 @@ pub struct Chapter {
     sheets: Vec<Sheet> = []
     /// The Kindle book whose pages only a new project needs, as the site renders them for it.
     book: Option<Book> = .None
+    /// The same of a Suwayomi server's chapter, by its number there, and where a translation of it goes back to.
+    held: Option<u32> = .None
+    pub origin: Option<Origin> = .None
 }
 /// A page's image, and how its site hides it.
 @derive(Eq) pub struct Sheet { url: str, veil: Veil = .None }
-@derive(Eq) enum Veil { None, From(str), Baku, Grid { key: str, size: Option<u32> }, Xor(str), Signed(Option<Token>) }
+@derive(Eq) enum Veil { None, Home, From(str), Baku, Grid { key: str, size: Option<u32> }, Xor(str), Signed(Option<Token>) }
 
 pub fn Site.id(s: Site) -> str {
     match s {
+        .Suwayomi => "suwayomi",
         .Kindle => "kindle",
         .PixivComic => "pixiv-comic",
         .ComicWalker => "comic-walker",
@@ -50,6 +56,7 @@ pub fn Site.id(s: Site) -> str {
 }
 pub fn Site.name(s: Site) -> str {
     match s {
+        .Suwayomi => "Suwayomi",
         .Kindle => "Kindle JP",
         .PixivComic => "pixiv Comic",
         .ComicWalker => "カドコミ",
@@ -60,6 +67,7 @@ pub fn Site.name(s: Site) -> str {
 }
 pub fn Site.catalogs(s: Site) -> Vec<Catalog> {
     match s {
+        .Suwayomi => [],
         .Kindle => [.Library],
         .PixivComic | .ComicWalker => [.Popular, .Latest],
         .ShonenJumpPlus => [.Latest, .Ongoing],
@@ -74,12 +82,13 @@ pub fn Site.sign_in(s: Site) -> Option<str> {
         .PixivComic => .Some("https://accounts.pixiv.net/login?source=comic&return_to=https%3A%2F%2Fcomic.pixiv.net%2F"),
         .ComicWalker => .Some("https://comic-walker.com/auth/signin?callbackUrl=https%3A%2F%2Fcomic-walker.com%2F"),
         .NaverWebtoon => .Some("https://nid.naver.com/nidlogin.login?url=https%3A%2F%2Fcomic.naver.com%2Findex"),
-        .TonariNoYoungJump | .SundayWebry | .ComicTrail | .Webtoons => .None,
+        .Suwayomi | .TonariNoYoungJump | .SundayWebry | .ComicTrail | .Webtoons => .None,
         _ => .Some(s.giga().site.clone()),
     }
 }
 priv fn Site.reads(s: Site, u: std.url.Url) -> bool {
     u.scheme == "https" && match s {
+        .Suwayomi => false,
         .Kindle => u.host == "read.amazon.co.jp",
         .PixivComic => u.host == "comic.pixiv.net",
         .ComicWalker => u.host == "comic-walker.com",
@@ -95,9 +104,13 @@ pub fn of(url: str) -> Option<Site> {
     .None
 }
 
+/// The same, or the user's own server.
+pub fn Web.site(w: Web, url: str) -> Option<Site> { if w.home.url != "" && url.starts_with("${w.home.url}/") { .Some(.Suwayomi) } else { of(url) } }
+
 /// The page of its search for `text` that `next` starts, the first when it's none.
 pub fn Site.search(s: Site, w: Web, text: str, next: Option<str>) -> Listing needs { native.C, std.sys.Clock } fails { Missed } {
     match s {
+        .Suwayomi => w.suwayomi_search(text, next)?
         .Kindle => w.kindle_search(text, next)?
         .PixivComic => w.pixiv_search(text, next)?
         .ComicWalker => w.walker_search(text, next)?
@@ -109,6 +122,7 @@ pub fn Site.search(s: Site, w: Web, text: str, next: Option<str>) -> Listing nee
 /// The page of one of its catalogs that `next` starts.
 pub fn Site.catalog(s: Site, w: Web, c: Catalog, next: Option<str>) -> Listing needs { native.C, std.sys.Clock } fails { Missed } {
     match s {
+        .Suwayomi => if c is .Category(id) { w.suwayomi_category(id, next)? } else { Listing { series: [], next: .None } }
         .Kindle => w.library("", next)?
         .PixivComic => if c == .Popular { w.pixiv_popular()? } else { w.pixiv_latest(next)? }
         .ComicWalker => if c == .Popular { w.walker_popular(next)? } else { w.walker_latest()? }
@@ -119,6 +133,7 @@ pub fn Site.catalog(s: Site, w: Web, c: Catalog, next: Option<str>) -> Listing n
 }
 pub fn Site.series(s: Site, w: Web, url: str) -> Series needs { native.C, std.sys.Clock } fails { Missed } {
     match s {
+        .Suwayomi => w.suwayomi_series(url)?
         .Kindle => w.kindle_series(url)?
         .PixivComic => w.pixiv_series(url)?
         .ComicWalker => w.walker_series(url)?
@@ -129,6 +144,7 @@ pub fn Site.series(s: Site, w: Web, url: str) -> Series needs { native.C, std.sy
 }
 pub fn Site.chapter(s: Site, w: Web, url: str) -> Chapter needs { native.C, std.sys.Clock } fails { Missed } {
     match s {
+        .Suwayomi => w.suwayomi_chapter(url)?
         .Kindle => w.kindle_chapter(url)?
         .PixivComic => w.pixiv_chapter(url)?
         .ComicWalker => w.walker_chapter(url)?
@@ -138,12 +154,13 @@ pub fn Site.chapter(s: Site, w: Web, url: str) -> Chapter needs { native.C, std.
     }
 }
 /// The pages a chapter has.
-pub fn Chapter.pages(c: Chapter, w: Web) -> Vec<Sheet> needs { native.C, std.sys.Clock } fails { Missed } { if c.book is .Some(b) { w.rendered(b)? } else { c.sheets.clone() } }
+pub fn Chapter.pages(c: Chapter, w: Web) -> Vec<Sheet> needs { native.C, std.sys.Clock } fails { Missed } { if c.book is .Some(b) { w.rendered(b)? } else if c.held is .Some(id) { w.suwayomi_pages(id)? } else { c.sheets.clone() } }
 
 /// A page's image.
 pub fn Web.page(w: Web, p: Sheet) -> Vec<u8> needs { native.C, std.sys.Clock } fails { Missed } {
     match p.veil {
         .None => w.got(p.url, [])?.body.clone()
+        .Home => w.brought(p.url)?
         .From(site) => w.image(p.url, site)?
         .Baku => solved(w.got(p.url, [])?.body)?
         .Grid { key, size } => w.pixiv_page(p.url, key, size)?
@@ -154,6 +171,7 @@ pub fn Web.page(w: Web, p: Sheet) -> Vec<u8> needs { native.C, std.sys.Clock } f
 /// A series' cover, from the address its site gave.
 pub fn Site.cover(s: Site, w: Web, url: str) -> Vec<u8> needs { native.C, std.sys.Clock } fails { Missed } {
     match s {
+        .Suwayomi => w.brought(url)?
         .Webtoons => w.image(url, WEBTOONS)?
         .NaverWebtoon => w.image(url, NAVER)?
         _ => w.got(url, [])?.body.clone()

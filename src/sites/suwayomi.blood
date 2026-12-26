@@ -1,0 +1,260 @@
+/// The user's own Suwayomi server: the categories of their library, its search, a series' chapters and pages, and a translated
+/// chapter's way back to it. Its API tells of files it has but takes none, so an extension of ours, `ci/suwayomi`, is put
+/// there to write them into the folder of the server's Local source.
+namespace sites
+
+/// Where the server is, without a slash at its end, and who the user is to it when it asks.
+@derive(Eq) pub struct Home { pub url: str = "", pub user: str = "", pub password: str = "" }
+/// What lets a request in.
+struct Pass { auth: str = "", cookies: Map<str, str> = Map.new() }
+/// What a server that asks who the user is answers a stranger.
+pub const LOCKED: str = "the server asks for a login"
+/// The series a project's chapter came from, by its address, and the chapter's name there.
+@derive(Eq, std.Json) pub struct Origin { pub series: str, pub chapter: str }
+
+/// The category translations go to.
+const TRANSLATED: str = "Translated"
+/// The extension's version, as its manifest has it.
+const INBOX: u32 = 1
+/// The most bytes of a file one request takes.
+const PIECE: u64 = 4_000_000
+const LISTED: u64 = 30
+/// The pages of the server's own site, whose address the user may have copied.
+const PAGES: str = "library manga browse sources extensions updates history downloads settings about login.html"
+
+/// The server's address in what the user typed; none when it isn't one.
+pub fn home(text: str) -> Option<str> {
+    let own = text.trim()
+    let whole = if own.contains("://") { own.clone() } else { "http://$own" }
+    let .Ok(u) = try std.url.parse(whole) else { return .None }
+    if own == "" || u.host == "" || (u.scheme != "http" && u.scheme != "https") { return .None }
+    let kept = [part.clone() for part in whole.split("?")[0].split("#")[0].split("/")]
+    for i in 3..kept.len() { if PAGES.split(" ").contains(kept[i]) {
+        kept.truncate(i)
+        break
+    } }
+    while kept.len() > 3 && kept[kept.len() - 1] == "" { let _ = kept.try_pop() }
+    .Some(std.text.join(kept, "/"))
+}
+
+/// What a request at home answers, and whether it's what a stranger gets.
+priv fn Web.sent(w: Web, post: bool, path: str, kind: str, body: [u8]) -> (Answer, bool) needs { native.C } fails { Missed } {
+    let headers: Vec<(str, str)> = if kind == "" { [] } else { [("Content-Type", kind.clone())] }
+    w.pass.with { mut p =>
+        if p.auth != "" { headers.push(("Authorization", p.auth.clone())) }
+        if p.cookies.len() > 0 { headers.push(("Cookie", std.text.join(["$name=${p.cookies.get_cloned(name) ?? ""}" for name in p.cookies.keys()], "; "))) }
+    }
+    let url = "${w.home.url}$path"
+    let q = if post { w.net.post(url, headers, body, PATIENCE) } else { w.net.get(url, headers, PATIENCE) }
+    while q.progress() == .Running { w.net.wait(1000) }
+    defer q.end()
+    if q.progress() == .Broken { fail missed("$url: ${q.error()}") }
+    let basic = false
+    for (name, text) in q.headers() {
+        basic = basic || name == "www-authenticate"
+        if name == "set-cookie" && (try text.split(";")[0].split_once("=")) is .Ok(own) {
+            let (key, value) = (own.before.trim(), own.after.trim())
+            w.pass.with { mut p => let _ = p.cookies.replace(key, value) }
+        }
+    }
+    let a = Answer { status: q.status(), url, body: q.take() }
+    let strange = basic || a.status == 401 || path == API && a.text().starts_with("{\"errors\"") && a.text().contains("UnauthorizedException")
+    (a, strange)
+}
+priv const API: str = "/api/graphql"
+priv const JSON: str = "application/json"
+
+/// The same, signed in when the server asks for it.
+priv fn Web.let_in(w: Web, post: bool, path: str, kind: str, body: [u8]) -> Answer needs { native.C } fails { Missed } {
+    let (a, strange) = w.sent(post, path, kind, body)?
+    if strange && w.home.user != "" {
+        w.enters()?
+        let (b, still) = w.sent(post, path, kind, body)?
+        a = b
+        strange = still
+    }
+    if strange { fail missed(LOCKED) }
+    if a.status >= 400 { fail missed("the server answered ${a.status} for ${a.url}") }
+    a
+}
+/// Signs in by each way a server may ask for: a password with every request, a page's form, or a token.
+priv fn Web.enters(w: Web) needs { native.C } fails { Missed } {
+    let (user, password) = (w.home.user.clone(), w.home.password.clone())
+    w.pass.with { mut p => p = Pass { auth: "Basic ${std.enc.base64_str("$user:$password", .Standard)}" } }
+    if !w.sent(true, API, JSON, "{\"query\":\"{categories{totalCount}}\"}")?.1 { return }
+    w.pass.with { mut p => p = Pass {} }
+    let form = native.Html.open(w.sent(false, "/login.html", "", "")?.0.text())
+    defer form.close()
+    if form.first("input[name=\"csrf-token\"]") is .Some(own) {
+        let filled = query("", [("user", user.clone()), ("pass", password.clone()), ("csrf-token", own.attr("value") ?? "")])
+        let _ = w.sent(true, "/login.html", "application/x-www-form-urlencoded", filled[1..])?
+    }
+    let asked = "mutation{login(input:{username:${std.json.encode(user)},password:${std.json.encode(password)}}){accessToken}}"
+    let told = w.sent(true, API, JSON, "{\"query\":${std.json.encode(asked)}}")?.0.text()
+    if (try std.json.decode<Data<LoginData>>(told)) is .Ok(own) { w.pass.with { mut p => p.auth = "Bearer ${own.data.login.access_token}" } }
+}
+@derive(std.Json) priv struct LoginData { login: Access }
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Access { access_token: str }
+
+/// A picture of the server's.
+fn Web.brought(w: Web, url: str) -> Vec<u8> needs { native.C } fails { Missed } { w.let_in(false, url[w.home.url.len()..].clone(), "", "")?.body.clone() }
+
+@derive(std.Json) priv struct Faults { errors: Vec<Fault> = [] }
+@derive(std.Json) priv struct Fault { message: str }
+/// What a request asked for of all this.
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Held {
+    categories: Nodes = Nodes {}
+    category: Option<Shelved> = .None
+    mangas: Nodes = Nodes {}
+    manga: Option<Node> = .None
+    chapters: Nodes = Nodes {}
+    extensions: Nodes = Nodes {}
+    fetch_manga_and_chapters: Chapters = Chapters {}
+    fetch_chapter_pages: Option<Pages> = .None
+    fetch_source_manga: Mangas = Mangas {}
+    create_category: Option<Created> = .None
+}
+@derive(std.Json) priv struct Nodes { nodes: Vec<Node> = [] }
+@derive(std.Json) priv struct Shelved { mangas: Nodes }
+@derive(std.Json) priv struct Chapters { chapters: Vec<Node> = [] }
+@derive(std.Json) priv struct Mangas { mangas: Vec<Node> = [] }
+@derive(std.Json) priv struct Pages { pages: Vec<str> }
+@derive(std.Json) priv struct Created { category: Node }
+/// A category, a series, a chapter or an extension.
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Node {
+    id: u32 = 0
+    name: str = ""
+    title: str = ""
+    url: str = ""
+    author: Option<str> = .None
+    artist: Option<str> = .None
+    description: Option<str> = .None
+    genre: Vec<str> = []
+    thumbnail_url: Option<str> = .None
+    source: Option<Source> = .None
+    source_order: u32 = 0
+    version_code: u32 = 0
+    pkg_name: str = ""
+}
+@derive(std.Json) priv struct Source { lang: str }
+
+/// What the server's API answers `asked`, with `text` as its `$q`.
+priv fn Web.told(w: Web, asked: str, text: str) -> Held needs { native.C } fails { Missed } {
+    data(w.let_in(true, API, JSON, "{\"query\":${std.json.encode(asked)},\"variables\":{\"q\":${std.json.encode(text)}}}")?.text())?
+}
+priv fn data(told: str) -> Held fails { Missed } {
+    let faults = read<Faults>(told)?.errors
+    if faults.len() > 0 { fail missed("the server says: ${faults[0].message.split("\r")[0].split("\n")[0]}") }
+    read<Data<Held>>(told)?.data
+}
+
+/// The categories of the user's library, in their order.
+pub fn Web.categories(w: Web) -> Vec<(u32, str)> needs { native.C } fails { Missed } { [(c.id, c.name.clone()) for c in w.told("{categories(order:[{by:ORDER}]){nodes{id name}}}", "")?.categories.nodes] }
+
+priv fn Web.link(w: Web, m: Node) -> SeriesLink { SeriesLink { title: m.title.clone(), url: "${w.home.url}/manga/${m.id}", cover: if m.thumbnail_url is .Some(at) { .Some("${w.home.url}$at") } else { .None } } }
+/// The listing's page that `next` starts, of all there are.
+priv fn Web.sliced(w: Web, all: Vec<Node>, next: Option<str>) -> Listing fails { Missed } {
+    let from = std.num.min(page(next, 0)?.to_u64(), all.len())
+    let to = std.num.min(from + LISTED, all.len())
+    Listing { series: [w.link(m) for m in all[from..to]], next: if to < all.len() { .Some("$to") } else { .None } }
+}
+fn Web.suwayomi_category(w: Web, id: u32, next: Option<str>) -> Listing needs { native.C } fails { Missed } {
+    w.sliced(if w.told("{category(id:$id){mangas{nodes{id title thumbnailUrl}}}}", "")?.category is .Some(c) { c.mangas.nodes.clone() } else { [] }, next)?
+}
+fn Web.suwayomi_search(w: Web, text: str, next: Option<str>) -> Listing needs { native.C } fails { Missed } {
+    w.sliced(w.told("query($$q:String){mangas(filter:{inLibrary:{equalTo:true},title:{includesInsensitive:$$q}},order:[{by:TITLE}]){nodes{id title thumbnailUrl}}}", text)?.mangas.nodes, next)?
+}
+
+/// The numbers in the address of a series, or of its chapter by its place among the source's.
+priv fn Web.numbers(w: Web, url: str, chapter: bool) -> (u32, u32) fails { Missed } {
+    let parts = [part.clone() for part in url.split("?")[0].replace("${w.home.url}/", "").split("/")]
+    if parts.len() != (if chapter { 4 } else { 2 }) || parts[0] != "manga" || chapter && parts[2] != "chapter" { fail missed(if chapter { "$url isn't a chapter" } else { "$url isn't a series" }) }
+    (page(.Some(parts[1].clone()), 0)?, if chapter { page(.Some(parts[3].clone()), 0)? } else { 0 })
+}
+fn Web.suwayomi_series(w: Web, url: str) -> Series needs { native.C } fails { Missed } {
+    let id = w.numbers(url, false)?.0
+    let own = w.told("{manga(id:$id){id title thumbnailUrl} chapters(condition:{mangaId:$id},order:[{by:SOURCE_ORDER}]){nodes{name sourceOrder}}}", "")?
+    let .Some(m) = own.manga else { fail missed("the server has no such series") }
+    let chapters = own.chapters.nodes.clone()
+    // A series nobody opened there yet has none until the server asks its source.
+    if chapters.len() == 0 {
+        chapters = w.told("mutation{fetchMangaAndChapters(input:{id:$id,fetchManga:false,fetchChapters:true}){chapters{name sourceOrder}}}", "")?.fetch_manga_and_chapters.chapters.clone()
+        chapters.sort_by { a, b => std.Ord.cmp(a.source_order, b.source_order) }
+    }
+    Series { title: m.title.clone(), cover: w.link(m).cover, chapters: [ChapterLink { title: c.name.clone(), url: "$url/chapter/${c.source_order}", locked: false } for c in chapters] }
+}
+fn Web.suwayomi_chapter(w: Web, url: str) -> Chapter needs { native.C } fails { Missed } {
+    let (id, place) = w.numbers(url, true)?
+    let own = w.told("{manga(id:$id){title genre source{lang}} chapters(condition:{mangaId:$id,sourceOrder:$place}){nodes{id name}}}", "")?
+    let (.Some(m), .Some(c)) = (own.manga, own.chapters.nodes.get_cloned(0)) else { fail missed("the server has no such chapter") }
+    let long = m.genre.any({ g => "webtoon,webtoons,long strip,manhwa".split(",").contains(g.lower()) })
+    let lang = if m.source is .Some(s) { s.lang.clone() } else { "" }
+    Chapter {
+        title: c.name.clone(), series: .Some(m.title.clone()), way: if long || lang == "ko" { .Some(.Vertical) } else if lang == "ja" { .Some(.Rtl) } else { .None }, first: .None
+        held: .Some(c.id), origin: .Some(Origin { series: "${w.home.url}/manga/$id", chapter: c.name.clone() })
+    }
+}
+fn Web.suwayomi_pages(w: Web, id: u32) -> Vec<Sheet> needs { native.C } fails { Missed } {
+    let .Some(own) = w.told("mutation{fetchChapterPages(input:{chapterId:$id}){pages}}", "")?.fetch_chapter_pages else { fail missed("the server has no pages of it") }
+    [Sheet { url: "${w.home.url}$at", veil: .Home } for at in own.pages]
+}
+
+/// The extension's source, and how it's asked: a search of it is what we have to say.
+priv const SOURCE: str = "7391845520911"
+priv fn searched(source: str) -> str { "mutation($$q:String){fetchSourceManga(input:{source:\"$source\",type:SEARCH,page:1,query:$$q}){mangas{id url}}}" }
+
+/// Puts the extension on the server, unless it's there as new as ours.
+priv fn Web.moves_in(w: Web) needs { native.C } fails { Missed } {
+    // The server passes over a condition on the package's name.
+    for e in w.told("{extensions(condition:{isInstalled:true}){nodes{pkgName versionCode}}}", "")?.extensions.nodes { if e.pkg_name == "io.github.tabimono.tsurugi" && e.version_code >= INBOX { return } }
+    let jar = native.data("suwayomi") catch { native.Failed { message, .. } => fail missed(message) }
+    let edge = "tsurugi-7391845520911"
+    let part = "--$edge\r\nContent-Disposition: form-data; name="
+    let asked = "mutation($$f:Upload!){installExternalExtension(input:{extensionFile:$$f}){extension{pkgName}}}"
+    let body: Vec<u8> = std.bytes.of_str("$part\"operations\"\r\n\r\n{\"query\":${std.json.encode(asked)},\"variables\":{\"f\":null}}\r\n$part\"map\"\r\n\r\n{\"0\":[\"variables.f\"]}\r\n$part\"0\"; filename=\"io.github.tabimono.tsurugi-v1.6.$INBOX.jar\"\r\nContent-Type: application/java-archive\r\n\r\n")
+    body.append_copy(jar)
+    body.append_copy(std.bytes.of_str("\r\n--$edge--\r\n"))
+    let _ = data(w.let_in(true, API, "multipart/form-data; boundary=$edge", body)?.text())?
+}
+/// Writes a file into the folder of a series of the Local source.
+priv fn Web.put(w: Web, folder: str, name: str, own: Vec<u8>) needs { native.C } fails { Missed } {
+    let from: u64 = 0
+    while from == 0 || from < own.len() {
+        let to = std.num.min(from + PIECE, own.len())
+        let _ = w.told(searched(SOURCE), "tsurugi\n$folder\n$name\n$from\n${own.len()}\n${std.enc.base64_str(own[from..to], .Standard)}")?
+        if to == own.len() { return }
+        from = to
+    }
+}
+@derive(std.Json) priv struct Details { title: str, author: str, artist: str, description: str, genre: Vec<str> }
+
+/// Gives a chapter's translation, a CBZ, to the server as a chapter of a series of its own, named with the language's tag, in
+/// the category of translations. One sent before is replaced.
+pub fn Web.publish(w: Web, o: Origin, tag: str, cbz: Vec<u8>) needs { native.C } fails { Missed } {
+    if w.home.url == "" || !o.series.starts_with("${w.home.url}/") { fail missed("the chapter is another server's: ${o.series}") }
+    let id = w.numbers(o.series, false)?.0
+    let .Some(m) = w.told("{manga(id:$id){id title author artist description genre thumbnailUrl}}", "")?.manga else { fail missed("the server has no such series") }
+    let mark = " [$tag]"
+    let title = if m.title.ends_with(mark) { m.title.clone() } else { "${m.title}$mark" }
+    let name = file_name(cut(if m.title.ends_with(mark) { m.title[..m.title.len() - mark.len()].clone() } else { m.title.clone() }, 180))
+    // The Local source leaves out what a dot starts.
+    let folder = "${(if name == "" || name.starts_with(".") { "Series $id" } else { name })}$mark"
+    let chapter = file_name(cut(o.chapter, 180))
+    if chapter == "" || chapter.starts_with(".") { chapter = "Chapter" }
+    w.moves_in()?
+    if m.thumbnail_url is .Some(at) && (try w.brought("${w.home.url}$at")) is .Ok(cover) {
+        let kind = match cover.get_cloned(0) ?? 0 { 0x89 => "png", 0x52 => "webp", _ => "jpg" }
+        w.put(folder, "cover.$kind", cover)?
+    }
+    let details = Details { title, author: m.author ?? "", artist: m.artist ?? "", description: m.description ?? "", genre: m.genre.clone() }
+    w.put(folder, "details.json", std.bytes.of_str(std.json.encode(details)))?
+    w.put(folder, "$chapter.cbz", cbz)?
+    let found: Option<u32> = .None
+    for x in w.told(searched("0"), folder)?.fetch_source_manga.mangas { if x.url == folder { found = .Some(x.id) } }
+    let .Some(own) = found else { fail missed("the server doesn't list what it was sent") }
+    let category: Option<u32> = .None
+    for (number, called) in w.categories()? { if called == TRANSLATED { category = .Some(number) } }
+    if category is .None { category = .Some((w.told("mutation{createCategory(input:{name:\"$TRANSLATED\"}){category{id}}}", "")?.create_category ?? fail missed("the server made no category")).category.id) }
+    let _ = w.told("mutation{updateManga(input:{id:$own,patch:{inLibrary:true}}){manga{id}} updateMangaCategories(input:{id:$own,patch:{addToCategories:[${category ?? 0}]}}){manga{id}}}", "")?
+    let _ = w.told("mutation{fetchMangaAndChapters(input:{id:$own,fetchManga:true,fetchChapters:true}){chapters{id}}}", "")?
+}

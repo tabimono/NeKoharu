@@ -17,6 +17,8 @@ pub fn Net.send(n: Net, method: str, url: str, headers: Vec<(str, str)>, body: [
 pub fn Net.get(n: Net, url: str, headers: Vec<(str, str)>, limit: i64) -> Request needs { C } {
     Request { handle: C.net_send(n.handle, "GET", url, lines_of(headers), "", "", 0, limit, 1) }
 }
+/// Sends a request to a web page, as `get` asks for one.
+pub fn Net.post(n: Net, url: str, headers: Vec<(str, str)>, body: [u8], limit: i64) -> Request needs { C } { Request { handle: C.net_send(n.handle, "POST", url, lines_of(headers), body, "", 0, limit, 1) } }
 /// Sends a request whose answer goes into the file at `path`, from `offset` on.
 pub fn Net.fetch(n: Net, url: str, headers: Vec<(str, str)>, path: str, offset: u64) -> Request needs { C } {
     Request { handle: C.net_send(n.handle, "GET", url, lines_of(headers), "", path, offset.to_i64(), 0, 0) }

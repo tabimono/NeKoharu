@@ -75,13 +75,20 @@
     "unknown": "原生應用程式傳回了未知錯誤。"
   },
   "export": {
+    "approve": "核准並傳送",
+    "approveAnyway": "仍要傳送",
+    "approved": "章節已在 Suwayomi 的「Translated」分類中。",
+    "approving": "正在傳送到 Suwayomi",
     "export": "匯出",
     "imageFormat": "影像格式",
+    "notApproved": "無法傳送章節",
     "quality": "品質",
     "replace": "取代",
     "replaceDescription": "{{folder}} 中已有此格式的檔案。匯出的檔案會取代同名檔案，且無法復原。",
     "replaceTitle": "取代同名檔案？",
-    "title": "匯出為 {{format}}"
+    "title": "匯出為 {{format}}",
+    "untranslatedDescription": "有未翻譯文字或未找到文字的頁面：{{count}}",
+    "untranslatedTitle": "要傳送未完成的章節嗎？"
   },
   "feedback": {
     "cancel": "取消",
@@ -165,6 +172,7 @@
     "searchPlaceholder": "搜尋系列，或貼上網址",
     "searching": "搜尋中…",
     "seeAll": "查看全部",
+    "serverFailed": "無法讀取 Suwayomi：{{error}}",
     "title": "圖庫",
     "yourSeries": "你的系列"
   },
@@ -539,6 +547,16 @@
       "accounts": "帳號",
       "description": "登入網站後，可以閱讀帳號能看的內容，例如已購買的章節。",
       "noSignIn": "無需帳號",
+      "server": {
+        "address": "伺服器位址",
+        "addressDescription": "您開啟書庫所用的連結。首次傳送翻譯時，也會在伺服器加入一個小型 Tsurugi 擴充功能，用來存放章節。",
+        "connected": "已連線",
+        "description": "在圖庫中閱讀您自己的書庫，並將完成的翻譯傳送回去。",
+        "locked": "伺服器需要正確的使用者名稱和密碼。",
+        "password": "密碼",
+        "title": "Suwayomi",
+        "user": "使用者名稱"
+      },
       "signIn": "登入",
       "signOut": "登出",
       "signOutLabel": "登出 {{site}}",
