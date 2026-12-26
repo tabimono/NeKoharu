@@ -270,9 +270,13 @@ fn State.in_area(mut s: State, place: Place, e: ui.InputEvent, mut c: ui.Cmds<Ms
     // A message's Enter sends it, and breaks the line with Shift.
     if place is .Message && e.kind is .Key { key, .. } && key is .Enter && !e.mods.shift { return s.send_message(mut c)? }
     let was = (s.areas[i].text.clone(), s.areas[i].caret, s.areas[i].focused)
+    let drawn = s.areas[i].shown()
     let copied = s.areas[i].take(e, mut s.pasting)?
     if copied != "" { s.copied = .Some(copied) }
-    if (s.areas[i].text.clone(), s.areas[i].caret, s.areas[i].focused) != was && s.areas[i].focused {
+    // What's composed takes room in the list before it's the box's text.
+    let changed = s.areas[i].shown() != drawn
+    if changed { s.laid = .None }
+    if (changed || (s.areas[i].text.clone(), s.areas[i].caret, s.areas[i].focused) != was) && s.areas[i].focused {
         s.shown(mut c)
         s.chat.typed = s.chat.typed || place is .Message
     }
