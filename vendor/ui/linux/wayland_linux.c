@@ -861,13 +861,14 @@ static void ti_done(void *d, struct zwp_text_input_v3 *ti, uint32_t serial) {
         if (s->ti_commit_pend_len > 0u) {
             ui_linux_ime_queue_commit_locked(s, (const uint8_t *)s->ti_commit_pend, s->ti_commit_pend_len, s->ime_preedit_len > 0u, ts);
         }
-        if (!s->ti_pending_preedit && s->ime_preedit_len > 0u) {
-            s->ime_preedit_len = 0u;
-            s->ime_preedit[0] = '\0';
-            (void)ui_linux_push_locked(s, (HostEvent){ .kind = UI_EV_PREEDIT, .mods = 0u, .a = 0, .b = 0, .t_ns = ts });
-        }
         s->ti_pending_commit = false;
         s->ti_commit_pend_len = 0u;
+    }
+    // A done without a preedit takes the last one away, commit or not.
+    if (!s->ti_pending_preedit && s->ime_preedit_len > 0u) {
+        s->ime_preedit_len = 0u;
+        s->ime_preedit[0] = '\0';
+        (void)ui_linux_push_locked(s, (HostEvent){ .kind = UI_EV_PREEDIT, .mods = 0u, .a = 0, .b = 0, .t_ns = ts });
     }
     if (s->ti_pending_preedit) {
         uint32_t plen = s->ti_preedit_pend_len;
